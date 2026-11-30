@@ -36,6 +36,54 @@ public sealed class TaskHistoryHttpTests
         Assert.Equal("local", Assert.Single(page.Items, value => value.Id == "legacy-ai-local").WorkerId);
     }
 
+    /// <summary>场次索引只在管理员任务列表及节点预览中显示公开执行数据。</summary>
+    [MongoHttpFact]
+    public async Task AnalyticsIndexTasksAreVisibleOnlyInAdministration()
+    {
+        await using var fixture = await FixtureAsync();
+        foreach (var worker in fixture.App.Services.GetServices<IHostedService>()
+                     .Where(value => value.GetType().Name == "OperationsAnalyticsReconciler"))
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        const string workerId = "analytics-worker";
+        const string sessionId = "analytics-session";
+        await fixture.Context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION).InsertManyAsync(
+        [
+            new()
+            {
+                Id = sessionId, SessionId = sessionId, Title = "运营索引测试", WorkerId = workerId,
+                State = "Running", Stage = "Indexing", Attempt = 2, Progress = 0.45, LastProgressAtUtc = DateTime.UtcNow,
+                LeaseTokenHash = "private-analytics-lease", Fingerprint = "private-analytics-fingerprint"
+            },
+            new() { Id = "missing-archive", SessionId = "missing-archive", State = "Unavailable" }
+        ]);
+
+        using var list = await fixture.Admin.Client.GetAsync("/api/admin/worker-tasks?kind=analytics&type=IndexSession");
+        list.EnsureSuccessStatusCode();
+        var body = await list.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("private-analytics-", body);
+        var page = await list.Content.ReadFromJsonAsync<TaskHistoryPage>();
+        var task = Assert.Single(page!.Items);
+        Assert.Equal(sessionId, task.SessionId);
+        Assert.Equal("IndexSession", task.Type);
+        Assert.Equal("Automatic", task.Origin);
+        Assert.Equal(workerId, task.WorkerId);
+        Assert.Equal(45d, task.Progress);
+        Assert.Equal("Indexing", Assert.Single(task.Stages).Id);
+        Assert.False(task.CanCancel);
+        Assert.False(task.CanRetry);
+
+        using var active = await fixture.Admin.SendAsync(HttpMethod.Post, "/api/admin/worker-tasks/active", new TaskHistoryActiveRequest([workerId]));
+        active.EnsureSuccessStatusCode();
+        var assigned = await active.Content.ReadFromJsonAsync<Dictionary<string, BackgroundTaskSummary[]>>();
+        Assert.Equal(task.Id, Assert.Single(assigned![workerId]).Id);
+        Assert.Empty((await fixture.Admin.Client.GetFromJsonAsync<TaskHistoryPage>("/api/tasks?kind=analytics"))!.Items);
+        using var personalDetail = await fixture.Admin.Client.GetAsync($"/api/tasks/analytics/{sessionId}");
+        Assert.Equal(HttpStatusCode.NotFound, personalDetail.StatusCode);
+    }
+
     /// <summary>个人页包含本人手动来源，管理员页包含全部来源且不暴露私有字段。</summary>
     [MongoHttpFact]
     public async Task PersonalScopeIsOwnedEvenForAdministratorsAndAdminScopeIncludesEverySource()

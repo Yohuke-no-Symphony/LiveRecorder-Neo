@@ -104,7 +104,17 @@ const recordingUrl = (task: TaskSummary) => `/sessions/${encodeURIComponent(task
 
 function actions(task: TaskSummary): TaskAction[] {
   const result: TaskAction[] = []
-  if (task.canViewResults && task.kind === 'ai') {
+  const operationsReportId = task.type === 'BuildReport' ? task.id : task.operationsReportId
+  if (task.canViewResults && auth.canViewOperationsAnalytics && operationsReportId) {
+    const reportQuery = new URLSearchParams({report: operationsReportId})
+    if (task.type === 'AudiencePreferences') {
+      reportQuery.set('aiJob', task.id)
+    }
+    result.push({
+      key: 'results', label: t('taskHistory.viewAnalysis'), icon: 'mdi-chart-box-outline', external: true,
+      href: '/operations-analytics?' + reportQuery.toString()
+    })
+  } else if (task.canViewResults && task.kind === 'ai' && task.type !== 'AudiencePreferences') {
     const markers = task.type === 'LiveMarkers'
     result.push({
       key: 'results', label: t(markers ? 'taskHistory.viewMarkers' : 'taskHistory.viewAnalysis'),

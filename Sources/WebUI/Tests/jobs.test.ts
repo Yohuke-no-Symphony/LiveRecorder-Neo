@@ -252,19 +252,23 @@ describe('统一任务表格', () =>
   it('管理员从统一接口读取并提供来源、Worker和创建人筛选及系统标记', async () =>
   {
     useAuthStore().user = viewer('Admin')
-    api.list.mockResolvedValue(page([task({ origin: 'Automatic', initiatorName: null, initiatorUserId: null })]))
+    api.list.mockResolvedValue(page([task({ kind: 'analytics', type: 'IndexSession', origin: 'Automatic', initiatorName: null,
+      initiatorUserId: null, canCancel: false, stages: [{ id: 'Indexing', state: 'Running', metrics: [] }] })]))
     const wrapper = await open(true, '?workerId=worker')
     expect(api.filters).toHaveBeenCalledTimes(1)
     expect(api.list.mock.calls[0]![0]).toBe('administration')
     expect(api.list.mock.calls[0]![1].workerId).toBe('worker')
     expect(wrapper.text()).toContain('系统')
+    expect(wrapper.get('[data-job-kind="analytics"]').text()).toContain('场次分析索引')
+    expect(wrapper.get('[data-stage-id="Indexing"]').attributes('aria-label')).toContain('建立索引')
     expect(wrapper.get('select[aria-label="创建人"]').text()).toContain('创建者乙')
+    await wrapper.get('select[aria-label="类型"]').setValue('IndexSession'); await flushPromises()
     await wrapper.get('select[aria-label="来源"]').setValue('Automatic'); await flushPromises()
     await wrapper.get('select[aria-label="创建人"]').setValue('creator'); await flushPromises()
-    expect(api.list.mock.calls.at(-1)![1]).toEqual(expect.objectContaining({ origin: 'Automatic', initiatorUserId: 'creator' }))
+    expect(api.list.mock.calls.at(-1)![1]).toEqual(expect.objectContaining({ type: 'IndexSession', origin: 'Automatic', initiatorUserId: 'creator' }))
   })
 
-  it('管理员个人页可筛选自己创建的转码修复合并，录像仅在管理页出现', async () =>
+  it('管理员个人页可筛选自己创建的转码修复合并，录像和场次分析索引仅在管理页出现', async () =>
   {
     useAuthStore().user = viewer('Admin')
     const wrapper = await open()
@@ -273,6 +277,7 @@ describe('统一任务表格', () =>
     expect(types.text()).toContain('修复')
     expect(types.text()).toContain('合并')
     expect(types.find('option[value="Recording"]').exists()).toBe(false)
+    expect(types.find('option[value="IndexSession"]').exists()).toBe(false)
     await types.setValue('Merge'); await flushPromises()
     expect(api.list.mock.calls.at(-1)![0]).toBe('personal')
     expect(api.list.mock.calls.at(-1)![1].type).toBe('Merge')

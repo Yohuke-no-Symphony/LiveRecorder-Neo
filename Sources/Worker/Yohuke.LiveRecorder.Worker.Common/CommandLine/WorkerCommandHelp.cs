@@ -10,9 +10,10 @@ internal static class WorkerCommandHelp
             "Clipping" => "Edit clipping tools, job concurrency, Exact CPU threads, storage and transfer settings.",
             "Recording" => "Edit concurrent recording rooms, persistent spool, disk reserve and upload settings.",
             "AI" => "Edit AI job concurrency, local cache, disk reserve and transfer settings.",
+            "Analytics" => "Edit analytics job concurrency, local workspace, disk reserve and transfer settings.",
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
-        var processes = kind == "AI" ? "active jobs" : "media processes";
+        var processes = kind is "AI" or "Analytics" ? "active jobs" : "media processes";
         if (command is null)
         {
             Console.WriteLine($"""

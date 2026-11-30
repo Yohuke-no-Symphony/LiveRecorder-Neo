@@ -111,6 +111,7 @@ internal sealed class ServiceRegistrationStartupFlow : IBuilderStartupFlow
             .ValidateOnStart();
         builder.Services.AddHostedService<WorkerControlServer>();
         builder.Services.AddLiveRecorderAiInfrastructure();
+        builder.Services.AddOperationsAnalytics();
         builder.Services.AddHostedService<DatabaseIndexWorker>();
         builder.Services.AddHostedService<RecordingSupervisor>();
         builder.Services.AddHostedService<MediaJobWorker>();

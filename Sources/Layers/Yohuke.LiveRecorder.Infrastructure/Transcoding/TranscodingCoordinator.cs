@@ -2,6 +2,7 @@ using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.AI;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Clipping;
 using Yohuke.LiveRecorder.Infrastructure.Recording;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
@@ -11,7 +12,7 @@ namespace Yohuke.LiveRecorder.Infrastructure.Transcoding;
 /// <summary>向主站管理、控制连接和媒体传输端点提供一致的转码边界。</summary>
 public sealed class TranscodingCoordinator(TranscodeWorkerService workers, TranscodeJobScheduler scheduler,
     TranscodeTransferService transfers, TranscodeRenditionCatalog catalog, TranscodeWorkerLogStore logs, ClippingJobScheduler clipping,
-    RecordingJobScheduler recording, AiJobScheduler? ai = null)
+    RecordingJobScheduler recording, AiJobScheduler? ai = null, OperationsAnalyticsScheduler? analytics = null)
 {
     /// <summary>读取已登记节点。</summary>
     public Task<IReadOnlyList<TranscodeWorker>> ListWorkersAsync(CancellationToken cancellationToken = default) => workers.ListAsync(cancellationToken);
@@ -41,6 +42,10 @@ public sealed class TranscodingCoordinator(TranscodeWorkerService workers, Trans
         {
             return await RequireAi().HeartbeatAsync(workerId, heartbeat, cancellationToken);
         }
+        if (worker.Kind == "Analytics")
+        {
+            return await RequireAnalytics().HeartbeatAsync(workerId, heartbeat, cancellationToken);
+        }
         if (worker.Kind == "Recording")
         {
             return await recording.HeartbeatAsync(workerId, heartbeat, cancellationToken);
@@ -58,6 +63,10 @@ public sealed class TranscodingCoordinator(TranscodeWorkerService workers, Trans
         if (worker.Kind == "AI")
         {
             return await RequireAi().HeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent);
+        }
+        if (worker.Kind == "Analytics")
+        {
+            return await RequireAnalytics().HeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent);
         }
         if (worker.Kind == "Recording")
         {
@@ -108,4 +117,7 @@ public sealed class TranscodingCoordinator(TranscodeWorkerService workers, Trans
     public Task<RenditionAsset> ResolveRenditionAssetAsync(string sessionId, string segmentId, string renditionId, string fileName, CancellationToken cancellationToken = default) => catalog.ResolveAsync(sessionId, segmentId, renditionId, fileName, cancellationToken);
 
     private AiJobScheduler RequireAi() => ai ?? throw new InfrastructureException("AI Worker coordination is unavailable.", 503);
+
+    private OperationsAnalyticsScheduler RequireAnalytics() =>
+        analytics ?? throw new InfrastructureException("Analytics Worker coordination is unavailable.", 503);
 }

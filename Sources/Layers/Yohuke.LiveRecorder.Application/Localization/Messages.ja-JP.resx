@@ -272,4 +272,9 @@
   <data name="LIBRARY_CLIP_SHARE_SETTINGS_CONFLICT" xml:space="preserve"><value>共有設定が変更されました。再読み込みしてから保存してください。</value></data>
   <data name="LIBRARY_CLIP_SHARE_PASSWORD_REQUIRED" xml:space="preserve"><value>この共有にはパスワードが必要です。</value></data>
   <data name="LIBRARY_CLIP_SHARE_PASSWORD_INVALID" xml:space="preserve"><value>共有パスワードが正しくありません。</value></data>
+  <data name="OPERATIONS_ANALYTICS_REPORT_NOT_FOUND" xml:space="preserve"><value>運用レポートが見つかりません。</value></data>
+  <data name="OPERATIONS_ANALYTICS_REPORT_UNAVAILABLE" xml:space="preserve"><value>運用レポートを利用できません。再生成してください。</value></data>
+  <data name="OPERATIONS_ANALYTICS_REPORT_STALE" xml:space="preserve"><value>アーカイブが変更されました。運用レポートを再生成してください。</value></data>
+  <data name="OPERATIONS_ANALYTICS_REPORT_DELETE_BUSY" xml:space="preserve"><value>レポートまたは関連する AI 分析を処理中です。処理完了後にレポートを削除してください。</value></data>
+  <data name="AI_AUDIENCE_RESULT_INVALID" xml:space="preserve"><value>AI が無効な嗜好レポート、または根拠の参照を返しました。</value></data>
 </root>

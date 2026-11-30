@@ -38,7 +38,7 @@ internal sealed class WorkerSettingsStore : IDisposable
             {
                 throw new InvalidDataException("settings.json must contain valid Worker and Configuration objects and a nonnegative configuration revision.");
             }
-            if (kind == "AI")
+            if (kind is "AI" or "Analytics")
             {
                 stream.Position = 0;
                 using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);

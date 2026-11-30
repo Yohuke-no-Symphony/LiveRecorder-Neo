@@ -4,7 +4,7 @@ export const ORIGINAL_QUALITY_ID = 'original'
 export const MIN_TRANSCODE_PRIORITY = -2147483648
 export const MAX_TRANSCODE_PRIORITY = 2147483647
 
-export type WorkerKind = 'Transcoding' | 'Clipping' | 'Recording' | 'AI'
+export type WorkerKind = 'Transcoding' | 'Clipping' | 'Recording' | 'AI' | 'Analytics'
 
 export interface TranscodingProfile
 {
@@ -77,6 +77,8 @@ export interface AiWorkerConfiguration extends WorkerStorageConfiguration
   downloadBytesPerSecond: number
 }
 
+export type AnalyticsWorkerConfiguration = AiWorkerConfiguration
+
 export type WorkerConfiguration = TranscodingWorkerConfiguration | ClippingWorkerConfiguration | RecordingWorkerConfiguration | AiWorkerConfiguration
 
 export interface PlaybackQuality
@@ -96,7 +98,7 @@ export interface WorkerState
   isOnline?: boolean
   configurationRevision: number
   appliedConfigurationRevision: number
-  capabilities?: { operatingSystem: string; architecture: string; toolVersion: string; clippingVersion?: number; recordingVersion?: number; aiExecutionVersion?: number; encoders: { encoder: string; deviceId: string | null; available: boolean; error?: string | null }[] } | null
+  capabilities?: { operatingSystem: string; architecture: string; toolVersion: string; clippingVersion?: number; recordingVersion?: number; aiExecutionVersion?: number; analyticsExecutionVersion?: number; encoders: { encoder: string; deviceId: string | null; available: boolean; error?: string | null }[] } | null
   telemetry?: { cpuPercent: number | null; cpuThreadBudget: number; runningGpu: number; runningCpu: number; runningJobs?: number; activeRecordings?: number; pendingUploadBytes?: number; spoolBytes?: number; freeBytes: number; cpuUnavailableReason?: string | null } | null
   lastSeenAtUtc: string | null
   configurationError: string | null
@@ -126,7 +128,13 @@ export interface AiWorker extends WorkerState
   configuration: AiWorkerConfiguration
 }
 
-export type Worker = TranscodingWorker | ClippingWorker | RecordingWorker | AiWorker
+export interface AnalyticsWorker extends WorkerState
+{
+  kind: 'Analytics'
+  configuration: AnalyticsWorkerConfiguration
+}
+
+export type Worker = TranscodingWorker | ClippingWorker | RecordingWorker | AiWorker | AnalyticsWorker
 
 export interface RecordingWorkerAssignment
 {
@@ -262,13 +270,13 @@ export function isValidTranscodingSettings(settings: TranscodingSettings): boole
 
 export function defaultWorkerConfiguration(kind: 'Clipping'): ClippingWorkerConfiguration
 export function defaultWorkerConfiguration(kind: 'Recording'): RecordingWorkerConfiguration
-export function defaultWorkerConfiguration(kind: 'AI'): AiWorkerConfiguration
+export function defaultWorkerConfiguration(kind: 'AI' | 'Analytics'): AiWorkerConfiguration
 export function defaultWorkerConfiguration(kind?: 'Transcoding'): TranscodingWorkerConfiguration
 export function defaultWorkerConfiguration(kind: WorkerKind): WorkerConfiguration
 export function defaultWorkerConfiguration(kind: WorkerKind = 'Transcoding'): WorkerConfiguration
 {
   const storage: WorkerStorageConfiguration = { tempDirectory: '', maxCacheBytes: 20 * 1024 ** 3, minimumFreeBytes: 2 * 1024 ** 3, uploadBytesPerSecond: 0 }
-  if (kind === 'AI') { return { ...storage, maxConcurrentJobs: 1, downloadBytesPerSecond: 0 } }
+  if (kind === 'AI' || kind === 'Analytics') { return { ...storage, maxConcurrentJobs: 1, downloadBytesPerSecond: 0 } }
   const resources: WorkerResourceConfiguration = { ...storage, maxConcurrentEncodes: 2 }
   if (kind === 'Recording') { return resources }
   const media = { ...resources, ffmpegPath: 'ffmpeg', ffprobePath: 'ffprobe', downloadBytesPerSecond: 0 }
@@ -278,7 +286,7 @@ export function defaultWorkerConfiguration(kind: WorkerKind = 'Transcoding'): Wo
 
 export function normalizeWorker(worker: Worker): Worker
 {
-  if (worker.kind === 'AI')
+  if (worker.kind === 'AI' || worker.kind === 'Analytics')
   {
     return {
       ...worker,
@@ -320,7 +328,7 @@ export function isValidWorkerConfiguration(value: WorkerConfiguration, kind: Wor
   const integer = (number: number, min: number, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(number) && number >= min && number <= max
   const resourcesValid = value.tempDirectory.length <= 4096
     && integer(value.maxCacheBytes, 1024 ** 2) && integer(value.minimumFreeBytes, 0) && integer(value.uploadBytesPerSecond, 0)
-  if (kind === 'AI')
+  if (kind === 'AI' || kind === 'Analytics')
   {
     return resourcesValid && 'maxConcurrentJobs' in value && integer(value.maxConcurrentJobs, 1, 64)
       && integer(value.downloadBytesPerSecond, 0)

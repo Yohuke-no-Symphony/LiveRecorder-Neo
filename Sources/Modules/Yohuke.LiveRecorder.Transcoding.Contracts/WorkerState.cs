@@ -1,4 +1,5 @@
 using Yohuke.LiveRecorder.AI.Contracts;
+using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Clipping.Contracts;
 using Yohuke.LiveRecorder.Recording.Contracts;
 
@@ -14,6 +15,7 @@ public sealed record WorkerState
     public List<RecordingLease> RecordingAssignments { get; set; } = [];
     public List<RecordingUploadAbandonmentCommand> RecordingUploadAbandonments { get; set; } = [];
     public List<AiAssignment> AiAssignments { get; set; } = [];
+    public List<OperationsAnalyticsAssignment> AnalyticsAssignments { get; set; } = [];
     public List<WorkerLeaseStatus> Leases { get; set; } = [];
     public List<WorkerJobRecoveryStatus> RecoveryResults { get; set; } = [];
     public WorkerLogAcknowledgement? LogAcknowledgement { get; set; }

@@ -34,9 +34,8 @@ internal sealed class AnalyticsReportBuilder
         {
             AddMoney(entry);
         }
-        foreach (var purchase in money.Where(entry => entry.Kind == "Guard").GroupBy(entry => entry.Identity, StringComparer.Ordinal))
+        foreach (var entry in AnalyticsAccumulator.GuardPurchases(money))
         {
-            var entry = purchase.OrderByDescending(entry => entry.Category == AnalyticsMoneyCategory.ProtocolPaid).ThenByDescending(entry => entry.Quantity).First();
             categories["Guard"].Quantity += entry.Quantity;
             if (User(entry.UserId, entry.UserName) is { } user)
             {

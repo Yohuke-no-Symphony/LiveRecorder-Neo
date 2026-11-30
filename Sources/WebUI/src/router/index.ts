@@ -23,6 +23,7 @@ const router = createRouter({
     { path: '/jobs', component: () => import('@/views/JobsView.vue'), meta: { breadcrumbs: [{ titleKey: 'shell.nav.jobs' }] } },
     { path: '/trash', component: () => import('@/views/TrashView.vue'), meta: { breadcrumbs: [{ titleKey: 'shell.nav.trash' }] } },
     { path: '/analytics', component: () => import('@/views/AnalyticsView.vue'), meta: { permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.viewAnalytics], breadcrumbs: [{ titleKey: 'shell.nav.analytics' }] } },
+    { path: '/operations-analytics', component: () => import('@/views/OperationsAnalyticsView.vue'), meta: { permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.viewOperationsAnalytics], breadcrumbs: [{ titleKey: 'shell.nav.operationsAnalytics' }] } },
     { path: '/account', component: () => import('@/views/AccountView.vue'), meta: { breadcrumbs: [{ titleKey: 'shell.nav.account' }] } },
     { path: '/admin/targets', component: () => import('@/views/TargetsView.vue'), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.targets' }] } },
     { path: '/admin/accounts', component: () => import('@/views/AccountsView.vue'), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.accounts' }] } },

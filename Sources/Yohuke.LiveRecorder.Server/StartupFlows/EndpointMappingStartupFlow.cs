@@ -33,6 +33,8 @@ internal sealed class EndpointMappingStartupFlow(IReadOnlyCollection<string> dev
         app.MapRecordingWorkerEndpoints();
         app.MapAiEndpoints();
         app.MapAiWorkerEndpoints();
+        app.MapOperationsAnalyticsWorkerEndpoints();
+        app.MapOperationsAnalyticsEndpoints();
         app.MapTaskHistoryEndpoints();
         app.MapServerLogEndpoints();
         app.MapHub<StatusHub>("/hubs/status", options => options.CloseOnAuthenticationExpiration = true).RequireAuthorization();

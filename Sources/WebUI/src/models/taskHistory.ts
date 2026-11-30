@@ -1,4 +1,4 @@
-export type TaskKind = 'media' | 'ai' | 'transcode' | 'recording'
+export type TaskKind = 'media' | 'ai' | 'transcode' | 'recording' | 'analytics'
 export type TaskScope = 'personal' | 'administration'
 
 export interface TaskMetric
@@ -26,6 +26,7 @@ export interface TaskSummary
 {
   id: string
   kind: TaskKind
+  operationsReportId?: string | null
   type: string
   sessionId: string
   title: string

@@ -1,0 +1,433 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent, h, ref } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { createVuetify } from 'vuetify'
+import { useOperationsAi } from '../src/composables/useOperationsAi'
+import { useOperationsAnalytics } from '../src/composables/useOperationsAnalytics'
+import { roomOverlapCells } from '../src/components/operationsAnalytics/reportDisplay'
+import OperationsAnalyticsView from '../src/views/OperationsAnalyticsView.vue'
+import AnalyticsTable from '../src/components/analytics/AnalyticsTable.vue'
+import AnalyticsUserIdentity from '../src/components/analytics/AnalyticsUserIdentity.vue'
+import OperationsAudience from '../src/components/operationsAnalytics/OperationsAudience.vue'
+import OperationsDataTable from '../src/components/operationsAnalytics/OperationsDataTable.vue'
+import OperationsHistoryList from '../src/components/operationsAnalytics/OperationsHistoryList.vue'
+import OperationsRoomCombinations from '../src/components/operationsAnalytics/OperationsRoomCombinations.vue'
+import OperationsUserRankings from '../src/components/operationsAnalytics/OperationsUserRankings.vue'
+import type { OperationsAnalyticsHistoryItem, OperationsAnalyticsMetrics, OperationsAnalyticsReport, OperationsAnalyticsReportStatus } from '../src/models/operationsAnalytics'
+import type { OperationsAiStatus } from '../src/models/operationsAi'
+import type { AiAnalysisJob } from '../src/models/aiAnalysis'
+import { PERMISSIONS } from '../src/models/auth'
+import { i18n } from '../src/plugins/i18n'
+import { useAuthStore } from '../src/stores/auth'
+
+const api = vi.hoisted(() => ({ rooms: vi.fn(), create: vi.fn(), get: vi.fn(), combinations: vi.fn(), lookup: vi.fn(),
+  history: vi.fn(), remove: vi.fn(), rankings: vi.fn() }))
+const ai = vi.hoisted(() => ({ status: vi.fn(), job: vi.fn(), generate: vi.fn(), cancel: vi.fn() }))
+vi.mock('../src/apis/OperationsAnalyticsAPI', () => ({ OperationsAnalyticsAPI: api }))
+vi.mock('../src/apis/OperationsAiAPI', () => ({ OperationsAiAPI: ai }))
+
+const mounted: VueWrapper[] = []
+const scope = { roomIds: ['1', '2'], startDate: '2026-11-24', endDate: '2026-11-30' }
+const coverage = { selectedSessions: 2, indexedSessions: 1, pendingSessions: 0, missingSessions: 1, failedSessions: 0, sourceCount: 1, missingSourceCount: 0, coverageGaps: 0 }
+const view = { enabled: true, workerAvailable: true }
+const dateInput = defineComponent({
+  props: ['modelValue', 'label'],
+  emits: ['update:modelValue'],
+  setup: (props, { emit }) => () => h('input', { value: props.modelValue instanceof Date ?
+    [props.modelValue.getFullYear(), String(props.modelValue.getMonth() + 1).padStart(2, '0'),
+      String(props.modelValue.getDate()).padStart(2, '0')].join('-') : '',
+    'data-calendar-input': '', 'aria-label': props.label,
+    onInput: (event: Event) => emit('update:modelValue', new Date((event.target as HTMLInputElement).value + 'T00:00:00')) }),
+})
+const rooms = defineComponent({
+  props: ['modelValue', 'items', 'label'],
+  emits: ['update:modelValue'],
+  setup: (props, { emit, slots }) => () => h('div', [slots['prepend-item']?.(), h('select', {
+    multiple: true, 'aria-label': props.label, onChange: (event: Event) => emit('update:modelValue',
+      [...(event.target as HTMLSelectElement).selectedOptions].map(option => option.value)),
+  }, props.items.map((room: { id: string; name: string }) => h('option', { value: room.id, selected: props.modelValue.includes(room.id) }, room.name)))]),
+})
+const container = defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) })
+const button = defineComponent({
+  props: ['disabled', 'loading'], setup: (props, { slots }) => () => h('button', { disabled: props.disabled || props.loading }, slots.default?.()),
+})
+const roomAction = defineComponent({ props: ['title'], setup: props => () => h('button', { type: 'button' }, props.title) })
+const noHistory = { items: [], page: 1, pageSize: 20, total: 0 }
+const historyItem: OperationsAnalyticsHistoryItem = {
+  id: 'previous', title: '2026/11/24 运营分析', query: scope, rooms: [
+    { id: '1', name: '月光电台', avatarUrl: '/api/streamers/moon/avatar', streamerId: '10' },
+  ], timeZone: 'Asia/Shanghai', createdAtUtc: '2026-11-30T01:00:00Z', status: 'Completed', canDelete: true,
+}
+const viewStubs = {
+  VAutocomplete: rooms, VDateInput: dateInput, VListItem: roomAction, VBtn: button, VCard: container, VAlert: container,
+  VProgressLinear: true, VIcon: true, VDivider: true, VChip: container, UserAvatar: true, ConfirmDialog: true,
+}
+
+function report(id: string, roomIds = scope.roomIds): OperationsAnalyticsReport
+{
+  const metrics = (interactionUsers: number) => ({ interactionUsers } as OperationsAnalyticsMetrics)
+  return {
+    schemaVersion: 1, reportId: id, fingerprint: id, timeZone: 'Asia/Shanghai', query: { ...scope, roomIds }, coverage,
+    totals: metrics(15), exclusiveUsers: 12,
+    rooms: roomIds.map((roomId, index) => ({ roomId, exclusiveUsers: 0, metrics: metrics(index ? 8 : 10) })),
+    overlaps: roomIds.length > 1 ? [{ roomId: '1', otherRoomId: '2', users: 3 }] : [],
+    roomDistribution: [], streamerDistribution: [], days: [], revenueFlows: [], firstFlows: [], combinationCount: 2, interactionsByHour: {},
+  }
+}
+
+function status(id: string, state: OperationsAnalyticsReportStatus['status']): OperationsAnalyticsReportStatus
+{
+  return { id, status: state, progress: .6, coverage, report: state === 'Completed' ? report(id) : null }
+}
+
+function aiJob(id: string, state: AiAnalysisJob['state']): AiAnalysisJob
+{
+  return { id, state, progress: 15 } as AiAnalysisJob
+}
+
+function useMounted<T>(hook: () => T, permissions: string[] = [PERMISSIONS.viewRecordings, PERMISSIONS.viewOperationsAnalytics])
+{
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const auth = useAuthStore()
+  auth.user = { id: 'report-owner', email: 'owner@example.test', displayName: '运营', role: 'User', status: 'Active', permissions }
+  let state!: T
+  mounted.push(mount(defineComponent({ setup() { state = hook(); return () => h('div') } }),
+    { global: { plugins: [pinia, i18n] } }))
+  return { state, auth }
+}
+
+function deferred<T>()
+{
+  let resolve!: (response: T) => void
+  const promise = new Promise<T>(accept => { resolve = accept })
+  return { promise, resolve }
+}
+
+beforeEach(() =>
+{
+  vi.resetAllMocks()
+  i18n.global.locale.value = 'zh-CN'
+  api.history.mockResolvedValue(noHistory)
+})
+
+afterEach(() =>
+{
+  mounted.splice(0).forEach(wrapper => wrapper.unmount())
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+describe('运营分析报表', () =>
+{
+  it('使用默认日期和 Vuetify 日期字段，支持全选、清空并提交报表', async () =>
+  {
+    const catalog = Array.from({ length: 7 }, (_, index) => ({ id: String(index + 1), name: '主播 ' + index, streamerId: '10' }))
+    api.rooms.mockResolvedValue({
+      rooms: catalog,
+      timeZone: 'Asia/Shanghai', defaultStartDate: scope.startDate, defaultEndDate: scope.endDate,
+    })
+    api.create.mockResolvedValue(status('new-report', 'WaitingForWorker'))
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/operations-analytics', component: container }] })
+    await router.push('/operations-analytics')
+    const wrapper = mount(OperationsAnalyticsView, { global: { plugins: [i18n, router], stubs: viewStubs } })
+    mounted.push(wrapper)
+    await flushPromises()
+    expect(wrapper.findAll('input[data-calendar-input]').map(field => (field.element as HTMLInputElement).value)).toEqual([scope.startDate, scope.endDate])
+    expect(wrapper.get('button[type="submit"]').attributes()).toHaveProperty('disabled')
+    const buttonsByText = (text: string) => wrapper.findAll('button').find(element => element.text() === text)!
+    await buttonsByText('全选直播间').trigger('click')
+    expect((wrapper.get('select').element as HTMLSelectElement).selectedOptions).toHaveLength(7)
+    await buttonsByText('清空选择').trigger('click')
+    expect((wrapper.get('select').element as HTMLSelectElement).selectedOptions).toHaveLength(0)
+    await buttonsByText('全选直播间').trigger('click')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.create).toHaveBeenCalledWith({ ...scope, roomIds: catalog.map(room => room.id) }, expect.any(AbortSignal))
+    expect(router.currentRoute.value.query.report).toBe('new-report')
+    expect(wrapper.get('[data-report-state]').text()).toBe('等待分析 Worker')
+    const missing = wrapper.findAll('dt').find(term => term.text() === '缺少归档')!
+    expect(missing.element.nextElementSibling?.textContent).toBe('1')
+  })
+
+  it('从历史列表打开之前的快照，恢复筛选并展开所有报告章节', async () =>
+  {
+    api.history.mockResolvedValue({ ...noHistory, items: [historyItem], total: 1 })
+    api.rooms.mockResolvedValue({ rooms: historyItem.rooms, timeZone: 'Asia/Shanghai',
+      defaultStartDate: '2026-11-20', defaultEndDate: '2026-11-20' })
+    api.get.mockResolvedValue({ ...status('previous', 'Completed'), status: 'Stale', rooms: historyItem.rooms, query: scope })
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/operations-analytics', component: container }] })
+    await router.push('/operations-analytics')
+    const wrapper = mount(OperationsAnalyticsView, { global: { plugins: [i18n, router], stubs: {
+      ...viewStubs, AnalyticsContents: true, OperationsReportOverview: true, OperationsAudience: true,
+      OperationsValueFlow: true, OperationsUserRankings: true, OperationsUserLookup: true, OperationsPreferencesPanel: true,
+    } } })
+    mounted.push(wrapper)
+    await flushPromises()
+    expect(wrapper.get('.history-entry').text()).toContain('月光电台')
+    expect(wrapper.get('.history-entry').text()).not.toContain('月光电台 · 1')
+    await wrapper.get('.history-entry-open').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.report).toBe('previous')
+    expect(wrapper.findAll('.operations-section').map(item => item.attributes('id'))).toEqual([
+      'operations-overview', 'operations-audience', 'operations-value-flow', 'operations-users', 'operations-preferences',
+    ])
+    expect(wrapper.get('[data-report-state]').text()).toContain('重新生成')
+    expect(wrapper.findAll('input[data-calendar-input]').map(field => (field.element as HTMLInputElement).value)).toEqual([scope.startDate, scope.endDate])
+  })
+
+  it('目录、排行和 AI 共用底部用户查询面板，关闭后保留查询与焦点', async () =>
+  {
+    const uid = '9223372036854775807'
+    const loaded = report('lookup-dock')
+    api.get.mockResolvedValue({ ...status(loaded.reportId, 'Completed'), report: loaded })
+    api.rooms.mockResolvedValue({ rooms: historyItem.rooms, timeZone: 'Asia/Shanghai',
+      defaultStartDate: scope.startDate, defaultEndDate: scope.endDate })
+    const paidMetrics = { ...loaded.totals, observedAmount: 42, payingUsers: 1 }
+    api.lookup.mockResolvedValue({ uid, userName: '月光听众', rooms: [{ roomId: '1', metrics: paidMetrics },
+      { roomId: '2', metrics: { ...paidMetrics, observedAmount: 0, payingUsers: 0 } }], interactionsByHour: {},
+      metrics: paidMetrics, firstInteractionAtUtc: '2026-11-24T03:00:00Z' })
+    const footer = defineComponent({ props: { app: Boolean }, setup: (props, { slots }) => () => h('div', {
+      'data-layout-footer': props.app,
+    }, slots.default?.()) })
+    const textField = defineComponent({ props: ['modelValue', 'label'], emits: ['update:modelValue'],
+      setup: (props, { emit }) => () => h('input', { 'aria-label': props.label, value: props.modelValue,
+        onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value) }) })
+    const rankings = defineComponent({ emits: ['user'], setup: (_, { emit }) => () => h('button', {
+      'data-ranked-user': '', onClick: () => emit('user', uid),
+    }) })
+    const preferences = defineComponent({ props: ['uid'], emits: ['lookup'], setup: (props, { emit }) => () => h('button', {
+      'data-lookup-ai': props.uid ?? '', onClick: () => emit('lookup'),
+    }) })
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/operations-analytics', component: container }] })
+    await router.push(`/operations-analytics?report=${loaded.reportId}`)
+    const wrapper = mount(OperationsAnalyticsView, { attachTo: document.body, global: {
+      plugins: [i18n, router, createVuetify()], stubs: { ...viewStubs, VFooter: footer, VTextField: textField, VCardText: container,
+        OperationsReportOverview: true, OperationsAudience: true, OperationsValueFlow: true, OperationsUserRankings: rankings,
+        OperationsPreferencesPanel: preferences, OperationsDataTable: true, OperationsChartCard: true, OperationsMetricsBreakdown: true,
+      },
+    } })
+    mounted.push(wrapper)
+    await flushPromises()
+    const toggle = wrapper.get('.contents-actions .operations-lookup-toggle')
+    expect(toggle.text()).toBe('用户查询')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.operations-lookup-panel').exists()).toBe(false)
+
+    await toggle.trigger('click')
+    const panel = wrapper.get('[data-layout-footer="true"] .operations-lookup-panel')
+    expect(toggle.attributes('aria-controls')).toBe(panel.attributes('id'))
+    const uidField = panel.get('input')
+    expect(document.activeElement).toBe(uidField.element)
+    await uidField.setValue(uid)
+    await panel.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.lookup).toHaveBeenCalledWith(loaded.reportId, uid, expect.any(AbortSignal))
+    expect(panel.findAll('.summary-grid .card-content').map(card => card.text())).toEqual([
+      '房间数2', '付费房间数1', '单房最高流水¥42.00', '观测流水¥42.00',
+    ])
+    expect(panel.getComponent(OperationsDataTable).props('rows').map(row => row[2])).toEqual(['100%', '0%'])
+    expect(wrapper.get('[data-lookup-ai]').attributes('data-lookup-ai')).toBe(uid)
+
+    await uidField.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('.operations-lookup-panel').exists()).toBe(false)
+    expect(document.activeElement).toBe(toggle.element)
+    await wrapper.get('[data-lookup-ai]').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('.operations-lookup-panel input').element.value).toBe(uid)
+    expect(wrapper.get('.operations-lookup-result').text()).toContain('月光听众')
+    await wrapper.get('.operations-lookup-panel [aria-label="关闭"]').trigger('click')
+    expect(wrapper.find('.operations-lookup-panel').exists()).toBe(false)
+
+    await wrapper.get('[data-ranked-user]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.operations-lookup-panel').exists()).toBe(true)
+    await wrapper.get('[data-ranked-user]').trigger('click')
+    await flushPromises()
+    expect(api.lookup).toHaveBeenCalledTimes(3)
+  })
+
+  it('确认后删除历史快照并刷新列表', async () =>
+  {
+    api.history.mockResolvedValueOnce({ ...noHistory, items: [historyItem], total: 1 })
+    api.remove.mockResolvedValue(undefined)
+    const confirmation = defineComponent({ props: ['modelValue'], emits: ['confirm'],
+      setup: (props, { emit }) => () => props.modelValue ? h('button', { onClick: () => emit('confirm') }, '确认删除') : null })
+    const wrapper = mount(OperationsHistoryList, { props: { roomIdentity: (id, saved) => ({ name: saved?.name ?? id }) },
+      global: { plugins: [i18n], stubs: { ...viewStubs, ConfirmDialog: confirmation } } })
+    mounted.push(wrapper)
+    await flushPromises()
+    await wrapper.get('button[aria-label^="删除"]').trigger('click')
+    expect(api.remove).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(element => element.text() === '确认删除')!.trigger('click')
+    await flushPromises()
+    expect(api.remove).toHaveBeenCalledWith('previous', expect.any(AbortSignal))
+    expect(wrapper.find('.history-entry').exists()).toBe(false)
+  })
+
+  it('替换报表时中止旧报表轮询并忽略迟到响应', async () =>
+  {
+    vi.useFakeTimers()
+    const firstPoll = deferred<OperationsAnalyticsReportStatus>()
+    api.create.mockResolvedValueOnce(status('old', 'Running')).mockResolvedValueOnce(status('new', 'Completed'))
+    api.get.mockReturnValue(firstPoll.promise)
+    const { state } = useMounted(useOperationsAnalytics)
+    await state.create(scope)
+    await vi.advanceTimersByTimeAsync(1800)
+    const call = api.get.mock.calls[0]
+    expect(call?.[0]).toBe('old')
+    await state.create({ ...scope, roomIds: ['2'] })
+    expect(call?.[1].aborted).toBe(true)
+    firstPoll.resolve(status('old', 'Completed'))
+    await flushPromises()
+    expect(state.report.value?.reportId).toBe('new')
+  })
+
+  it('重叠百分比使用行房间分母且保留空房间无法计算状态', () =>
+  {
+    const data = report('overlap', ['1', '2', '3'])
+    data.rooms[2]!.metrics.interactionUsers = 0
+    const cells = roomOverlapCells(data)
+    expect(cells.find(cell => cell.row === 0 && cell.column === 1)?.ratio).toBe(.3)
+    expect(cells.find(cell => cell.row === 1 && cell.column === 0)?.ratio).toBe(.375)
+    expect(cells.find(cell => cell.row === 2 && cell.column === 0)?.ratio).toBeUndefined()
+    expect(cells.find(cell => cell.row === 0 && cell.column === 2)?.users).toBe(0)
+  })
+
+  it('完整房间组合用房间 ID 解析头像与昵称', async () =>
+  {
+    api.combinations.mockResolvedValue({ page: 1, pageSize: 20, total: 1,
+      items: [{ roomIds: ['1', '2'], users: 2, observedAmount: 10 }] })
+    const roomIdentity = vi.fn((id: string) => ({ name: '主播 ' + id }))
+    const wrapper = mount(OperationsRoomCombinations, { props: { report: report('combination'), roomIdentity },
+      global: { plugins: [i18n], stubs: { ...viewStubs, VCardText: container, VTable: container } } })
+    mounted.push(wrapper)
+    await flushPromises()
+    expect(roomIdentity.mock.calls).toEqual([['1'], ['2']])
+    expect(wrapper.text()).toContain('主播 1')
+    expect(wrapper.text()).toContain('主播 2')
+  })
+
+  it('用户排行复用直播分析表格和身份控件，复制 UID 与查询入口独立', async () =>
+  {
+    const uid = '9223372036854775807'
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    api.rankings.mockResolvedValue({ page: 1, pageSize: 50, total: 1, percentiles: [], items: [{
+      rank: 1, uid, userName: '月光听众', observedAmount: 10, revenueShare: 1, interactionCount: 2, roomCount: 1,
+      superChatAmount: 10, giftAmount: 0, guardAmount: 0, rooms: [],
+    }] })
+    const wrapper = mount(OperationsUserRankings, { props: { report: report('identity', ['1']), roomIdentity: () => ({ name: '月光电台' }) },
+      global: { plugins: [i18n], stubs: { ...viewStubs, VSelect: true, VTextField: true, VTable: container, EventAvatar: true } } })
+    mounted.push(wrapper)
+    await flushPromises()
+    expect(wrapper.getComponent(AnalyticsTable).props()).toMatchObject({ density: 'comfortable', fixedHeader: true })
+    const identity = wrapper.getComponent(AnalyticsUserIdentity)
+    expect(identity.props()).toMatchObject({ userId: uid, userName: '月光听众', showUid: false })
+    expect(identity.get('event-avatar-stub').attributes('sources')).toContain(`/api/audience/${uid}/avatar`)
+    expect(identity.get('.analytics-user-action').attributes('aria-label')).toContain(uid)
+    await identity.get(`button[aria-label="复制 UID ${uid}"]`).trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(uid)
+    expect(identity.get('[role="status"]').text()).toBe('已复制 UID')
+    expect(wrapper.emitted('user')).toBeUndefined()
+    await identity.get('button.analytics-user-action').trigger('click')
+    expect(wrapper.emitted('user')).toEqual([[uid]])
+  })
+
+  it('剪贴板拒绝访问时显示可选中的完整 UID，关闭后回到复制按钮', async () =>
+  {
+    const uid = '9007199254740995'
+    vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) } })
+    const textField = defineComponent({ props: { modelValue: String, readonly: Boolean },
+      setup: props => () => h('input', { value: props.modelValue, readonly: props.readonly }) })
+    const wrapper = mount(AnalyticsUserIdentity, { props: { userId: uid, userName: '月光听众' }, attachTo: document.body,
+      global: { plugins: [i18n], stubs: { ...viewStubs, EventAvatar: true, VDialog: container, VCardText: container, VTextField: textField } } })
+    mounted.push(wrapper)
+    const copyButton = wrapper.get('button.analytics-user-copy')
+    await copyButton.trigger('click')
+    await flushPromises()
+    const input = wrapper.get('input').element
+    expect(input.value).toBe(uid)
+    expect(input.readOnly).toBe(true)
+    expect(wrapper.text()).toContain('手动复制')
+    await wrapper.get('button:not(.analytics-user-copy)').trigger('click')
+    expect(wrapper.find('input').exists()).toBe(false)
+    expect(document.activeElement).toBe(copyButton.element)
+  })
+
+  it('单推人数主值显示分子和分母，零人数没有单推率', async () =>
+  {
+    const wrapper = mount(OperationsAudience, { props: { report: report('audience'), roomIdentity: id => ({ name: id }) },
+      global: { plugins: [i18n, createVuetify()], stubs: { ...viewStubs, VCardText: container, VTable: container,
+        OperationsChartCard: true, OperationsRoomCombinations: true } } })
+    mounted.push(wrapper)
+    const [rate, count] = wrapper.findAll('.summary-grid .card-content')
+    expect(rate!.text()).toBe('单推率80%')
+    expect(count!.get('.stat-value').text()).toBe('12 / 15')
+    const empty = report('empty')
+    empty.totals.interactionUsers = 0
+    empty.exclusiveUsers = 0
+    await wrapper.setProps({ report: empty })
+    expect(rate!.get('.stat-value').text()).toBe('—')
+    expect(count!.get('.stat-value').text()).toBe('0 / 0')
+  })
+})
+
+describe('AI 偏好任务', () =>
+{
+  it('保留归档修订前的偏好结果并限制历史快照生成', async () =>
+  {
+    ai.status.mockResolvedValue({ ...view, job: aiJob('saved', 'Completed') })
+    const { state } = useMounted(() => useOperationsAi(ref('r'), ref(undefined), ref(undefined), vi.fn(), ref(true)),
+      [PERMISSIONS.viewRecordings, PERMISSIONS.viewOperationsAnalytics, PERMISSIONS.generateAnalytics])
+    await flushPromises()
+    expect(state.job.value?.id).toBe('saved')
+    expect(state.canGenerate.value).toBe(false)
+    await state.generate()
+    expect(ai.generate).not.toHaveBeenCalled()
+  })
+
+  it('查看权限独立于执行权限，生成使用确切 UID 并允许取消', async () =>
+  {
+    const uid = ref<string | undefined>('9007199254740995')
+    ai.status.mockResolvedValue(view)
+    ai.generate.mockResolvedValue({ ...view, job: aiJob('a', 'Queued') })
+    ai.cancel.mockResolvedValue({ ...view, job: aiJob('a', 'Cancelled') })
+    const { state, auth } = useMounted(() => useOperationsAi(ref('r'), uid, ref(undefined), vi.fn()))
+    await flushPromises()
+    await state.generate()
+    expect(ai.generate).not.toHaveBeenCalled()
+    auth.user!.permissions.push(PERMISSIONS.generateAnalytics)
+    await state.generate()
+    expect(ai.generate).toHaveBeenCalledWith('r', '9007199254740995', false, expect.any(AbortSignal))
+    expect(state.canCancel.value).toBe(true)
+    await state.cancel()
+    expect(ai.cancel).toHaveBeenCalledWith('r', 'a', expect.any(AbortSignal))
+    expect(state.job.value?.state).toBe('Cancelled')
+    expect(state.canGenerate.value).toBe(true)
+  })
+
+  it('群体与个人状态请求互斥，历史深链接不会串用最新的群体结果', async () =>
+  {
+    const group = deferred<OperationsAiStatus>()
+    const uid = ref<string>()
+    const link = ref<string>()
+    const statusFor = (id: string) => ({ ...view, job: aiJob(id, 'Completed') })
+    ai.status.mockReturnValueOnce(group.promise).mockResolvedValue(statusFor('person'))
+    ai.job.mockResolvedValue(statusFor('history'))
+    const { state } = useMounted(() => useOperationsAi(ref('r'), uid, link, vi.fn()))
+    uid.value = '12'
+    await flushPromises()
+    expect(ai.status.mock.calls[0]?.[2].aborted).toBe(true)
+    group.resolve(statusFor('group'))
+    await flushPromises()
+    expect(state.job.value?.id).toBe('person')
+    link.value = 'history'
+    await flushPromises()
+    expect(ai.job).toHaveBeenCalledWith('r', 'history', expect.any(AbortSignal))
+    expect(state.job.value?.id).toBe('history')
+  })
+})

@@ -52,4 +52,13 @@ internal sealed record WorkerServiceIdentity
         DisplayName = "Yohuke Live Recorder AI Worker",
         OwnerMarker = "Managed by Yohuke.LiveRecorder.AI.Worker"
     };
+
+    internal static WorkerServiceIdentity Analytics { get; } = new()
+    {
+        ServiceName = "yohuke-live-recorder-analytics-worker",
+        LaunchdLabel = "com.yohuke.live-recorder.analytics-worker",
+        DirectoryName = "AnalyticsWorkerService",
+        DisplayName = "Yohuke Live Recorder Analytics Worker",
+        OwnerMarker = "Managed by Yohuke.LiveRecorder.Analytics.Worker"
+    };
 }

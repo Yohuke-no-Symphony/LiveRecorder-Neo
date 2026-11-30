@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <ItemGroup>
-        <ProjectReference Include="../../Layers/Yohuke.LiveRecorder.Domain/Yohuke.LiveRecorder.Domain.csproj" />
+        <ProjectReference Include="../../Layers/Yohuke.LiveRecorder.Application/Yohuke.LiveRecorder.Application.csproj" />
+        <ProjectReference Include="../Yohuke.LiveRecorder.Analytics.Contracts/Yohuke.LiveRecorder.Analytics.Contracts.csproj" />
         <InternalsVisibleTo Include="Yohuke.LiveRecorder.Infrastructure" />
         <InternalsVisibleTo Include="Yohuke.LiveRecorder.Tests" />
     </ItemGroup>

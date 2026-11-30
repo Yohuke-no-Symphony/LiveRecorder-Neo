@@ -15,7 +15,7 @@ namespace Yohuke.LiveRecorder.Infrastructure.Tasks;
 /// <summary>统一查询业务任务，并独立清理个人或管理员的历史展示记录。</summary>
 public sealed class TaskHistoryService(IMongoContext context, WorkerConnectionStatusTracker connections, IAppPaths paths)
 {
-    private static readonly HashSet<string> Kinds = ["media", "ai", "transcode", "recording"];
+    private static readonly HashSet<string> Kinds = ["media", "ai", "transcode", "recording", "analytics"];
     private static readonly HashSet<string> States = ["all", "active", "failed", "Queued", "Running", "Publishing", "Completed", "Failed", "Cancelled", "Skipped", "Partial", "Interrupted"];
 
     /// <summary>批量投影每个节点最新的三条活动任务。</summary>

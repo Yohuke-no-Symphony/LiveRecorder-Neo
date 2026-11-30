@@ -36,6 +36,11 @@ $workerProjects = @(
         ProjectName = 'Yohuke.LiveRecorder.AI.Worker'
         DirectoryName = 'ai'
         ExecutableName = 'ylr-ai-worker'
+    },
+    @{
+        ProjectName = 'Yohuke.LiveRecorder.Analytics.Worker'
+        DirectoryName = 'analytics'
+        ExecutableName = 'ylr-analytics-worker'
     }
 )
 $workerVersionProject = Join-Path $PSScriptRoot "Sources/Worker/$($workerProjects[0].ProjectName)/$($workerProjects[0].ProjectName).csproj"

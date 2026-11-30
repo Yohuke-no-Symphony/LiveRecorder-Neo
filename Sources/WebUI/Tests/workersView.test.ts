@@ -9,7 +9,7 @@ import { VBtn } from 'vuetify/components/VBtn'
 import { MediaAPI } from '../src/apis/MediaAPI'
 import { TranscodingAPI } from '../src/apis/TranscodingAPI'
 import { TaskHistoryAPI } from '../src/apis/TaskHistoryAPI'
-import { defaultWorkerConfiguration, type AiWorker, type ClippingWorker, type RecordingWorker, type TranscodingWorker, type Worker } from '../src/models/transcoding'
+import { defaultWorkerConfiguration, type AiWorker, type AnalyticsWorker, type ClippingWorker, type RecordingWorker, type TranscodingWorker, type Worker } from '../src/models/transcoding'
 import { i18n } from '../src/plugins/i18n'
 import WorkersView from '../src/views/WorkersView.vue'
 
@@ -31,6 +31,7 @@ let transcoding: TranscodingWorker
 let clipping: ClippingWorker
 let recording: RecordingWorker
 let ai: AiWorker
+let analytics: AnalyticsWorker
 let pinia: Pinia
 
 async function open(): Promise<VueWrapper>
@@ -64,7 +65,8 @@ beforeEach(() =>
   clipping = { ...transcoding, id: 'clipping-1', kind: 'Clipping', name: '切片节点乙', configuration: defaultWorkerConfiguration('Clipping') }
   recording = { ...transcoding, id: 'recording-1', kind: 'Recording', name: '录像节点丙', configuration: defaultWorkerConfiguration('Recording') }
   ai = { ...transcoding, id: 'ai-1', kind: 'AI', name: 'AI节点丁', configuration: defaultWorkerConfiguration('AI') }
-  vi.mocked(TranscodingAPI.workers).mockResolvedValue([transcoding, clipping, recording, ai])
+  analytics = { ...transcoding, id: 'analytics-1', kind: 'Analytics', name: '分析节点戊', configuration: defaultWorkerConfiguration('Analytics') }
+  vi.mocked(TranscodingAPI.workers).mockResolvedValue([transcoding, clipping, recording, ai, analytics])
   vi.mocked(TaskHistoryAPI.active).mockResolvedValue({})
 })
 
@@ -84,7 +86,7 @@ describe('独立Worker管理页', () =>
   {
     const wrapper = await open()
     expect(wrapper.get('h1').text()).toBe('Worker')
-    expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['转码', '切片', '录像', 'AI'])
+    expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['转码', '切片', '录像', '运营分析', 'AI'])
     expect(wrapper.text()).toContain('转码节点甲')
     expect(wrapper.text()).not.toContain('切片节点乙')
     expect(TranscodingAPI.workers).toHaveBeenCalledTimes(1)
@@ -142,9 +144,9 @@ describe('独立Worker管理页', () =>
   {
     const wrapper = await open()
     for (const [language, title, tabs] of [
-      ['zh-CN', 'Worker', ['转码', '切片', '录像', 'AI']],
-      ['en-US', 'Workers', ['Transcoding', 'Clipping', 'Recording', 'AI']],
-      ['ja-JP', 'Worker', ['トランスコード', '切り抜き', '録画', 'AI']],
+      ['zh-CN', 'Worker', ['转码', '切片', '录像', '运营分析', 'AI']],
+      ['en-US', 'Workers', ['Transcoding', 'Clipping', 'Recording', 'Analytics', 'AI']],
+      ['ja-JP', 'Worker', ['トランスコード', '切り抜き', '録画', '運営分析', 'AI']],
     ] as const)
     {
       i18n.global.locale.value = language
@@ -167,5 +169,16 @@ describe('独立Worker管理页', () =>
     expect(wrapper.text()).not.toContain('录像节点丙')
     await vi.advanceTimersByTimeAsync(5000)
     expect(TranscodingAPI.workers).toHaveBeenCalledTimes(3)
+  })
+
+  it('运营分析分类独立轮询对应节点和活动任务', async () =>
+  {
+    const wrapper = await open()
+    await selectTab(wrapper, '运营分析')
+
+    expect(wrapper.get('h2').text()).toBe('运营分析 Worker')
+    expect(wrapper.findAll('.worker-row')).toHaveLength(1)
+    expect(wrapper.get('.worker-row').text()).toContain('分析节点戊')
+    expect(TaskHistoryAPI.active).toHaveBeenLastCalledWith(['analytics-1'], expect.any(AbortSignal))
   })
 })

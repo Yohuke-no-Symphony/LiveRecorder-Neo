@@ -9,26 +9,26 @@
     </CardHeader>
     <p v-if="metric.startsWith('redPocket')" class="px-4 pb-3 text-caption muted">{{
       t('views.analytics.redPocketExplanation') }}</p>
-    <v-table density="comfortable">
+    <AnalyticsTable :label="t('views.analytics.activeUsers')">
       <thead>
       <tr>
-        <th>{{ t('views.analytics.rank') }}</th>
-        <th>{{ t('views.common.user') }}</th>
-        <th class="text-end">{{ t(`views.analytics.ranking.${metric}`) }}</th>
-        <th class="text-end">{{ t('views.analytics.observedAmount') }}</th>
+        <th scope="col">{{ t('views.analytics.rank') }}</th>
+        <th scope="col">{{ t('views.common.user') }}</th>
+        <th scope="col" class="text-end">{{ t(`views.analytics.ranking.${metric}`) }}</th>
+        <th scope="col" class="text-end">{{ t('views.analytics.observedAmount') }}</th>
       </tr>
       </thead>
       <tbody>
       <tr v-for="(user, index) in users" :key="user.userId">
         <td class="mono text-caption muted">{{ formatNumber(index + 1) }}</td>
-        <td class="py-3 text-body-2">
+        <th scope="row" class="analytics-table-user">
           <AnalyticsUserIdentity :user-id="user.userId" :user-name="user.userName"/>
-        </td>
+        </th>
         <td class="ranking-value mono text-caption text-end">{{ formatValue(user[metric]) }}</td>
         <td class="mono text-caption text-end">{{ formatMoney(user.paidAmount) }}</td>
       </tr>
       </tbody>
-    </v-table>
+    </AnalyticsTable>
     <EmptyState v-if="!users.length" :title="t('views.analytics.noActiveUsers')" icon="mdi-account-group-outline"/>
   </v-card>
 </template>
@@ -40,6 +40,7 @@ import type {Analytics} from '@/models/media'
 import {formatMoney, formatNumber} from '@/utilities/format'
 import EmptyState from '@/components/common/EmptyState.vue'
 import CardHeader from '@/components/common/CardHeader.vue'
+import AnalyticsTable from '@/components/analytics/AnalyticsTable.vue'
 import AnalyticsUserIdentity from '@/components/analytics/AnalyticsUserIdentity.vue'
 
 const METRICS = ['danmuCount', 'superChatAmount', 'superChatCount', 'giftAmount', 'giftQuantity', 'guardAmount', 'guardQuantity', 'redPocketAmount', 'redPocketCount'] as const
@@ -60,10 +61,6 @@ function formatValue(value: number | null): string {
 <style scoped>
 .ranking-selector {
   width: 260px;
-}
-
-.user-ranking :deep(tbody tr:last-child td) {
-  border-bottom: none;
 }
 
 @media (max-width: 600px) {

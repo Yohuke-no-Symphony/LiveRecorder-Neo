@@ -86,6 +86,11 @@ const links = computed(() => [
     title: t('shell.nav.analytics'),
     icon: 'mdi-chart-timeline-variant'
   }] : []),
+  ...(auth.canViewOperationsAnalytics ? [{
+    to: '/operations-analytics',
+    title: t('shell.nav.operationsAnalytics'),
+    icon: 'mdi-chart-box-outline'
+  }] : []),
   {to: '/trash', title: t('shell.nav.trash'), icon: 'mdi-delete-outline'},
 ])
 const adminLinks = computed(() => [

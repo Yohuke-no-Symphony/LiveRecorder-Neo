@@ -44,6 +44,8 @@ export const useAuthStore = defineStore('auth', () =>
   const canConfigureRecordings = computed(() => canViewRecordings.value && hasPermission(PERMISSIONS.configureRecordings))
   const canViewAnalytics = computed(() => canViewRecordings.value && hasPermission(PERMISSIONS.viewAnalytics))
   const canGenerateAnalytics = computed(() => canViewAnalytics.value && hasPermission(PERMISSIONS.generateAnalytics))
+  const canViewOperationsAnalytics = computed(() => canViewRecordings.value && hasPermission(PERMISSIONS.viewOperationsAnalytics))
+  const canGenerateOperationsAnalytics = computed(() => canViewOperationsAnalytics.value && hasPermission(PERMISSIONS.generateAnalytics))
   const canPurgeRecordings = computed(() => hasPermission(PERMISSIONS.purgeRecordings))
   const homePath = computed(() => canViewRecordings.value ? '/' : '/account')
   let initialLoad: Promise<void> | undefined
@@ -241,5 +243,5 @@ export const useAuthStore = defineStore('auth', () =>
     setCsrfToken('')
   }
 
-  return { user, installed, requiresToken, dataDirectory, recordsDirectory, ready, providers, oauthDraft, isAdmin, hasAccess, canManageRecordings, canConfigureRecordings, canViewAnalytics, canGenerateAnalytics, canPurgeRecordings, canViewRecordings, canDownloadRecordings, canCreateClips, canManageClips, canUploadLiveMarkers, canGenerateLiveMarkers, canManageLiveMarkers, permissionDefinitions, hasPermission, homePath, bootstrap, refresh, login, logout, clearSession, setLanguage, setDisplayName, changeAvatar, analyticsPreferenceSaving, setAnalyticsRangePinned, playbackPreferenceSaving, setPlaybackEventRetentionCount }
+  return { user, installed, requiresToken, dataDirectory, recordsDirectory, ready, providers, oauthDraft, isAdmin, hasAccess, canManageRecordings, canConfigureRecordings, canViewAnalytics, canGenerateAnalytics, canViewOperationsAnalytics, canGenerateOperationsAnalytics, canPurgeRecordings, canViewRecordings, canDownloadRecordings, canCreateClips, canManageClips, canUploadLiveMarkers, canGenerateLiveMarkers, canManageLiveMarkers, permissionDefinitions, hasPermission, homePath, bootstrap, refresh, login, logout, clearSession, setLanguage, setDisplayName, changeAvatar, analyticsPreferenceSaving, setAnalyticsRangePinned, playbackPreferenceSaving, setPlaybackEventRetentionCount }
 })

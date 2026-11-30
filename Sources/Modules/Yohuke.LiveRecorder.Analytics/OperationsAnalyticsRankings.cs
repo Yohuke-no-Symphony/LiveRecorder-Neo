@@ -1,0 +1,105 @@
+using Yohuke.LiveRecorder.Analytics.Contracts;
+
+namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
+
+internal sealed class OperationsAnalyticsRankings
+{
+    private const int PAGE_SIZE = 50;
+
+    private static readonly IReadOnlyDictionary<string, Func<OperationsAnalyticsRankingItem, decimal>> Values =
+        new Dictionary<string, Func<OperationsAnalyticsRankingItem, decimal>>(StringComparer.Ordinal)
+        {
+            [OperationsAnalyticsRankingQuery.REVENUE] = user => user.ObservedAmount,
+            [OperationsAnalyticsRankingQuery.INTERACTIONS] = user => user.InteractionCount,
+            [OperationsAnalyticsRankingQuery.ROOMS] = user => user.RoomCount,
+            [OperationsAnalyticsRankingQuery.SUPER_CHAT] = user => user.SuperChatAmount,
+            [OperationsAnalyticsRankingQuery.GIFTS] = user => user.GiftAmount,
+            [OperationsAnalyticsRankingQuery.GUARD] = user => user.GuardAmount
+        };
+
+    private readonly Dictionary<string, OperationsAnalyticsRankingItem[]> orders = new(StringComparer.Ordinal);
+    private readonly OperationsAnalyticsRankPercentiles[] percentiles;
+
+    internal OperationsAnalyticsRankings(IReadOnlyCollection<OperationsAnalyticsRankingItem> users, CancellationToken cancellationToken)
+    {
+        foreach (var (metric, value) in Values)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            orders.Add(metric, users.OrderByDescending(value).ThenBy(user => user.Uid.Length)
+                .ThenBy(user => user.Uid, StringComparer.Ordinal).ToArray());
+        }
+
+        var payingUsers = orders[OperationsAnalyticsRankingQuery.REVENUE].TakeWhile(user => user.ObservedAmount > 0).Count();
+        percentiles =
+        [
+            CalculatePercentiles(OperationsAnalyticsRankingQuery.REVENUE, payingUsers),
+            CalculatePercentiles(OperationsAnalyticsRankingQuery.INTERACTIONS, users.Count),
+            CalculatePercentiles(OperationsAnalyticsRankingQuery.ROOMS, users.Count)
+        ];
+        EstimatedBytes = 256L + 512L * users.Count + 160L * users.Sum(user => (long)user.RoomCount);
+    }
+
+    internal long EstimatedBytes { get; }
+
+    internal static bool Supports(string rankBy) => Values.ContainsKey(rankBy);
+
+    internal static OperationsAnalyticsRankingItem ProjectUser(OperationsAnalyticsUserDetail user, decimal reportRevenue) => new()
+    {
+        Uid = user.Uid,
+        InteractionCount = Interactions(user.Metrics),
+        ObservedAmount = user.Metrics.ObservedAmount,
+        RevenueShare = reportRevenue > 0 ? user.Metrics.ObservedAmount / reportRevenue : null,
+        SuperChatAmount = user.Metrics.SuperChatAmount,
+        GiftAmount = user.Metrics.GiftAmount,
+        GuardAmount = user.Metrics.GuardAmount,
+        Rooms = user.Rooms.Select(room => new OperationsAnalyticsRankingRoom(room.RoomId, Interactions(room.Metrics),
+            room.Metrics.ObservedAmount)).ToArray()
+    };
+
+    internal OperationsAnalyticsRankingPage ReadPage(OperationsAnalyticsRankingQuery query, CancellationToken cancellationToken)
+    {
+        var ordered = orders[query.RankBy];
+        var lastRank = Math.Min(query.MaxRank ?? ordered.Length, ordered.Length);
+        var skip = (query.Page - 1L) * PAGE_SIZE;
+        var items = new List<OperationsAnalyticsRankingItem>(Math.Min(lastRank, PAGE_SIZE));
+        var total = 0;
+        for (var index = 0; index < lastRank; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var user = ordered[index];
+            if (user.ObservedAmount < query.MinRevenue || (user.RevenueShare ?? 0) < query.MinRevenueShare ||
+                user.InteractionCount < query.MinInteractions ||
+                query.RoomId is { } roomId && !user.Rooms.Any(room => room.RoomId == roomId))
+            {
+                continue;
+            }
+            if (total >= skip && items.Count < PAGE_SIZE)
+            {
+                items.Add(user with { Rank = index + 1 });
+            }
+            total++;
+        }
+        return new(items.ToArray(), query.Page, PAGE_SIZE, total, percentiles);
+    }
+
+    private static long Interactions(OperationsAnalyticsMetrics metrics) =>
+        checked(metrics.DanmuCount + metrics.GiftCount + metrics.SuperChatCount + metrics.GuardCount + metrics.RedPocketCount);
+
+    private OperationsAnalyticsRankPercentiles CalculatePercentiles(string metric, int sampleSize)
+    {
+        if (sampleSize == 0)
+        {
+            return new(metric, 0, null, null, null, null);
+        }
+
+        var sorted = orders[metric];
+        var value = Values[metric];
+        decimal At(int percentile)
+        {
+            var rank = (int)((sampleSize * (long)percentile + 99) / 100);
+            return value(sorted[sampleSize - rank]);
+        }
+
+        return new(metric, sampleSize, At(95), At(75), At(50), At(30));
+    }
+}

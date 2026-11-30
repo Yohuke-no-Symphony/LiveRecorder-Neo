@@ -10,6 +10,7 @@ internal sealed class AnalyticsMoneyObservation
     internal string UserId { get; set; } = "";
     internal string UserName { get; set; } = "";
     internal long BucketKey { get; init; }
+    internal double OffsetMs { get; set; }
     internal decimal Amount { get; set; }
     internal bool UnknownAmount { get; set; }
     internal long GiftQuantity { get; set; }

@@ -28,6 +28,7 @@ internal static class TaskSummaryMapper
         var mayOperate = viewer.IsAdmin || Text(row, "InitiatorUserId") == viewer.UserId;
         var permission = kind switch
         {
+            "ai" when type == AiJobPurposes.AUDIENCE_PREFERENCES => false,
             "ai" => viewer.Has(PermissionIds.VIEW_RECORDINGS) && (type == AiJobPurposes.LIVE_MARKERS
                 ? viewer.Has(PermissionIds.GENERATE_LIVE_MARKERS)
                 : viewer.Has(PermissionIds.VIEW_ANALYTICS) && viewer.Has(PermissionIds.GENERATE_ANALYTICS)),
@@ -62,8 +63,8 @@ internal static class TaskSummaryMapper
             InitiatorAvatarUrl = Text(row, "InitiatorAvatarUrl"), WorkerId = worker, WorkerName = Text(row, "WorkerName"),
             WorkerOnline = worker is null or "local" ? null : connections.IsOnline(worker),
             ProfileName = Text(data, "ProfileName"), Mode = Text(data, "Mode"),
-            LiveMarkerFileId = Text(data, "LiveMarkerFileId"),
-            Progress = state == "Completed" ? 100 : Math.Clamp(Number(row, "Progress") ?? 0, 0, 99.9),
+            LiveMarkerFileId = Text(data, "LiveMarkerFileId"), OperationsReportId = Text(data, "OperationsReportId"),
+            Progress = state == "Completed" ? 100 : Math.Clamp((Number(row, "Progress") ?? 0) * (kind == "analytics" ? 100 : 1), 0, 99.9),
             Attempt = (int)(Number(row, "Attempt") ?? 0), CreatedAtUtc = Date(row, "CreatedAtUtc") ?? DateTime.UnixEpoch,
             FinishedAtUtc = Date(row, "FinishedAtUtc"), LastUpdatedAtUtc = updatedAt,
             Error = error, CancelRequested = Bool(data, "CancelRequested"),
@@ -79,8 +80,15 @@ internal static class TaskSummaryMapper
             CanAbandonRecordingUpload = viewer.IsAdmin && Bool(data, "CanAbandonRecordingUpload"),
             RecordingUploadAbandonmentState = abandonment,
             CanDelete = terminal && mayOperate,
-            CanViewResults = kind == "recording" ? Bool(data, "Playable") && viewer.Has(PermissionIds.VIEW_RECORDINGS)
-                : viewer.Has(PermissionIds.VIEW_RECORDINGS),
+            CanViewResults = kind switch
+            {
+                "recording" => Bool(data, "Playable") && viewer.Has(PermissionIds.VIEW_RECORDINGS),
+                "ai" when type == AiJobPurposes.AUDIENCE_PREFERENCES => viewer.Has(PermissionIds.VIEW_RECORDINGS)
+                    && viewer.Has(PermissionIds.VIEW_OPERATIONS_ANALYTICS) && Text(row, "InitiatorUserId") == viewer.UserId,
+                "analytics" => viewer.Has(PermissionIds.VIEW_RECORDINGS) && viewer.Has(PermissionIds.VIEW_OPERATIONS_ANALYTICS)
+                    && Text(row, "InitiatorUserId") == viewer.UserId,
+                _ => viewer.Has(PermissionIds.VIEW_RECORDINGS)
+            },
             OutputCount = (int)(Number(data, "OutputCount") ?? 0), Stages = stages
         };
     }

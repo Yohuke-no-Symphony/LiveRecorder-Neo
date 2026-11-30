@@ -113,7 +113,7 @@ const stateOptions = computed(() => ['all', 'active', 'Completed', 'failed', 'Ca
   title: t(`taskHistory.states.${value}`)
 })))
 const typeOptions = computed(() => [{value: 'all', title: t('taskHistory.all')}, ...['Clip', 'Analysis', 'LiveMarkers',
-  ...(auth.isAdmin ? ['Transcode', 'Repair', 'Merge'] : []), ...(administration.value ? ['Recording'] : [])]
+  ...(auth.isAdmin ? ['Transcode', 'Repair', 'Merge'] : []), ...(administration.value ? ['Recording', 'IndexSession'] : [])]
   .map(value => ({value, title: taskTypeLabel(value)}))])
 const originOptions = computed(() => ['all', 'User', 'Automatic', 'Legacy'].map(value => ({
   value,

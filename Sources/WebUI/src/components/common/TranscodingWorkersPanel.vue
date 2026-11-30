@@ -34,7 +34,7 @@
           <template v-if="isRecording">{{ t('transcoding.activeRecordings', { count: worker.telemetry.activeRecordings
             ?? worker.telemetry.runningJobs ?? worker.telemetry.runningCpu }) }} · {{ t('transcoding.pendingUpload', {
             bytes: formatBytes(worker.telemetry.pendingUploadBytes ?? -1) }) }}</template>
-          <template v-else-if="isClipping || isAi">{{ t('transcoding.runningJobs', { count: worker.telemetry.runningJobs
+          <template v-else-if="!isTranscoding">{{ t('transcoding.runningJobs', { count: worker.telemetry.runningJobs
             ?? worker.telemetry.runningCpu + worker.telemetry.runningGpu }) }}</template>
           <template v-else>CPU {{ worker.telemetry.cpuPercent === null ? '—' :
             `${Math.round(worker.telemetry.cpuPercent)}%` }} · GPU {{ worker.telemetry.runningGpu }} · CPU {{
@@ -197,7 +197,7 @@ const configurationFields: {
     max: 64,
     kinds: ['Transcoding', 'Clipping', 'Recording']
   },
-  {key: 'maxConcurrentJobs', label: 'aiConcurrency', min: 1, max: 64, kinds: ['AI']},
+  {key: 'maxConcurrentJobs', label: 'aiConcurrency', min: 1, max: 64, kinds: ['AI', 'Analytics']},
   {key: 'gpuConcurrency', label: 'gpuConcurrency', min: 0, max: 64, kinds: ['Transcoding']}, {
     key: 'cpuConcurrency',
     label: 'cpuConcurrency',
@@ -238,7 +238,7 @@ const configurationFields: {
     min: 0,
     step: 'any',
     unit: 1024 ** 2,
-    kinds: ['Transcoding', 'Clipping', 'AI']
+    kinds: ['Transcoding', 'Clipping', 'AI', 'Analytics']
   }, {key: 'uploadBytesPerSecond', label: 'uploadMiB', min: 0, step: 'any', unit: 1024 ** 2},
 ]
 const configurationLabels: Record<WorkerKind, Partial<Record<NumericKey, string>>> = {
@@ -246,24 +246,25 @@ const configurationLabels: Record<WorkerKind, Partial<Record<NumericKey, string>
   Clipping: {maxConcurrentEncodes: 'clippingConcurrency', maxCacheBytes: 'workspaceGiB'},
   Recording: {maxConcurrentEncodes: 'recordingConcurrency', maxCacheBytes: 'recordingSpoolGiB'},
   AI: {},
+  Analytics: {maxConcurrentJobs: 'analyticsConcurrency'},
 }
 const titleKeys: Record<WorkerKind, string> = {
   Transcoding: 'transcoding.workers',
   Clipping: 'transcoding.clippingWorkers',
   Recording: 'transcoding.recordingWorkers',
   AI: 'transcoding.aiWorkers',
+  Analytics: 'transcoding.analyticsWorkers',
 }
 const errorKeys: Record<WorkerKind, string> = {
   Transcoding: 'transcoding.invalidWorker',
   Clipping: 'transcoding.invalidClippingWorker',
   Recording: 'transcoding.invalidRecordingWorker',
   AI: 'transcoding.invalidAiWorker',
+  Analytics: 'transcoding.invalidAnalyticsWorker',
 }
 const {t} = useI18n()
 const props = withDefaults(defineProps<{ kind?: WorkerKind }>(), {kind: 'Transcoding'})
-const isClipping = computed(() => props.kind === 'Clipping')
 const isRecording = computed(() => props.kind === 'Recording')
-const isAi = computed(() => props.kind === 'AI')
 const isTranscoding = computed(() => props.kind === 'Transcoding')
 const titleKey = computed(() => titleKeys[props.kind])
 const numericFields = computed(() => configurationFields.filter(field => !field.kinds || field.kinds.includes(props.kind))

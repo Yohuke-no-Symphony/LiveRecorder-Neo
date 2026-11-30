@@ -17,6 +17,7 @@ public static class UserPermissionNames
     public const string MANAGE_RECORDINGS = PermissionIds.MANAGE_RECORDINGS;
     public const string CONFIGURE_RECORDINGS = PermissionIds.CONFIGURE_RECORDINGS;
     public const string VIEW_ANALYTICS = PermissionIds.VIEW_ANALYTICS;
+    public const string VIEW_OPERATIONS_ANALYTICS = PermissionIds.VIEW_OPERATIONS_ANALYTICS;
     public const string GENERATE_ANALYTICS = PermissionIds.GENERATE_ANALYTICS;
     public const string PURGE_RECORDINGS = PermissionIds.PURGE_RECORDINGS;
 

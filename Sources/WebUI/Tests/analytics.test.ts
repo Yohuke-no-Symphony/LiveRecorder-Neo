@@ -8,6 +8,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import AnalyticsView from '../src/views/AnalyticsView.vue'
 import SessionPickerDialog from '../src/components/library/SessionPickerDialog.vue'
 import ActivityChart from '../src/components/analytics/ActivityChart.vue'
+import AnalyticsTable from '../src/components/analytics/AnalyticsTable.vue'
 import UserRanking from '../src/components/analytics/UserRanking.vue'
 import type { Analytics, BroadcastSession } from '../src/models/media'
 import { formatMoney } from '../src/utilities/format'
@@ -21,7 +22,7 @@ const card = defineComponent({ setup: (_, { slots }) => () => h('div', slots.def
 const table = defineComponent({ setup: (_, { slots }) => () => h('table', slots.default?.()) })
 const select = defineComponent({ props: ['modelValue', 'items', 'label'], emits: ['update:modelValue'], setup: (props, { emit }) => () => h('select', { value: props.modelValue, 'aria-label': props.label, onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLSelectElement).value) }, props.items.map((item: { value: string; title: string }) => h('option', { value: item.value }, item.title))) })
 const button = defineComponent({ emits: ['click'], setup: (_, { slots, emit }) => () => h('button', { onClick: () => emit('click') }, slots.default?.()) })
-const stubs = { SessionPickerDialog: true, AnalyticsRangeOverview: true, AnalyticsContributions: true, VCombobox: true, RelationshipCharts: true, AiAnalysisPanel: true, AiAnalysisToolbar: true, AiAnalysisDetailsDialog: true, VCard: card, VTable: table, VSelect: select, VAlert: card, VProgressLinear: true, VMenu: true, VTooltip: true, VBtn: button, VBtnToggle: card, VDivider: true, VListItem: true, VProgressCircular: true, VIcon: true }
+const stubs = { SessionPickerDialog: true, AnalyticsRangeOverview: true, AnalyticsContributions: true, VCombobox: true, RelationshipCharts: true, AiAnalysisPanel: true, AiAnalysisToolbar: true, AiAnalysisDetailsDialog: true, VCard: card, VTable: table, VSelect: select, VAlert: card, VProgressLinear: true, VMenu: true, VTooltip: true, VBtn: button, VBtnToggle: card, VDivider: true, VListItem: true, VProgressCircular: true, VIcon: true, VDialog: true, VTextField: true }
 const mounted: VueWrapper[] = []
 
 function source(id = 's1'): BroadcastSession
@@ -186,6 +187,8 @@ describe('分析流水与分类', () =>
     expect(link.attributes('rel')?.split(' ')).toEqual(expect.arrayContaining(['noopener', 'noreferrer']))
     expect(link.get('.analytics-user-name').text()).toBe(viewer.userName)
     expect(link.attributes('title')).toBe(viewer.userName)
+    expect(wrapper.getComponent(AnalyticsTable).props('density')).toBe('comfortable')
+    expect(wrapper.get('tbody th[scope="row"] button.analytics-user-copy').attributes('aria-label')).toContain(viewer.userId)
     const avatar = link.get('img')
     expect(new URL(avatar.attributes('src')!).pathname).toBe('/api/audience/9223372036854775807/avatar')
     expect(avatar.attributes('loading')).toBe('lazy')
@@ -206,6 +209,7 @@ describe('分析流水与分类', () =>
     expect(wrapper.get('tbody .avatar-initial').text()).toBe('访')
     expect(wrapper.find('tbody a').exists()).toBe(false)
     expect(wrapper.find('tbody img').exists()).toBe(false)
+    expect(wrapper.find('tbody .analytics-user-copy').exists()).toBe(false)
   })
 
   it('切换排行榜指标后同步头像和用户主页', async () =>
@@ -307,7 +311,7 @@ describe('独立同传统计', () =>
     expect(section.get('tbody a').attributes('href')).toBe('https://space.bilibili.com/123456')
     expect(new URL(section.get('tbody img').attributes('src')!).pathname).toBe('/api/audience/123456/avatar')
     expect(section.get('.translation-user-count').text()).toBe('12')
-    expect(section.findAll('th').map(header => header.text())).toEqual(['排名', '用户', '同传条数'])
+    expect(section.findAll('thead th').map(header => header.text())).toEqual(['排名', '用户', '同传条数'])
     expect(section.get('svg').attributes('aria-label')).toBe('同传量')
     expect(section.find('[data-metric]').exists()).toBe(false)
     await section.findAll('.chart-bucket')[1]!.trigger('focus')

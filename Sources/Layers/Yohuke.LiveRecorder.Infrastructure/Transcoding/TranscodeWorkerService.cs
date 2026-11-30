@@ -3,6 +3,7 @@ using System.Text;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
 using Yohuke.LiveRecorder.Infrastructure.Jobs;
@@ -27,7 +28,7 @@ public sealed class TranscodeWorkerService(IMongoContext context, IAppPaths path
     public async Task<(TranscodeWorker Worker, string Secret)> CreateAsync(string name, string kind, CancellationToken cancellationToken)
     {
         ValidateName(name);
-        if (kind is not ("Transcoding" or "Clipping" or "Recording" or "AI"))
+        if (kind is not ("Transcoding" or "Clipping" or "Recording" or "AI" or "Analytics"))
         {
             throw new InfrastructureException("Worker 类型无效。");
         }
@@ -156,6 +157,7 @@ public sealed class TranscodeWorkerService(IMongoContext context, IAppPaths path
 
     private async Task ReleaseJobsAsync(string id, CancellationToken cancellationToken)
     {
+        await OperationsAnalyticsScheduler.ReleaseJobsAsync(context, id, cancellationToken);
         await ReleaseAiJobsAsync(id, cancellationToken);
         var recording = await Workers.Find(value => value.Id == id && value.Kind == "Recording").FirstOrDefaultAsync(cancellationToken);
         if (recording is { Enabled: false })

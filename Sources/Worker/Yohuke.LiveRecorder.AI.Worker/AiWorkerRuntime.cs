@@ -29,7 +29,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
     private string? configurationError;
     private readonly WorkerCapabilities capabilities = new()
     {
-        AiExecutionVersion = 1, OperatingSystem = RuntimeInformation.OSDescription,
+        AiExecutionVersion = 2, OperatingSystem = RuntimeInformation.OSDescription,
         Architecture = RuntimeInformation.ProcessArchitecture.ToString(), ToolVersion = typeof(AiWorkerRuntime).Assembly.GetName().Version?.ToString() ?? "1"
     };
 
@@ -285,8 +285,10 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
         try
         {
             var specification = await transfer.GetExecutionAsync(assignment, token);
+            var isAudience = specification.Execution.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES;
             if (specification.Execution.JobId != assignment.JobId || specification.IsConnectionTest != assignment.IsConnectionTest ||
-                !assignment.IsConnectionTest && specification.Input.Fingerprint != assignment.InputFingerprint)
+                !assignment.IsConnectionTest && specification.Input.Fingerprint != assignment.InputFingerprint ||
+                isAudience != (specification.AudienceInput is not null) || isAudience && assignment.IsConnectionTest)
             {
                 throw new InvalidDataException("The AI execution specification has a different identity.");
             }
@@ -311,7 +313,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
                 return;
             }
             var directory = Path.GetDirectoryName(store.Path)!;
-            if (!assignment.IsConnectionTest && (!store.Read().InputReady || !File.Exists(Path.Combine(directory, "evidence.jsonl"))))
+            if (!assignment.IsConnectionTest && !isAudience && (!store.Read().InputReady || !File.Exists(Path.Combine(directory, "evidence.jsonl"))))
             {
                 var requiredBytes = checked(specification.Input.Sources.Sum(source => source.Length) * 2);
                 workspace.EnsureSpace(limits, requiredBytes);
@@ -366,7 +368,14 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
                 await checkpoint.CompleteAsync(job, outcome, token);
                 return;
             }
-            await new AiAnalysisRunner(client, new AiFileEvidenceReader(directory)).RunAsync(job, specification.ApiKey, checkpoint, token);
+            if (specification.AudienceInput is { } audienceInput)
+            {
+                await new AiAudiencePreferencesRunner(client).RunAsync(job, audienceInput, specification.ApiKey, checkpoint, token);
+            }
+            else
+            {
+                await new AiAnalysisRunner(client, new AiFileEvidenceReader(directory)).RunAsync(job, specification.ApiKey, checkpoint, token);
+            }
             running.FinishStage(job.State == "Completed" ? "Completed" : job.State == "Interrupted" ? "Interrupted" : "Failed", job.ErrorCode);
             running.Stage = "Reporting";
             running.RefreshStages();

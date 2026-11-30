@@ -58,7 +58,7 @@ public sealed class AiWorkerRuntimeHttpTests
             var worker = await fixture.ReadWorkerAsync();
             return worker.ConfigurationError is null && worker.AppliedConfigurationRevision == restoredRevision;
         });
-        Assert.Equal(1, (await fixture.ReadWorkerAsync()).Capabilities.AiExecutionVersion);
+        Assert.Equal(2, (await fixture.ReadWorkerAsync()).Capabilities.AiExecutionVersion);
         await fixture.WaitUntilAsync(async () => (await fixture.ReadJobAsync(queued.Id)).State == "Partial");
         var completed = await fixture.ReadJobAsync(queued.Id);
         Assert.Equal("AI_NO_EVIDENCE", completed.ErrorCode);

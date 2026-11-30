@@ -18,24 +18,24 @@
       <CardHeader :title="t('views.analytics.translationUsers')">
         <template #suffix><span class="text-caption muted">{{ t('views.analytics.leaderboardLimit') }}</span></template>
       </CardHeader>
-      <v-table v-if="report.topUsers.length" density="comfortable">
+      <AnalyticsTable v-if="report.topUsers.length" :label="t('views.analytics.translationUsers')">
         <thead>
         <tr>
-          <th>{{ t('views.analytics.rank') }}</th>
-          <th>{{ t('views.common.user') }}</th>
-          <th class="text-end">{{ t('views.analytics.translationCount') }}</th>
+          <th scope="col">{{ t('views.analytics.rank') }}</th>
+          <th scope="col">{{ t('views.common.user') }}</th>
+          <th scope="col" class="text-end">{{ t('views.analytics.translationCount') }}</th>
         </tr>
         </thead>
         <tbody>
         <tr v-for="(user, index) in report.topUsers" :key="user.userId">
           <td class="mono text-caption muted">{{ formatNumber(index + 1) }}</td>
-          <td class="py-3 text-body-2">
+          <th scope="row" class="analytics-table-user">
             <AnalyticsUserIdentity :user-id="user.userId" :user-name="user.userName"/>
-          </td>
+          </th>
           <td class="translation-user-count mono text-caption text-end">{{ formatNumber(user.count) }}</td>
         </tr>
         </tbody>
-      </v-table>
+      </AnalyticsTable>
       <EmptyState v-else :title="t('views.analytics.noTranslationUsers')" icon="mdi-translate"/>
     </v-card>
   </section>
@@ -49,6 +49,7 @@ import ContentCard from '@/components/common/ContentCard.vue'
 import CardHeader from '@/components/common/CardHeader.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import ActivityChart from '@/components/analytics/ActivityChart.vue'
+import AnalyticsTable from '@/components/analytics/AnalyticsTable.vue'
 import AnalyticsUserIdentity from '@/components/analytics/AnalyticsUserIdentity.vue'
 
 defineProps<{ report: Analytics['translations']; durationMs: number }>()
@@ -64,10 +65,6 @@ const {t} = useI18n()
 
 .translation-summary > * {
   min-width: 0;
-}
-
-.translation-ranking :deep(tbody tr:last-child td) {
-  border-bottom: none;
 }
 
 @media (max-width: 600px) {

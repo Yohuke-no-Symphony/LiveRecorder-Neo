@@ -13,6 +13,7 @@ internal static class WorkerConfigurationValidation
             {
                 "Recording" => "Configure an absolute persistent recording spool directory using 'config'.",
                 "AI" => "Configure an absolute AI cache directory using 'config'.",
+                "Analytics" => "Configure an absolute analytics workspace directory using 'config'.",
                 _ => "Configure FFmpeg, ffprobe and an absolute temporary directory using 'config'."
             });
         }

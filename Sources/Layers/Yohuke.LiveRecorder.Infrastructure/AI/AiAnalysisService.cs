@@ -27,7 +27,7 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
     public async Task<IReadOnlyList<AiAnalysisJobSummary>> ListAsync(bool canViewAnalytics, CancellationToken cancellationToken)
     {
         var sessions = context.Collection<BroadcastSession>("sessions").AsQueryable();
-        var jobs = Jobs.AsQueryable();
+        var jobs = Jobs.AsQueryable().Where(job => job.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES);
         if (!canViewAnalytics)
         {
             jobs = jobs.Where(job => job.Purpose == AiJobPurposes.LIVE_MARKERS);
@@ -121,7 +121,7 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
             {
                 throw AiErrors.CreateException("AI_RECORDING_EMPTY", 409);
             }
-            await EnsureIndexesAsync(cancellationToken);
+            await EnsureIndexesAsync(Jobs, cancellationToken);
             if (automaticKey is not null)
             {
                 if (automaticKey != sessionId + ":" + purpose || force)
@@ -224,7 +224,7 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
     /// <summary>按真实任务用途校验取消权限，发布提交开始后拒绝取消。</summary>
     public async Task CancelAsync(string id, bool canCancelAnalysis, bool canCancelLiveMarkers, CancellationToken cancellationToken)
     {
-        var job = await Jobs.Find(item => item.Id == id).FirstOrDefaultAsync(cancellationToken)
+        var job = await Jobs.Find(item => item.Id == id && item.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES).FirstOrDefaultAsync(cancellationToken)
                   ?? throw AiErrors.CreateException("AI_JOB_NOT_FOUND", 404);
         RequireVisible((await library.GetAsync(job.SessionId, cancellationToken)).Session);
         if (job.Purpose == AiJobPurposes.LIVE_MARKERS ? !canCancelLiveMarkers : !canCancelAnalysis)
@@ -271,7 +271,7 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
         }
     }
 
-    private Task EnsureIndexesAsync(CancellationToken cancellationToken) => Jobs.Indexes.CreateManyAsync(
+    internal static Task EnsureIndexesAsync(IMongoCollection<AiAnalysisJob> jobs, CancellationToken cancellationToken) => jobs.Indexes.CreateManyAsync(
     [
         new(Builders<AiAnalysisJob>.IndexKeys.Ascending(item => item.ActiveKey), new CreateIndexOptions<AiAnalysisJob>
         {

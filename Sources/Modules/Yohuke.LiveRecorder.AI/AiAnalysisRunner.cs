@@ -53,6 +53,7 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
     {
         var contexts = new AiAnalysisContexts(evidenceReader);
         var executor = new AiAnalysisTools(evidenceReader);
+        var requests = new AiProviderRequests(client, timeProvider);
         var tools = AiToolDefinitions.Create(job.Purpose);
         var memory = await checkpoint.LoadMemoryAsync(job, cancellationToken);
         var evidence = memory.Evidence.ToDictionary(item => item.Id, StringComparer.Ordinal);
@@ -74,7 +75,7 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
                 await checkpoint.SaveMemoryAsync(job, memory, cancellationToken);
                 return;
             }
-            if (ReachedLimit(job))
+            if (AiProviderRequests.ReachedLimit(job))
             {
                 FinishPartial(job, "AI_CALL_LIMIT_REACHED");
                 await checkpoint.SaveMemoryAsync(job, memory, cancellationToken);
@@ -103,11 +104,11 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
             AiCompletion completion;
             try
             {
-                completion = await RequestAsync(job, apiKey, messages, tools, estimatedInput, memory, checkpoint, cancellationToken);
+                completion = await requests.CompleteAsync(job, apiKey, messages, tools, estimatedInput, memory, checkpoint, cancellationToken);
             }
             catch (AiProviderException error)
             {
-                if (error.Code == "AI_CONTEXT_LENGTH_EXCEEDED" && !error.UnknownOutcome && !ReachedLimit(job))
+                if (error.Code == "AI_CONTEXT_LENGTH_EXCEEDED" && !error.UnknownOutcome && !AiProviderRequests.ReachedLimit(job))
                 {
                     job.Context.EffectiveTokenTarget = AiContextUsagePolicy.RecoveryTarget(estimatedInput, job.Context.EffectiveTokenTarget);
                     await contexts.PrepareAsync(job, memory, evidence, true, cancellationToken);
@@ -187,7 +188,7 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
                     break;
                 }
             }
-            if (!AiAnalysisContexts.IsFinished(segment) && !ReachedLimit(job))
+            if (!AiAnalysisContexts.IsFinished(segment) && !AiProviderRequests.ReachedLimit(job))
             {
                 var history = History(memory);
                 foreach (var message in turn)
@@ -238,72 +239,6 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
         }
     }
 
-    private async Task<AiCompletion> RequestAsync(AiAnalysisJob job, string apiKey, JsonArray messages, JsonArray tools,
-        int estimatedInput, AiAnalysisMemory memory, IAiRunCheckpoint checkpoint, CancellationToken cancellationToken)
-    {
-        var retries = 0;
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (ReachedLimit(job))
-            {
-                throw new AiProviderException("AI_CALL_LIMIT_REACHED");
-            }
-            var outputLimit = job.Settings.MaxOutputTokens;
-            job.ModelRequests++;
-            if (retries > 0)
-            {
-                job.RequestRetries++;
-            }
-            job.ReservedTokens = (long)estimatedInput + outputLimit;
-            job.RequestInFlight = true;
-            try
-            {
-                await checkpoint.SaveAsync(job, cancellationToken);
-            }
-            catch
-            {
-                job.ModelRequests--;
-                if (retries > 0)
-                {
-                    job.RequestRetries--;
-                }
-                job.ReservedTokens = 0;
-                job.RequestInFlight = false;
-                throw;
-            }
-            AiCompletion completion;
-            try
-            {
-                completion = await client.CompleteAsync(job.Settings, apiKey, messages, tools, outputLimit, cancellationToken);
-            }
-            catch (AiProviderException error)
-            {
-                Account(job, error.PromptTokens, error.CompletionTokens, error.UnknownOutcome, estimatedInput, outputLimit);
-                Calibrate(memory, estimatedInput, error.PromptTokens);
-                job.ErrorCode = error.Code;
-                await checkpoint.SaveMemoryAsync(job, memory, cancellationToken);
-                if (!error.Retryable || retries >= job.Settings.MaxRequestRetries)
-                {
-                    throw;
-                }
-                if (ReachedLimit(job))
-                {
-                    throw new AiProviderException("AI_CALL_LIMIT_REACHED");
-                }
-                var seconds = Math.Min(30, Math.Pow(2, Math.Min(retries, 5)));
-                await Task.Delay(TimeSpan.FromSeconds(seconds), timeProvider, cancellationToken);
-                retries++;
-                continue;
-            }
-            Account(job, completion.PromptTokens, completion.CompletionTokens, true, estimatedInput, outputLimit);
-            Calibrate(memory, estimatedInput, completion.PromptTokens);
-            job.ErrorCode = null;
-            await checkpoint.SaveAsync(job, cancellationToken);
-            return completion;
-        }
-    }
-
     private static bool RememberValidationError(AiAnalysisMemory memory, JsonNode response)
     {
         var text = response.ToJsonString(AiAnalysisContexts.JsonOptions);
@@ -315,31 +250,6 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
         }
         return changed;
     }
-
-    private static void Account(AiAnalysisJob job, long? prompt, long? completion, bool estimateMissing, int estimatedInput, int outputLimit)
-    {
-        job.PromptTokens += prompt ?? 0;
-        job.CompletionTokens += completion ?? 0;
-        if (estimateMissing)
-        {
-            job.EstimatedTokens += (prompt is null ? (long)estimatedInput : 0) + (completion is null ? (long)outputLimit : 0);
-        }
-        job.ReservedTokens = 0;
-        job.RequestInFlight = false;
-    }
-
-    private static void Calibrate(AiAnalysisMemory memory, int rawInput, long? promptTokens)
-    {
-        if (promptTokens is > 0)
-        {
-            memory.LastRawInputEstimate = rawInput;
-            memory.LastPromptTokens = promptTokens;
-        }
-    }
-
-    private static bool ReachedLimit(AiAnalysisJob job) =>
-        job.Settings.MaxModelRequests != 0 && job.ModelRequests >= job.Settings.MaxModelRequests ||
-        job.Settings.MaxToolCalls != 0 && job.ToolCalls >= job.Settings.MaxToolCalls;
 
     private static JsonArray History(AiAnalysisMemory memory) => JsonNode.Parse(memory.ConversationJson) as JsonArray ?? throw new InvalidDataException();
 

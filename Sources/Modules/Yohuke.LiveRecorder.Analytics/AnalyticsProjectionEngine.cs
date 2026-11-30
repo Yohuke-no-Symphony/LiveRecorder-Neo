@@ -9,6 +9,24 @@ public sealed class AnalyticsProjectionEngine
     public async Task<AnalyticsProjectionResult> BuildAsync(IReadOnlyList<AnalyticsProjectionSource> sources,
         AnalyticsProjectionOptions options, CancellationToken cancellationToken = default)
     {
+        var projection = await ProjectAsync(sources, options, collectOnline: true, cancellationToken);
+        var accumulator = projection.Accumulator;
+        var report = options.CaptureContributions ? accumulator.BuildForExport() : accumulator.Build();
+        OnlineAnalyticsProjection.Apply(report, projection.FromMs, projection.ToMs, projection.OnlineIntervals);
+        return new(report, accumulator);
+    }
+
+    internal async Task<AnalyticsAccumulator> CollectOperationsAsync(IReadOnlyList<AnalyticsProjectionSource> sources,
+        AnalyticsProjectionOptions options, CancellationToken cancellationToken)
+    {
+        var projection = await ProjectAsync(sources, options, collectOnline: false, cancellationToken);
+        return projection.Accumulator;
+    }
+
+    private static async Task<(AnalyticsAccumulator Accumulator, double FromMs, double ToMs,
+        IEnumerable<OnlineAnalyticsInterval> OnlineIntervals)> ProjectAsync(IReadOnlyList<AnalyticsProjectionSource> sources,
+        AnalyticsProjectionOptions options, bool collectOnline, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(sources);
         ArgumentNullException.ThrowIfNull(options);
         var accumulator = new AnalyticsAccumulator(options.CaptureContributions);
@@ -21,8 +39,11 @@ public sealed class AnalyticsProjectionEngine
         {
             var sourceFrom = Math.Max(source.FromMs, Math.Max(0, requestedFrom - source.OffsetMs));
             var sourceTo = Math.Min(source.ToMs ?? double.MaxValue, requestedTo - source.OffsetMs);
-            var online = new OnlineAnalyticsAccumulator();
-            onlineSources.Add((online, source.OffsetMs, sourceFrom, sourceTo));
+            var online = collectOnline ? new OnlineAnalyticsAccumulator() : null;
+            if (online is not null)
+            {
+                onlineSources.Add((online, source.OffsetMs, sourceFrom, sourceTo));
+            }
             if (sourceFrom > 0)
             {
                 await foreach (var item in source.ReadAsync(cancellationToken))
@@ -43,7 +64,7 @@ public sealed class AnalyticsProjectionEngine
                 }
                 if (item.OffsetMs < sourceTo)
                 {
-                    online.Add(item);
+                    online?.Add(item);
                 }
                 if (item.OffsetMs < sourceFrom || item.OffsetMs >= sourceTo)
                 {
@@ -60,11 +81,11 @@ public sealed class AnalyticsProjectionEngine
                 {
                     projected.Sequence = checked(++exportSequence);
                 }
-                accumulator.Add(projected, projected.Kind == "Danmu" && options.TranslationPattern?.IsMatch(projected.Text) == true);
+                var isTranslation = projected.Kind == "Danmu" && options.TranslationPattern?.IsMatch(projected.Text) == true;
+                accumulator.Add(projected, isTranslation, source.EvidenceSourceId, item.OffsetMs);
             }
         }
 
-        var report = options.CaptureContributions ? accumulator.BuildForExport() : accumulator.Build();
         var rangeTo = Math.Min(requestedTo, fullEndMs);
         var rangeFrom = Math.Min(requestedFrom, rangeTo);
         var intervals = onlineSources.SelectMany(source =>
@@ -72,8 +93,7 @@ public sealed class AnalyticsProjectionEngine
             var end = Math.Min(source.To ?? double.MaxValue, rangeTo - source.Offset);
             return end > source.From ? source.Accumulator.Build(source.From, end, source.Offset).Intervals : [];
         });
-        OnlineAnalyticsProjection.Apply(report, rangeFrom, rangeTo, intervals);
-        return new(report, accumulator);
+        return (accumulator, rangeFrom, rangeTo, intervals);
     }
 
     private static RecordedEventEnvelope CopyForProjection(RecordedEventEnvelope item, double offsetMs)

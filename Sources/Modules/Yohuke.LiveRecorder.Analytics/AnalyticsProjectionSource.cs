@@ -16,4 +16,6 @@ public sealed record AnalyticsProjectionSource
 
     /// <summary>每次枚举均读取同一快照，允许在投影前完整恢复裁切基线。</summary>
     public required Func<CancellationToken, IAsyncEnumerable<RecordedEventEnvelope>> ReadAsync { get; init; }
+
+    internal string? EvidenceSourceId { get; init; }
 }

@@ -12,6 +12,9 @@
             @change="navigate(($event.target as HTMLSelectElement).value)">
       <option v-for="section in sections" :key="section.id" :value="section.id">{{ section.title }}</option>
     </select>
+    <div v-if="$slots.actions" class="contents-actions">
+      <slot name="actions"/>
+    </div>
   </nav>
 </template>
 
@@ -72,6 +75,8 @@ function navigate(id: string): void {
   }
 }
 
+defineExpose({navigate})
+
 watch(() => props.sections.map(section => section.id).join(','), refreshTargets, {flush: 'post'})
 watch(() => props.scrollOffset, scheduleUpdate, {flush: 'post'})
 onMounted(() => {
@@ -98,7 +103,7 @@ onScopeDispose(() => {
   border-radius: 14px;
   padding: 16px 10px;
   background: rgb(var(--v-theme-background));
-  max-height: calc(100dvh - var(--v-layout-top, 0px) - 36px);
+  max-height: calc(100dvh - var(--v-layout-top, 0px) - var(--v-layout-bottom, 0px) - 36px);
   overflow-y: auto;
 }
 
@@ -140,6 +145,12 @@ onScopeDispose(() => {
   outline-offset: 2px;
 }
 
+.contents-actions {
+  margin-block-start: 8px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid rgba(var(--v-theme-on-surface), .1);
+}
+
 .contents-select {
   display: none;
 }
@@ -163,6 +174,13 @@ onScopeDispose(() => {
     display: none;
   }
 
+  .contents-actions {
+    flex-shrink: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
   .contents-select {
     display: block;
     flex: 1;
@@ -172,6 +190,12 @@ onScopeDispose(() => {
     font-size: .82rem;
     padding: 4px;
     border-radius: 4px;
+  }
+}
+
+@media (max-width: 600px) {
+  .analytics-contents:has(.contents-actions) .contents-heading span {
+    display: none;
   }
 }
 </style>

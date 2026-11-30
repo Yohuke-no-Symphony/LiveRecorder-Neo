@@ -8,7 +8,7 @@ import StatusChip from '../src/components/common/StatusChip.vue'
 import { TranscodingAPI } from '../src/apis/TranscodingAPI'
 import { TaskHistoryAPI } from '../src/apis/TaskHistoryAPI'
 import type { TaskSummary } from '../src/models/taskHistory'
-import { defaultWorkerConfiguration, type AiWorker, type ClippingWorker, type RecordingWorker, type TranscodingWorker, type WorkerKind } from '../src/models/transcoding'
+import { defaultWorkerConfiguration, type AiWorker, type AnalyticsWorker, type ClippingWorker, type RecordingWorker, type TranscodingWorker, type WorkerKind } from '../src/models/transcoding'
 import { i18n } from '../src/plugins/i18n'
 
 vi.mock('../src/apis/TranscodingAPI', () => ({ TranscodingAPI: { workers: vi.fn(), createWorker: vi.fn(), updateWorker: vi.fn(), rotateWorkerKey: vi.fn(), deleteWorker: vi.fn() } }))
@@ -81,28 +81,30 @@ describe('Worker管理', () =>
     expect(wrapper.get('input[aria-label="访问密钥"]').element).toHaveProperty('value', 'ai-key')
   })
 
-  it('AI配置仅保存任务并发、缓存和传输限制，并过滤旧媒体字段', async () =>
+  it.each([
+    ['AI', 'AI 并发任务数'], ['Analytics', '并发分析任务数'],
+  ] as const)('%s 配置仅保存任务并发、缓存和传输限制，并过滤旧媒体字段', async (kind, concurrencyLabel) =>
   {
-    const aiWorker: AiWorker = {
-      ...worker, kind: 'AI', configuration: { ...defaultWorkerConfiguration('AI'), tempDirectory: '/srv/ai' },
+    const taskWorker: AiWorker | AnalyticsWorker = {
+      ...worker, kind, configuration: { ...defaultWorkerConfiguration(kind), tempDirectory: '/srv/worker' },
     }
-    Object.assign(aiWorker.configuration, { ffmpegPath: 'unused', ffprobePath: 'unused', gpuConcurrency: 4, maxConcurrentEncodes: 9 })
-    vi.mocked(TranscodingAPI.workers).mockResolvedValue([aiWorker])
-    const wrapper = await open('AI')
+    Object.assign(taskWorker.configuration, { ffmpegPath: 'unused', ffprobePath: 'unused', gpuConcurrency: 4, maxConcurrentEncodes: 9 })
+    vi.mocked(TranscodingAPI.workers).mockResolvedValue([taskWorker])
+    const wrapper = await open(kind)
     await button(wrapper, '编辑 Worker').trigger('click')
     const dialog = wrapper.get('[role="dialog"]')
     expect(dialog.find(`input[aria-label="${i18n.global.t('shell.settings.ffmpeg')}"]`).exists()).toBe(false)
     expect(dialog.find(`input[aria-label="${i18n.global.t('shell.settings.ffprobe')}"]`).exists()).toBe(false)
     expect(dialog.find('input[aria-label="GPU 并发任务数"]').exists()).toBe(false)
     expect(dialog.find('input[aria-label="CPU 并发任务数"]').exists()).toBe(false)
-    await dialog.get('input[aria-label="临时目录"]').setValue('/srv/ai-cache')
-    await dialog.get('input[aria-label="AI 并发任务数"]').setValue('3')
+    await dialog.get('input[aria-label="临时目录"]').setValue('/srv/worker-cache')
+    await dialog.get(`input[aria-label="${concurrencyLabel}"]`).setValue('3')
     await dialog.get('input[aria-label="下载上限（MiB/s）"]').setValue('1.5')
     await dialog.get('form').trigger('submit')
     await flushPromises()
 
     expect(TranscodingAPI.updateWorker).toHaveBeenCalledWith('node-1', expect.objectContaining({
-      configuration: { tempDirectory: '/srv/ai-cache', maxConcurrentJobs: 3, maxCacheBytes: 20 * 1024 ** 3,
+      configuration: { tempDirectory: '/srv/worker-cache', maxConcurrentJobs: 3, maxCacheBytes: 20 * 1024 ** 3,
         minimumFreeBytes: 2 * 1024 ** 3, downloadBytesPerSecond: 1572864, uploadBytesPerSecond: 0 },
     }))
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)

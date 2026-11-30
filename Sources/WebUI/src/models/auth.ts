@@ -24,6 +24,7 @@ export const PERMISSIONS = {
   manageRecordings: 'recordings.manage',
   configureRecordings: 'recordings.configure',
   viewAnalytics: 'analytics.view',
+  viewOperationsAnalytics: 'analytics.operations.view',
   generateAnalytics: 'analytics.generate',
   purgeRecordings: 'recordings.purge',
 } as const

@@ -1,0 +1,60 @@
+using System.Text.Json;
+using Yohuke.LiveRecorder.Analytics.Contracts;
+using Yohuke.LiveRecorder.Analytics.Worker.Storage;
+using Yohuke.LiveRecorder.Analytics.Worker.Transport;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
+using Yohuke.LiveRecorder.Transcoding.Contracts;
+
+namespace Yohuke.LiveRecorder.Analytics.Worker.Execution;
+
+internal sealed class AnalyticsReportExecution(AnalyticsExecutionTransport transport, AnalyticsWorkspace workspace)
+{
+    private const string REPORT_FILE = "report.zip";
+    private const double READ_PROGRESS = 0.65;
+
+    internal async Task RunAsync(AnalyticsJobExecution job, AnalyticsWorkerConfiguration settings)
+    {
+        var cancellationToken = job.Token;
+        var input = await transport.GetReportInputAsync(job.Lease, cancellationToken);
+        if (input.ReportId != job.Assignment.JobId || input.Fingerprint != job.Assignment.Fingerprint
+            || input.Sources.Any(source => source.Length <= 0 || source.Sha256 is not { Length: 64 } || !source.Sha256.All(char.IsAsciiHexDigitLower)))
+        {
+            throw new InvalidDataException("The report input does not match the assigned snapshot.");
+        }
+
+        using var directory = workspace.Open(settings, 0);
+        var path = Path.Combine(directory.DirectoryPath, "source.json");
+        var filesRead = 0;
+        var result = await new OperationsAnalyticsReportBuilder().BuildAsync(input, ReadIndexAsync, cancellationToken);
+        job.Report("Indexing", READ_PROGRESS);
+        await AnalyticsReportArtifact.WriteAsync(result, Path.Combine(directory.DirectoryPath, REPORT_FILE), directory, cancellationToken);
+        await transport.PublishAsync(job, directory.DirectoryPath, REPORT_FILE, settings.UploadBytesPerSecond);
+
+        async Task<OperationsAnalyticsIndex> ReadIndexAsync(OperationsAnalyticsReportSource source, CancellationToken token)
+        {
+            directory.Reserve(source.Length);
+            var received = 0L;
+            var progress = READ_PROGRESS * filesRead / input.Sources.Length;
+            job.Report("Downloading", progress);
+            await transport.DownloadReportSourceAsync(job.Lease, source, path, settings.DownloadBytesPerSecond, count =>
+            {
+                received += count;
+                directory.Written(count);
+                var fraction = filesRead + 0.65 * received / source.Length;
+                job.Report("Downloading", READ_PROGRESS * fraction / input.Sources.Length);
+            }, token);
+            job.Report("Indexing", READ_PROGRESS * (filesRead + 0.65) / input.Sources.Length);
+            OperationsAnalyticsIndex index;
+            await using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536,
+                FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                index = await JsonSerializer.DeserializeAsync<OperationsAnalyticsIndex>(stream, WorkerProtocol.JsonOptions, token)
+                    ?? throw new InvalidDataException("The report index was empty.");
+            }
+            File.Delete(path);
+            directory.ReleaseInputs(source.Length);
+            filesRead++;
+            return index;
+        }
+    }
+}

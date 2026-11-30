@@ -1,3 +1,5 @@
+using Yohuke.LiveRecorder.AI.Contracts;
+
 namespace Yohuke.LiveRecorder.Domain;
 
 /// <summary>全场共享的增量或完整 AI 复盘结果。</summary>
@@ -15,4 +17,5 @@ public sealed class AiAnalysisResult
     public string Overview { get; set; } = "";
     public List<AiTopic> Topics { get; set; } = [];
     public List<AiLiveMarkerDraft> LiveMarkers { get; set; } = [];
+    public AiAudiencePreferencesResult? AudiencePreferences { get; set; }
 }

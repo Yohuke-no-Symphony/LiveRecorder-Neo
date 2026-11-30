@@ -13,6 +13,7 @@ public static class PermissionIds
     public const string MANAGE_RECORDINGS = "recordings.manage";
     public const string CONFIGURE_RECORDINGS = "recordings.configure";
     public const string VIEW_ANALYTICS = "analytics.view";
+    public const string VIEW_OPERATIONS_ANALYTICS = "analytics.operations.view";
     public const string GENERATE_ANALYTICS = "analytics.generate";
     public const string PURGE_RECORDINGS = "recordings.purge";
 }

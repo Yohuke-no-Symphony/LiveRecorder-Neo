@@ -18,7 +18,12 @@ import {CanvasRenderer} from 'echarts/renderers'
 
 use([LineChart, BarChart, ScatterChart, GridComponent, TooltipComponent, AxisPointerComponent, DataZoomComponent, MarkAreaComponent, MarkLineComponent, CanvasRenderer])
 const props = withDefaults(defineProps<{ option: EChartsCoreOption; label: string; height?: number }>(), {height: 540})
-const emit = defineEmits<{ zoom: [fromMs: number, toMs: number]; point: [offsetMs: number] }>()
+const emit = defineEmits<{
+  zoom: [fromMs: number, toMs: number]
+  point: [offsetMs: number]
+  'width-change': [width: number]
+  'category-zoom': [firstIndex: number]
+}>()
 const surface = ref<HTMLDivElement>()
 let chart: EChartsType | undefined
 let resizeObserver: ResizeObserver | undefined
@@ -42,8 +47,12 @@ onMounted(() => {
       startValue?: number;
       endValue?: number
     }[] | undefined)?.[0]
-    const axes = props.option.xAxis as { min?: number; max?: number }[]
-    const maximum = axes?.[0]?.max
+    const axes = props.option.xAxis as { type?: string; max?: number } | { type?: string; max?: number }[] | undefined
+    const axis = Array.isArray(axes) ? axes[0] : axes
+    if (axis?.type === 'category' && typeof zoom?.startValue === 'number') {
+      emit('category-zoom', zoom.startValue)
+    }
+    const maximum = Array.isArray(axes) ? axes[0]?.max : undefined
     if (zoom && typeof maximum === 'number') {
       emit('zoom', zoom.startValue ?? (zoom.start ?? 0) / 100 * maximum, zoom.endValue ?? (zoom.end ?? 100) / 100 * maximum)
     }
@@ -72,7 +81,12 @@ onMounted(() => {
       }
     }
   })
-  resizeObserver = new ResizeObserver(() => chart?.resize())
+  resizeObserver = new ResizeObserver(() => {
+    if (chart) {
+      chart.resize()
+      emit('width-change', chart.getWidth())
+    }
+  })
   resizeObserver.observe(surface.value!)
   themeObserver = new MutationObserver(render)
   themeObserver.observe(surface.value!.closest('.v-application') ?? document.documentElement, {

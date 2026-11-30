@@ -34,6 +34,21 @@ afterEach(() =>
 
 describe('录像权限路由边界', () =>
 {
+  it('运营分析需要观看和独立运营权限', async () =>
+  {
+    const auth = useAuthStore()
+    const path = '/operations-analytics?report=report'
+    auth.user!.permissions = [PERMISSIONS.viewOperationsAnalytics]
+    await router.push(path)
+    expect(router.currentRoute.value.path).toBe('/account')
+    auth.user!.permissions = [PERMISSIONS.viewRecordings, PERMISSIONS.viewAnalytics]
+    await router.push(path)
+    expect(router.currentRoute.value.path).toBe('/')
+    auth.user!.permissions = [PERMISSIONS.viewRecordings, PERMISSIONS.viewOperationsAnalytics]
+    await router.push(path)
+    expect(router.currentRoute.value.fullPath).toBe(path)
+  })
+
   it('缺观看权限时媒体库和播放地址都进入账户页，登录页也不会循环重定向', async () =>
   {
     for (const path of ['/', '/sessions/private-recording', '/streamers/streamer', '/analytics', '/login'])

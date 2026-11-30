@@ -31,9 +31,12 @@ public sealed class AnalyticsAccumulator
 
     internal IReadOnlyCollection<AnalyticsInteractionObservation> Interactions => interactions.Values;
     internal IReadOnlyCollection<AnalyticsMoneyObservation> Money => money.Values;
+    internal int CoverageGaps => coverageGaps;
 
     /// <summary>累计去重后的互动并独立标记同传弹幕；相同身份的价格补齐仍可更新金额。</summary>
-    public void Add(RecordedEventEnvelope item, bool isTranslation = false)
+    public void Add(RecordedEventEnvelope item, bool isTranslation = false) => Add(item, isTranslation, null, 0);
+
+    internal void Add(RecordedEventEnvelope item, bool isTranslation, string? sourceId, double sourceOffsetMs)
     {
         if (!double.IsFinite(item.OffsetMs))
         {
@@ -52,7 +55,7 @@ public sealed class AnalyticsAccumulator
         {
             return;
         }
-        CountInteraction(item, isTranslation && item.Kind == "Danmu");
+        CountInteraction(item, isTranslation && item.Kind == "Danmu", sourceId, sourceOffsetMs);
         switch (item.Kind)
         {
             case "Gift":
@@ -87,7 +90,7 @@ public sealed class AnalyticsAccumulator
         }
     }
 
-    private void CountInteraction(RecordedEventEnvelope item, bool isTranslation)
+    private void CountInteraction(RecordedEventEnvelope item, bool isTranslation, string? sourceId, double sourceOffsetMs)
     {
         var key = InteractionKey(item);
         if (baselineInteractions.Contains(key))
@@ -97,13 +100,24 @@ public sealed class AnalyticsAccumulator
         key = key.Length > 0 ? key : Anonymous();
         if (!interactions.TryGetValue(key, out var interaction))
         {
-            interaction = new() { Kind = item.Kind, BucketKey = Bucket(item) };
+            interaction = new() { Kind = item.Kind, BucketKey = Bucket(item), OffsetMs = item.OffsetMs };
             interactions.Add(key, interaction);
         }
+        interaction.OffsetMs = Math.Min(interaction.OffsetMs, item.OffsetMs);
         interaction.IsTranslation |= isTranslation;
         if (ValidUser(item.UserId))
         {
+            if (interaction.UserId != item.UserId)
+            {
+                interaction.DanmuSource = null;
+            }
             interaction.UserId = item.UserId;
+        }
+        if (item.Kind == "Danmu" && !interaction.IsTranslation && sourceId is not null && item.Sequence > 0
+            && (interaction.UserId == item.UserId || !ValidUser(interaction.UserId) && !ValidUser(item.UserId))
+            && (interaction.DanmuSource is null || item.OffsetMs < interaction.DanmuSource.ProjectedOffsetMs))
+        {
+            interaction.DanmuSource = new(sourceId, item.Sequence, sourceOffsetMs, item.OffsetMs);
         }
         if (!string.IsNullOrWhiteSpace(item.UserName))
         {
@@ -247,10 +261,15 @@ public sealed class AnalyticsAccumulator
         return new AnalyticsReportBuilder().Build(interactions.Values, money.Values, coverageGaps, int.MaxValue);
     }
 
+    internal static IEnumerable<AnalyticsMoneyObservation> GuardPurchases(IEnumerable<AnalyticsMoneyObservation> money) =>
+        money.Where(entry => entry.Kind == "Guard").GroupBy(entry => entry.Identity, StringComparer.Ordinal)
+            .Select(purchase => purchase.OrderByDescending(entry => entry.Category == AnalyticsMoneyCategory.ProtocolPaid)
+                .ThenByDescending(entry => entry.Quantity).First());
+
     private static AnalyticsMoneyObservation CreateObservation(RecordedEventEnvelope item, AnalyticsMoneyCategory category, bool unidentified, string identity) => new()
     {
         Kind = item.Kind, Identity = identity, Category = category, UserId = item.UserId, UserName = item.UserName,
-        BucketKey = Bucket(item), Unidentified = unidentified
+        BucketKey = Bucket(item), OffsetMs = item.OffsetMs, Unidentified = unidentified
     };
 
     private void CaptureEvent(AnalyticsMoneyObservation entry, RecordedEventEnvelope item)
@@ -322,6 +341,7 @@ public sealed class AnalyticsAccumulator
 
     private static void EnrichUser(AnalyticsMoneyObservation entry, RecordedEventEnvelope item)
     {
+        entry.OffsetMs = Math.Min(entry.OffsetMs, item.OffsetMs);
         if (ValidUser(item.UserId))
         {
             entry.UserId = item.UserId;

@@ -67,6 +67,11 @@ public sealed class AiJobScheduler(IMongoContext context, ISettingsStore setting
         var localCount = await Jobs.CountDocumentsAsync(value => value.WorkerId == workerId && value.State == "Running"
             && value.LeaseUntilUtc > now, cancellationToken: cancellationToken) + probes.RunningCount(workerId);
         var available = Math.Min(settings.MaxConcurrentJobs - global, worker.Configuration.MaxConcurrentEncodes - localCount);
+        var queue = Builders<AiAnalysisJob>.Filter.Where(value => value.State == "Queued" && !value.CancelRequested);
+        if (worker.Capabilities.AiExecutionVersion < 2)
+        {
+            queue &= Builders<AiAnalysisJob>.Filter.Ne(value => value.Purpose, AiJobPurposes.AUDIENCE_PREFERENCES);
+        }
         for (var index = 0; index < available; index++)
         {
             TranscodeWorkerService.RequireControlConnection(connectionIsCurrent);
@@ -81,7 +86,7 @@ public sealed class AiJobScheduler(IMongoContext context, ISettingsStore setting
                 break;
             }
             var token = TranscodeWorkerService.NewSecret();
-            var job = await Jobs.FindOneAndUpdateAsync(value => value.State == "Queued" && !value.CancelRequested,
+            var job = await Jobs.FindOneAndUpdateAsync(queue,
                 Builders<AiAnalysisJob>.Update.Set(value => value.State, "Running").Set(value => value.WorkerId, workerId)
                     .Set(value => value.LeaseOwner, workerId).Set(value => value.LeaseUntilUtc, now.AddSeconds(90))
                     .Set(value => value.LeaseTokenHash, TranscodeWorkerService.SecretHash(token))

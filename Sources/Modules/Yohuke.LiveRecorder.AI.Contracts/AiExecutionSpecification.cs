@@ -9,6 +9,7 @@ public sealed record AiExecutionSpecification
     public AiExecutionState Execution { get; set; } = new();
     public AiInputManifest Input { get; set; } = new();
     public AiAnalysisMemory? Memory { get; set; }
+    public AiAudiencePreferencesInput? AudienceInput { get; set; }
     public string ApiKey { get; set; } = "";
     public bool IsConnectionTest { get; set; }
 }

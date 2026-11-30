@@ -21,6 +21,26 @@ public sealed class DatabaseIndexWorker(IMongoContext context, IBootstrapStore b
                 {
                     await context.Collection<Streamer>("streamers").Indexes.CreateOneAsync(new CreateIndexModel<Streamer>(Builders<Streamer>.IndexKeys.Ascending(x => x.RoomId), new CreateIndexOptions { Unique = true, Name = "room_unique" }), cancellationToken: stoppingToken);
                     await context.Collection<BroadcastSession>("sessions").Indexes.CreateOneAsync(new CreateIndexModel<BroadcastSession>(Builders<BroadcastSession>.IndexKeys.Ascending(x => x.StreamerId).Descending(x => x.CreatedAtUtc)), cancellationToken: stoppingToken);
+                    await context.Collection<BroadcastSession>("sessions").Indexes.CreateOneAsync(new CreateIndexModel<BroadcastSession>(
+                        Builders<BroadcastSession>.IndexKeys.Descending(value => value.EndedAtUtc), new CreateIndexOptions { Name = "operations_analytics_recent_sessions" }),
+                        cancellationToken: stoppingToken);
+                    await context.Collection<BroadcastSession>("sessions").Indexes.CreateOneAsync(new CreateIndexModel<BroadcastSession>(
+                        Builders<BroadcastSession>.IndexKeys.Ascending(value => value.RoomId).Descending(value => value.EndedAtUtc),
+                        new CreateIndexOptions { Name = "operations_analytics_room_sessions" }), cancellationToken: stoppingToken);
+                    await context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION).Indexes.CreateManyAsync(
+                    [
+                        new(Builders<OperationsAnalyticsJob>.IndexKeys.Ascending(value => value.State).Ascending(value => value.LeaseUntilUtc)
+                            .Ascending(value => value.CreatedAtUtc), new CreateIndexOptions { Name = "operations_analytics_queue" }),
+                        new(Builders<OperationsAnalyticsJob>.IndexKeys.Ascending(value => value.WorkerId).Ascending(value => value.State)
+                            .Ascending(value => value.LeaseUntilUtc), new CreateIndexOptions { Name = "operations_analytics_worker_leases" }),
+                        new(Builders<OperationsAnalyticsJob>.IndexKeys.Ascending(value => value.Kind).Ascending(value => value.State)
+                            .Ascending(value => value.LastProgressAtUtc), new CreateIndexOptions { Name = "operations_analytics_report_preparation" }),
+                        new(Builders<OperationsAnalyticsJob>.IndexKeys.Ascending(value => value.OwnerId).Ascending(value => value.Fingerprint),
+                            new CreateIndexOptions { Name = "operations_analytics_owned_reports" }),
+                        new(Builders<OperationsAnalyticsJob>.IndexKeys.Ascending(value => value.OwnerId).Ascending(value => value.Kind)
+                            .Descending(value => value.CreatedAtUtc).Descending(value => value.Id),
+                            new CreateIndexOptions { Name = "operations_analytics_report_history" })
+                    ], cancellationToken: stoppingToken);
                     await context.Collection<RecordingSegment>("segments").Indexes.CreateOneAsync(new CreateIndexModel<RecordingSegment>(Builders<RecordingSegment>.IndexKeys.Ascending(x => x.SessionId).Ascending(x => x.Revision).Ascending(x => x.StartOffsetMs)), cancellationToken: stoppingToken);
                     await context.Collection<RecordingOwnership>("recordingOwnerships").Indexes.CreateOneAsync(new CreateIndexModel<RecordingOwnership>(
                         Builders<RecordingOwnership>.IndexKeys.Ascending(value => value.OwnerKind).Ascending(value => value.OwnerId).Ascending(value => value.State)), cancellationToken: stoppingToken);

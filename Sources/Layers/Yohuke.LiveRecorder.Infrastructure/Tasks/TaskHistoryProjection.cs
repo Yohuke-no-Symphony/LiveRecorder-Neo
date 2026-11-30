@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using MongoDB.Bson;
+using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Application.Tasks;
 using Yohuke.LiveRecorder.Domain;
 
@@ -14,6 +15,11 @@ internal static class TaskHistoryProjection
         var pipeline = ById(Media(), taskId);
         pipeline.Add(Union("ai_analysis_jobs", ById(Ai(), taskId)));
         pipeline.Add(Union("transcodeJobs", ById(Transcode(), taskId)));
+        var canViewOperations = viewer.IsAdmin || viewer.Has(PermissionIds.VIEW_RECORDINGS) && viewer.Has(PermissionIds.VIEW_OPERATIONS_ANALYTICS);
+        if (administration || canViewOperations)
+        {
+            pipeline.Add(Union(OperationsAnalyticsJob.COLLECTION, ById(OperationsAnalytics(), taskId)));
+        }
         if (administration)
         {
             pipeline.Add(Union("recordingSessionTasks", ById(Recording("snapshot"), taskId)));
@@ -29,8 +35,13 @@ internal static class TaskHistoryProjection
                 if (viewer.Has(PermissionIds.VIEW_RECORDINGS))
                 {
                     allowed.Add(viewer.Has(PermissionIds.VIEW_ANALYTICS)
-                        ? new BsonDocument("Kind", "ai")
+                        ? new BsonDocument { { "Kind", "ai" }, { "Type", new BsonDocument("$ne", AiJobPurposes.AUDIENCE_PREFERENCES) } }
                         : new BsonDocument { { "Kind", "ai" }, { "Type", AiJobPurposes.LIVE_MARKERS } });
+                }
+                if (canViewOperations)
+                {
+                    allowed.Add(new BsonDocument { { "Kind", "analytics" }, { "Type", OperationsAnalyticsAssignment.BUILD_REPORT } });
+                    allowed.Add(new BsonDocument { { "Kind", "ai" }, { "Type", AiJobPurposes.AUDIENCE_PREFERENCES } });
                 }
                 pipeline.Add(new("$match", new BsonDocument("$or", allowed)));
             }
@@ -137,7 +148,7 @@ internal static class TaskHistoryProjection
                 { "Stages", IfNull("$Stages", new BsonArray()) }, { "LastUpdatedAtUtc", "$LastProgressAtUtc" },
                 { "ErrorCode", "$ErrorCode" }, { "PromptTokens", "$PromptTokens" }, { "CompletionTokens", "$CompletionTokens" },
                 { "ModelRequests", "$ModelRequests" }, { "ToolCalls", "$ToolCalls" }, { "RequestRetries", "$RequestRetries" },
-                { "LiveMarkerFileId", "$LiveMarkerFileId" },
+                { "LiveMarkerFileId", "$LiveMarkerFileId" }, { "OperationsReportId", "$OperationsReportId" },
                 { "CompletedSegments", new BsonDocument("$size", new BsonDocument("$filter", new BsonDocument
                 {
                     { "input", IfNull("$Context.Segments", new BsonArray()) }, { "as", "segment" },
@@ -157,6 +168,22 @@ internal static class TaskHistoryProjection
                 { "Stages", IfNull("$Stages", new BsonArray()) }, { "Stage", "$Stage" }, { "Activity", "$Activity" },
                 { "ProfileName", "$ProfileName" }, { "Encoder", "$Encoder" }, { "Error", "$Error" }, { "CancelRequested", "$CancelRequested" },
                 { "LastUpdatedAtUtc", "$LastProgressAtUtc" }
+            })
+    ];
+
+    private static List<BsonDocument> OperationsAnalytics() =>
+    [
+        new("$match", new BsonDocument("State", new BsonDocument("$in", new BsonArray
+        {
+            "WaitingForIndex", "Queued", "Running", "Completed", "Failed", "Empty", "Stale"
+        }))),
+        Project("analytics", IfNull("$Kind", OperationsAnalyticsAssignment.INDEX_SESSION), "$Title", "$SessionId",
+            Cond(Eq("$Kind", OperationsAnalyticsAssignment.BUILD_REPORT), "User", "Automatic"),
+            IfNull("$OwnerId", BsonNull.Value), IfNull("$OwnerName", ""), "$WorkerId",
+            Cond(Eq("$State", "WaitingForIndex"), "Queued", Cond(Eq("$State", "Empty"), "Completed", Cond(Eq("$State", "Stale"), "Skipped", "$State"))),
+            new BsonDocument
+            {
+                { "Stage", "$Stage" }, { "LastUpdatedAtUtc", "$LastProgressAtUtc" }, { "ErrorCode", "$ErrorCode" }
             })
     ];
 

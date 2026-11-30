@@ -19,7 +19,7 @@ export function audienceProfileUrl(value: unknown): string | undefined
   return userId ? `https://space.bilibili.com/${userId}` : undefined
 }
 
-function audienceUserId(value: unknown): string | undefined
+export function audienceUserId(value: unknown): string | undefined
 {
   const userId = typeof value === 'string' ? value : typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : ''
   if (userId.length > 19 || !/^[1-9]\d*$/.test(userId) || BigInt(userId) > 9223372036854775807n)

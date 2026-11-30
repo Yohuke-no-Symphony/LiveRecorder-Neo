@@ -10,7 +10,12 @@ public static class WorkerConfigurationProjection
     private static JsonSerializerOptions ReadOptions { get; } = new() { PropertyNameCaseInsensitive = true };
 
     /// <summary>Creates the independent defaults for a newly configured Worker.</summary>
-    public static WorkerConfiguration Default(string kind) => kind == "AI" ? ToLegacy(new AiWorkerConfiguration()) : Normalize(new(), kind);
+    public static WorkerConfiguration Default(string kind) => kind switch
+    {
+        "AI" => ToLegacy(new AiWorkerConfiguration()),
+        "Analytics" => ToLegacy(new AnalyticsWorkerConfiguration()),
+        _ => Normalize(new(), kind)
+    };
 
     /// <summary>Creates the resource configuration exposed by an AI Worker.</summary>
     public static AiWorkerConfiguration ToAi(WorkerConfiguration value) => new()
@@ -28,12 +33,32 @@ public static class WorkerConfigurationProjection
         DownloadBytesPerSecond = value.DownloadBytesPerSecond, UploadBytesPerSecond = value.UploadBytesPerSecond
     };
 
+    /// <summary>读取分析节点使用的任务并发、缓存和传输设置。</summary>
+    public static AnalyticsWorkerConfiguration ToAnalytics(WorkerConfiguration value) => new()
+    {
+        TempDirectory = value.TempDirectory, MaxConcurrentJobs = value.MaxConcurrentEncodes,
+        MaxCacheBytes = value.MaxCacheBytes, MinimumFreeBytes = value.MinimumFreeBytes,
+        DownloadBytesPerSecond = value.DownloadBytesPerSecond, UploadBytesPerSecond = value.UploadBytesPerSecond
+    };
+
+    /// <summary>将分析节点设置转换成共用控制协议的资源字段。</summary>
+    public static WorkerConfiguration ToLegacy(AnalyticsWorkerConfiguration value) => new()
+    {
+        TempDirectory = value.TempDirectory, MaxConcurrentEncodes = value.MaxConcurrentJobs,
+        MaxCacheBytes = value.MaxCacheBytes, MinimumFreeBytes = value.MinimumFreeBytes,
+        DownloadBytesPerSecond = value.DownloadBytesPerSecond, UploadBytesPerSecond = value.UploadBytesPerSecond
+    };
+
     /// <summary>Reads a task-specific configuration while accepting the common legacy transport shape.</summary>
     public static WorkerConfiguration Read(JsonElement configuration, string kind)
     {
         if (configuration.ValueKind != JsonValueKind.Object)
         {
             throw new JsonException("A Worker configuration must be an object.");
+        }
+        if (kind == "Analytics")
+        {
+            return ToLegacy(configuration.Deserialize<AnalyticsWorkerConfiguration>(ReadOptions)!);
         }
         if (kind != "AI")
         {
@@ -121,6 +146,7 @@ public static class WorkerConfigurationProjection
         "Clipping" => ToLegacy(ToClipping(value)),
         "Recording" => ToLegacy(ToRecording(value)),
         "AI" => ToLegacy(ToAi(value)),
+        "Analytics" => ToLegacy(ToAnalytics(value)),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown Worker kind.")
     };
 
@@ -160,6 +186,7 @@ public static class WorkerConfigurationProjection
         "Clipping" => ToClipping(value),
         "Recording" => ToRecording(value),
         "AI" => ToAi(value),
+        "Analytics" => ToAnalytics(value),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown Worker kind.")
     };
 }
