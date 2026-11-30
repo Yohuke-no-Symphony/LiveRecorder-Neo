@@ -1,6 +1,6 @@
 <template>
   <div class="task-stage-overview">
-    <ol v-if="stages.length" class="task-stages" :class="{ 'task-stages-expanded': expanded }"
+    <ol v-if="stages.length" class="task-stages" :class="{ 'task-stages-expanded': expanded, 'task-stages-compact': compact }"
         :aria-label="t('taskHistory.stagesLabel')">
       <li v-for="stage in stages" :key="stage.id" class="task-stage-item">
         <v-tooltip :text="stageLabel(stage)" location="top">
@@ -19,7 +19,12 @@
             </button>
           </template>
         </v-tooltip>
-        <span v-if="expanded" class="stage-node-name">{{ taskStageLabel(stage.id, taskType) }}</span>
+        <div v-if="expanded" class="stage-node-caption">
+          <span class="stage-node-name">{{ taskStageLabel(stage.id, taskType) }}</span>
+          <span v-if="compact && stage.state === 'Running' && stage.progress != null" class="stage-node-progress text-medium-emphasis">
+            {{ taskStageProgress(stage) }}
+          </span>
+        </div>
       </li>
     </ol>
     <span v-if="!stages.length" class="text-caption muted">{{ t('taskHistory.waitingStages') }}</span>
@@ -31,7 +36,7 @@ import {useI18n} from 'vue-i18n'
 import type {TaskStage} from '@/models/taskHistory'
 import {taskStageLabel, taskStageProgress} from '@/utilities/taskHistory'
 
-const props = defineProps<{ stages: TaskStage[]; taskType?: string; expanded?: boolean; selectedId?: string }>()
+const props = defineProps<{ stages: TaskStage[]; taskType?: string; expanded?: boolean; selectedId?: string; compact?: boolean }>()
 const emit = defineEmits<{ select: [id: string] }>()
 const {t, te} = useI18n()
 const stageStateLabel = (state: string) => te(`taskHistory.stageStates.${state}`) ? t(`taskHistory.stageStates.${state}`) : state
@@ -176,10 +181,25 @@ const stageIcon = (state: string) => ({
   width: 100%;
 }
 
-.stage-node-name {
+.task-stages-expanded.task-stages-compact {
+  margin: 0;
+}
+
+.task-stages-expanded.task-stages-compact .task-stage-item {
+  flex: 1 0 3.5rem;
+  padding-inline: 4px;
+}
+
+.stage-node-caption {
   font-size: .75rem;
   line-height: 1.4;
   overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.stage-node-progress {
+  display: block;
+  font-variant-numeric: tabular-nums;
 }
 
 .stage-success {

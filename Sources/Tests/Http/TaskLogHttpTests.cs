@@ -9,6 +9,7 @@ using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Jobs;
 using Yohuke.LiveRecorder.Infrastructure.Recording;
+using Yohuke.LiveRecorder.Infrastructure.Tasks;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
 
@@ -80,6 +81,95 @@ public sealed class TaskLogHttpTests
             StreamId = Guid.NewGuid().ToString("N"), BatchId = Guid.NewGuid().ToString("N"),
             Entries = [Entry(1, "job", 2, "Encoding", "Untrusted server event") with { Source = "ServerEvent" }]
         }));
+    }
+
+    /// <summary>分析警告按根任务隔离，重复写入保持原日志身份与分页游标。</summary>
+    [MongoHttpFact]
+    public async Task AudienceAnalysisEventsAreScopedDeduplicatedAndPaged()
+    {
+        await using var fixture = await FixtureAsync();
+        var owner = await fixture.CreateUserAsync("audience-log-pagination@example.test");
+        await fixture.Context.Collection<AiAnalysisJob>("ai_analysis_jobs").InsertManyAsync(
+            [AudienceTask("audience-root", owner.Id), AudienceTask("audience-other", owner.Id)]);
+        var events = fixture.App.Services.GetRequiredService<TaskEventLogStore>();
+        var timestamp = new DateTime(DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond * TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);
+        await events.WriteAudienceAnalysisAsync("audience-root", "interruption", "Root interruption", timestamp.AddTicks(125), CancellationToken.None);
+        await events.WriteAudienceAnalysisAsync("audience-other", "interruption", "Other interruption", timestamp, CancellationToken.None);
+        await events.WriteAudienceAnalysisAsync("audience-root", "follow-up", "Root follow-up", timestamp.AddSeconds(1), CancellationToken.None);
+
+        const string url = "/api/admin/worker-tasks/ai/audience-root/logs?stage=Analyzing&attempt=0";
+        var first = await fixture.Admin.Client.GetFromJsonAsync<TranscodeWorkerLogPage>(url + "&after=0&take=1");
+        var firstEntry = Assert.Single(first!.Entries);
+        Assert.Equal("Root interruption", firstEntry.Message);
+        Assert.Equal("local", firstEntry.WorkerId);
+        Assert.Equal("audience-root", firstEntry.JobId);
+        Assert.Equal("Analyzing", firstEntry.Stage);
+        Assert.Equal("Warning", firstEntry.Level);
+        Assert.Equal("ServerEvent", firstEntry.Source);
+        Assert.Equal(timestamp, firstEntry.TimestampUtc);
+        Assert.Null(firstEntry.Attempt);
+        Assert.True(first.HasMore);
+
+        var second = await fixture.Admin.Client.GetFromJsonAsync<TranscodeWorkerLogPage>(url + "&after=" + first.NextCursor + "&take=1");
+        var secondEntry = Assert.Single(second!.Entries);
+        Assert.Equal("Root follow-up", secondEntry.Message);
+        Assert.True(second.NextCursor > first.NextCursor);
+        Assert.False(second.HasMore);
+        await events.WriteAudienceAnalysisAsync("audience-root", "interruption", "Root interruption", timestamp, CancellationToken.None);
+
+        var repeated = await fixture.Admin.Client.GetFromJsonAsync<TranscodeWorkerLogPage>(url);
+        Assert.Equal(new[] { firstEntry.Id, secondEntry.Id }, repeated!.Entries.Select(entry => entry.Id));
+        Assert.Equal(second.NextCursor, repeated.NextCursor);
+        var other = await fixture.Admin.Client.GetFromJsonAsync<TranscodeWorkerLogPage>(
+            "/api/admin/worker-tasks/ai/audience-other/logs?stage=Analyzing&attempt=0");
+        Assert.Equal("Other interruption", Assert.Single(other!.Entries).Message);
+    }
+
+    /// <summary>运营分析日志沿用管理员权限、任务可见性、阶段和执行代次校验。</summary>
+    [MongoHttpFact]
+    public async Task AudienceAnalysisEventsRequireAdministratorVisibilityAndMatchingTaskStage()
+    {
+        await using var fixture = await FixtureAsync();
+        var owner = await fixture.CreateUserAsync("audience-log-permission@example.test");
+        var child = AudienceTask("audience-child", owner.Id);
+        child.AudienceCoordinator = false;
+        child.AudienceParentId = "audience-root";
+        var legacy = AudienceTask("audience-legacy", owner.Id);
+        legacy.AudienceCoordinator = false;
+        legacy.WorkerId = "ai-worker";
+        legacy.Attempt = 2;
+        await fixture.Context.Collection<AiAnalysisJob>("ai_analysis_jobs").InsertManyAsync(
+            [AudienceTask("audience-root", owner.Id), child, legacy]);
+        var events = fixture.App.Services.GetRequiredService<TaskEventLogStore>();
+        await events.WriteAudienceAnalysisAsync("audience-root", "interruption", "Analysis interrupted", DateTime.UtcNow, CancellationToken.None);
+        var logs = fixture.App.Services.GetRequiredService<TranscodeWorkerLogStore>();
+        await logs.AppendAsync("ai-worker", new()
+        {
+            StreamId = Guid.NewGuid().ToString("N"), BatchId = Guid.NewGuid().ToString("N"),
+            Entries = [Entry(1, legacy.Id, legacy.Attempt, "Analyzing", "Legacy worker diagnostic")]
+        });
+
+        var browser = fixture.NewBrowser();
+        await browser.LoginAsync(owner.Email, HttpServerFixture.USER_PASSWORD);
+        const string personalUrl = "/api/tasks/ai/audience-root/logs?stage=Analyzing";
+        const string adminUrl = "/api/admin/worker-tasks/ai/audience-root/logs";
+        using var personal = await browser.Client.GetAsync(personalUrl);
+        Assert.Equal(HttpStatusCode.Forbidden, personal.StatusCode);
+        using var administrative = await browser.Client.GetAsync(adminUrl + "?stage=Analyzing");
+        Assert.Equal(HttpStatusCode.Forbidden, administrative.StatusCode);
+        using var adminPersonal = await fixture.Admin.Client.GetAsync(personalUrl);
+        Assert.Equal(HttpStatusCode.NotFound, adminPersonal.StatusCode);
+        using var hiddenChild = await fixture.Admin.Client.GetAsync("/api/admin/worker-tasks/ai/audience-child/logs?stage=Analyzing");
+        Assert.Equal(HttpStatusCode.NotFound, hiddenChild.StatusCode);
+        using var invalidStage = await fixture.Admin.Client.GetAsync(adminUrl + "?stage=NotAStage");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidStage.StatusCode);
+        using var stale = await fixture.Admin.Client.GetAsync(adminUrl + "?stage=Analyzing&attempt=1");
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var otherStage = await fixture.Admin.Client.GetFromJsonAsync<TranscodeWorkerLogPage>(adminUrl + "?stage=Summarizing");
+        Assert.Empty(otherStage!.Entries);
+        var legacyPage = await fixture.Admin.Client.GetFromJsonAsync<TranscodeWorkerLogPage>(
+            "/api/admin/worker-tasks/ai/audience-legacy/logs?stage=Analyzing&attempt=2");
+        Assert.Equal("Legacy worker diagnostic", Assert.Single(legacyPage!.Entries).Message);
     }
 
     /// <summary>删除节点身份不会删除任务日志，TTL到期条目则立即隐藏。</summary>
@@ -204,6 +294,18 @@ public sealed class TaskLogHttpTests
             State = "Running", Attempt = 2, RemoteWorkerId = "worker", Title = "Task logs", Stages = stages
         };
     }
+
+    private static AiAnalysisJob AudienceTask(string id, string ownerId) => new()
+    {
+        Id = id, OwnerId = ownerId, Provenance = TaskProvenance.User(ownerId, "Owner"),
+        Purpose = AiJobPurposes.AUDIENCE_PREFERENCES, AudienceCoordinator = true,
+        State = "Interrupted", FinishedAtUtc = DateTime.UtcNow, Input = new(),
+        Stages =
+        [
+            new() { Id = "Analyzing", State = "Interrupted" },
+            new() { Id = "Summarizing" }
+        ]
+    };
 
     private static WorkerLogEntry Entry(long sequence, string jobId, int attempt, string stage, string message) => new()
     {

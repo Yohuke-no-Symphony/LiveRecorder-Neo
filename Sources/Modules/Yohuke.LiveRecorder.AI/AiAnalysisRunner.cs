@@ -91,15 +91,15 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
                 }
             }
             var messages = Messages(memory, job.Purpose);
-            var estimatedInput = Estimate(messages, tools);
+            var estimatedInput = AiConversation.Estimate(messages, tools);
             var calibratedInput = AiContextUsagePolicy.EstimateInputTokens(estimatedInput, memory.LastRawInputEstimate, memory.LastPromptTokens);
-            if (AiContextUsagePolicy.ShouldCompact(job.Settings, calibratedInput, History(memory).Count > 0))
+            if (AiContextUsagePolicy.ShouldCompact(job.Settings, calibratedInput, AiConversation.History(memory).Count > 0))
             {
                 await contexts.PrepareAsync(job, memory, evidence, true, cancellationToken);
                 FitHandoff(memory, tools, Math.Max(1, job.Settings.ContextWindowTokens - job.Settings.MaxOutputTokens), job.Purpose);
                 await checkpoint.SaveMemoryAsync(job, memory, cancellationToken);
                 messages = Messages(memory, job.Purpose);
-                estimatedInput = Estimate(messages, tools);
+                estimatedInput = AiConversation.Estimate(messages, tools);
             }
             AiCompletion completion;
             try
@@ -113,7 +113,7 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
                     job.Context.EffectiveTokenTarget = AiContextUsagePolicy.RecoveryTarget(estimatedInput, job.Context.EffectiveTokenTarget);
                     await contexts.PrepareAsync(job, memory, evidence, true, cancellationToken);
                     FitHandoff(memory, tools, Math.Min(job.Context.EffectiveTokenTarget, Math.Max(1, estimatedInput - 1)), job.Purpose);
-                    if (Estimate(Messages(memory, job.Purpose), tools) < estimatedInput)
+                    if (AiConversation.Estimate(Messages(memory, job.Purpose), tools) < estimatedInput)
                     {
                         job.ErrorCode = null;
                         await checkpoint.SaveMemoryAsync(job, memory, cancellationToken);
@@ -177,11 +177,7 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
                     };
                     grantValidationRepair |= RememberValidationError(memory, response);
                 }
-                turn.Add(new JsonObject
-                {
-                    ["role"] = "tool", ["tool_call_id"] = callObject?["id"] is JsonValue id && id.TryGetValue<string>(out var callId) ? callId : "invalid",
-                    ["content"] = response.ToJsonString(AiAnalysisContexts.JsonOptions)
-                });
+                turn.Add(AiConversation.ToolReply(callObject?["id"] is JsonValue id && id.TryGetValue<string>(out var callId) ? callId : "invalid", response));
                 await checkpoint.SaveAsync(job, cancellationToken);
                 if (AiAnalysisContexts.IsFinished(segment))
                 {
@@ -190,12 +186,7 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
             }
             if (!AiAnalysisContexts.IsFinished(segment) && !AiProviderRequests.ReachedLimit(job))
             {
-                var history = History(memory);
-                foreach (var message in turn)
-                {
-                    history.Add(message?.DeepClone());
-                }
-                memory.ConversationJson = history.ToJsonString(AiAnalysisContexts.JsonOptions);
+                AiConversation.Append(memory, turn);
             }
             else
             {
@@ -251,27 +242,15 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
         return changed;
     }
 
-    private static JsonArray History(AiAnalysisMemory memory) => JsonNode.Parse(memory.ConversationJson) as JsonArray ?? throw new InvalidDataException();
-
-    private static JsonArray Messages(AiAnalysisMemory memory, string purpose)
-    {
-        var messages = new JsonArray(new JsonObject { ["role"] = "system", ["content"] = purpose == AiJobPurposes.LIVE_MARKERS ? LIVE_MARKERS_SYSTEM_PROMPT : SYSTEM_PROMPT },
-            new JsonObject { ["role"] = "user", ["content"] = memory.InitialPromptJson });
-        foreach (var message in History(memory))
-        {
-            messages.Add(message?.DeepClone());
-        }
-        return messages;
-    }
-
-    private static int Estimate(JsonArray messages, JsonArray tools) => AiAnalysisPolicy.EstimateTokens(messages.ToJsonString() + tools.ToJsonString());
+    private static JsonArray Messages(AiAnalysisMemory memory, string purpose) =>
+        AiConversation.Messages(memory, purpose == AiJobPurposes.LIVE_MARKERS ? LIVE_MARKERS_SYSTEM_PROMPT : SYSTEM_PROMPT);
 
     private static void FitHandoff(AiAnalysisMemory memory, JsonArray tools, int target, string purpose)
     {
         var prompt = JsonNode.Parse(memory.InitialPromptJson)!.AsObject();
         foreach (var field in new[] { "candidateWindows", "handoff" })
         {
-            if (Estimate(Messages(memory, purpose), tools) < target)
+            if (AiConversation.Estimate(Messages(memory, purpose), tools) < target)
             {
                 return;
             }

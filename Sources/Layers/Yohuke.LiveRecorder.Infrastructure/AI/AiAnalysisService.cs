@@ -235,12 +235,8 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
         {
             throw AiErrors.CreateException("AI_PUBLICATION_IN_PROGRESS", 409);
         }
-        await Jobs.UpdateOneAsync(item => item.Id == id && item.State == "Queued", Builders<AiAnalysisJob>.Update
-            .Set(item => item.CancelRequested, true).Set(item => item.State, "Cancelled").Set(item => item.ActiveKey, null)
-            .Set(item => item.FinishedAtUtc, DateTime.UtcNow), cancellationToken: cancellationToken);
-        var cancelled = await Jobs.UpdateOneAsync(item => item.Id == id && item.State == "Running" && !item.PublicationStarted, Builders<AiAnalysisJob>.Update
-            .Set(item => item.CancelRequested, true), cancellationToken: cancellationToken);
-        if (cancelled.MatchedCount == 0 && await Jobs.Find(item => item.Id == id && item.State == "Running" && item.PublicationStarted).AnyAsync(cancellationToken))
+        await AiJobStateUpdates.RequestCancellationAsync(Jobs, Builders<AiAnalysisJob>.Filter.Eq(item => item.Id, id), DateTime.UtcNow, cancellationToken);
+        if (await Jobs.Find(item => item.Id == id && item.State == "Running" && item.PublicationStarted).AnyAsync(cancellationToken))
         {
             throw AiErrors.CreateException("AI_PUBLICATION_IN_PROGRESS", 409);
         }
@@ -282,6 +278,14 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
         {
             Name = "ai_automatic_session_purpose", Unique = true,
             PartialFilterExpression = new BsonDocument("AutomaticKey", new BsonDocument("$type", "string"))
+        }),
+        new(Builders<AiAnalysisJob>.IndexKeys.Ascending(item => item.AudienceParentId), new CreateIndexOptions
+        {
+            Name = "ai_audience_parent"
+        }),
+        new(Builders<AiAnalysisJob>.IndexKeys.Ascending(item => item.AudienceCoordinator).Ascending(item => item.State), new CreateIndexOptions
+        {
+            Name = "ai_audience_coordination_state"
         })
     ], cancellationToken);
 }

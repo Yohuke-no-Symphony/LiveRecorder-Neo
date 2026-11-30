@@ -1,3 +1,5 @@
+import type { TaskStage } from './taskHistory'
+
 export interface OperationsAnalyticsQuery
 {
   roomIds: string[]
@@ -123,6 +125,9 @@ export interface OperationsAnalyticsReport
 export type OperationsAnalyticsReportState =
   'WaitingForIndex' | 'WaitingForWorker' | 'Queued' | 'Running' | 'Completed' | 'Partial' | 'Empty' | 'Failed' | 'Stale'
 
+export type OperationsAnalyticsStage =
+  Pick<TaskStage, 'id' | 'state' | 'progress' | 'startedAtUtc' | 'finishedAtUtc' | 'elapsedMs'> & { errorCode?: string | null }
+
 export interface OperationsAnalyticsReportStatus
 {
   id: string
@@ -133,6 +138,7 @@ export interface OperationsAnalyticsReportStatus
   errorCode?: string | null
   query?: OperationsAnalyticsQuery | null
   rooms?: OperationsAnalyticsRoom[] | null
+  stages?: OperationsAnalyticsStage[] | null
 }
 
 export interface OperationsAnalyticsHistoryItem

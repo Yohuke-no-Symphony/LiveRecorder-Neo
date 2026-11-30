@@ -13,7 +13,7 @@ public static class AiAudiencePreferencesValidation
     /// <summary>验证字段、引用和弹幕不足时的适用范围说明。</summary>
     public static bool IsValid(AiAudiencePreferencesResult? result, AiAudiencePreferencesInput input)
     {
-        if (result is null || !HasText(result.Overview, MAX_OVERVIEW_LENGTH) ||
+        if (result is null || input.Section is { } section && !IsSection(section) || !HasText(result.Overview, MAX_OVERVIEW_LENGTH) ||
             result.Limitations is null || result.Limitations.Length > MAX_LIMITATIONS ||
             result.Limitations.Any(item => !HasText(item, MAX_LIMITATION_LENGTH)) ||
             result.Findings is null || result.Findings.Length > MAX_FINDINGS)
@@ -21,8 +21,30 @@ public static class AiAudiencePreferencesValidation
             return false;
         }
 
-        var evidence = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var item in input.Evidence)
+        if (!TryIndexEvidence(input.Evidence, out var evidence))
+        {
+            return false;
+        }
+
+        if (result.Limitations.Length == 0 && (result.Findings.Length == 0 || input.Section is null && !evidence.ContainsValue("Danmu")))
+        {
+            return false;
+        }
+
+        return result.Findings.All(finding => IsValidFinding(finding, input.Section, evidence));
+    }
+
+    /// <summary>检查运营报表支持的分片和发现类别。</summary>
+    public static bool IsSection(string? section) => section is "Room" or "Time" or "Monetary" or "Topic";
+
+    /// <summary>验证单条增量发现及其已经交付的证据。</summary>
+    public static bool IsValidFinding(AiAudiencePreferenceFinding? finding, string section, IEnumerable<AiAudienceEvidence> suppliedEvidence) =>
+        TryIndexEvidence(suppliedEvidence, out var evidence) && IsValidFinding(finding, section, evidence);
+
+    private static bool TryIndexEvidence(IEnumerable<AiAudienceEvidence> items, out Dictionary<string, string> evidence)
+    {
+        evidence = new(StringComparer.Ordinal);
+        foreach (var item in items)
         {
             if (item is null || !HasText(item.Id, 12) || item.Kind is not ("Metrics" or "Danmu") ||
                 !evidence.TryAdd(item.Id, item.Kind))
@@ -30,18 +52,12 @@ public static class AiAudiencePreferencesValidation
                 return false;
             }
         }
-
-        if (result.Limitations.Length == 0 && (result.Findings.Length == 0 || !evidence.ContainsValue("Danmu")))
-        {
-            return false;
-        }
-
-        return result.Findings.All(finding => IsValidFinding(finding, evidence));
+        return true;
     }
 
-    private static bool IsValidFinding(AiAudiencePreferenceFinding? finding, IReadOnlyDictionary<string, string> evidence)
+    private static bool IsValidFinding(AiAudiencePreferenceFinding? finding, string? section, IReadOnlyDictionary<string, string> evidence)
     {
-        if (finding is null || finding.Category is not ("Room" or "Time" or "Monetary" or "Topic") ||
+        if (finding is null || !IsSection(finding.Category) || section is not null && finding.Category != section ||
             !HasText(finding.Summary, MAX_FINDING_LENGTH) ||
             finding.EvidenceIds is null || finding.EvidenceIds.Length is < 1 or > MAX_REFERENCES)
         {

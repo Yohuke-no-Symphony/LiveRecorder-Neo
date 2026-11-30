@@ -3,6 +3,7 @@ using System.Text;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.AI;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
@@ -191,31 +192,44 @@ public sealed class TranscodeWorkerService(IMongoContext context, IAppPaths path
             .ToListAsync(cancellationToken);
         foreach (var candidate in pending)
         {
-            await using var executionLock = await MediaJobExecutionLock.AcquireAsync(paths, "ai-" + TranscodeAssetRegistry.Hash(candidate.Id), cancellationToken);
-            var job = await jobs.Find(value => value.Id == candidate.Id && value.WorkerId == workerId
-                && value.State == "Running" && !value.PublicationStarted).FirstOrDefaultAsync(cancellationToken);
-            if (job is null)
+            await using var executionLock = await AiJobExecutionService.LockJobAsync(paths, candidate.Id, cancellationToken);
+            await using var parentLock = candidate.AudienceParentId is { } parentId
+                ? await AiJobExecutionService.LockJobAsync(paths, parentId, cancellationToken) : null;
+            var active = Builders<AiAnalysisJob>.Filter.Where(value => value.Id == candidate.Id && value.Attempt == candidate.Attempt
+                && value.WorkerId == workerId && value.State == "Running" && !value.PublicationStarted);
+            while (await jobs.Find(active).FirstOrDefaultAsync(cancellationToken) is { } job)
             {
-                continue;
+                var released = await jobs.UpdateOneAsync(AiJobStateUpdates.Current(job),
+                    AiJobStateUpdates.Advance(ReleaseAiLease(job, workerId)), cancellationToken: cancellationToken);
+                if (released.MatchedCount != 0)
+                {
+                    break;
+                }
             }
-            var interrupted = job.ModelRequests > 0 || job.RequestInFlight || job.UnsettledModelRequest;
-            var unknown = job.RequestInFlight || job.UnsettledModelRequest;
-            var update = Builders<AiAnalysisJob>.Update.Set(value => value.State, interrupted ? "Interrupted" : "Queued")
-                .Set(value => value.WorkerId, interrupted ? workerId : null).Set(value => value.LeaseTokenHash, null)
-                .Set(value => value.LeaseOwner, null).Set(value => value.LeaseUntilUtc, null)
-                .Set(value => value.ErrorCode, interrupted ? "AI_LEASE_LOST" : null)
-                .Set(value => value.RequestInFlight, false).Set(value => value.ReservedTokens, 0)
-                .Set(value => value.UnsettledModelRequest, unknown)
-                .Set(value => value.UnsettledReservedTokens, job.RequestInFlight ? job.ReservedTokens : job.UnsettledReservedTokens)
-                .Set(value => value.EstimatedTokens, job.EstimatedTokens + (job.RequestInFlight ? job.ReservedTokens : 0));
-            if (interrupted)
-            {
-                update = update.Set(value => value.ActiveKey, null).Set(value => value.FinishedAtUtc, DateTime.UtcNow)
-                    .Set(value => value.Result.IsComplete, false).Set(value => value.Result.CompletedAtUtc, null);
-            }
-            await jobs.UpdateOneAsync(value => value.Id == job.Id && value.WorkerId == workerId && value.Attempt == job.Attempt
-                && value.State == "Running" && !value.PublicationStarted, update, cancellationToken: cancellationToken);
         }
+    }
+
+    private static UpdateDefinition<AiAnalysisJob> ReleaseAiLease(AiAnalysisJob job, string workerId)
+    {
+        var unknown = job.RequestInFlight || job.UnsettledModelRequest;
+        var interrupted = unknown || job.AudienceParentId is null && job.ModelRequests > 0;
+        var cancelled = job.CancelRequested;
+        var state = cancelled ? "Cancelled" : interrupted ? "Interrupted" : "Queued";
+        var errorCode = cancelled ? "AI_CANCELLED" : interrupted ? "AI_LEASE_LOST" : job.AudienceParentId is null ? null : job.ErrorCode;
+        var update = Builders<AiAnalysisJob>.Update.Set(value => value.State, state)
+            .Set(value => value.WorkerId, interrupted && !cancelled ? workerId : null).Set(value => value.LeaseTokenHash, null)
+            .Set(value => value.RecoveryPreviousLeaseTokenHash, null).Set(value => value.LeaseOwner, null).Set(value => value.LeaseUntilUtc, null)
+            .Set(value => value.ReportOnlyRecovery, false).Set(value => value.ErrorCode, errorCode)
+            .Set(value => value.RequestInFlight, false).Set(value => value.ReservedTokens, 0)
+            .Set(value => value.UnsettledModelRequest, unknown)
+            .Set(value => value.UnsettledReservedTokens, job.RequestInFlight ? job.ReservedTokens : job.UnsettledReservedTokens)
+            .Set(value => value.EstimatedTokens, job.EstimatedTokens + (job.RequestInFlight ? job.ReservedTokens : 0));
+        if (interrupted || cancelled)
+        {
+            update = update.Set(value => value.ActiveKey, null).Set(value => value.FinishedAtUtc, DateTime.UtcNow)
+                .Set(value => value.Result.IsComplete, false).Set(value => value.Result.CompletedAtUtc, null);
+        }
+        return update;
     }
 
     private static void ValidateName(string name)

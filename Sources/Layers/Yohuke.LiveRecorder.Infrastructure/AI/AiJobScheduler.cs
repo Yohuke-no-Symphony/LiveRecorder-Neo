@@ -67,10 +67,15 @@ public sealed class AiJobScheduler(IMongoContext context, ISettingsStore setting
         var localCount = await Jobs.CountDocumentsAsync(value => value.WorkerId == workerId && value.State == "Running"
             && value.LeaseUntilUtc > now, cancellationToken: cancellationToken) + probes.RunningCount(workerId);
         var available = Math.Min(settings.MaxConcurrentJobs - global, worker.Configuration.MaxConcurrentEncodes - localCount);
-        var queue = Builders<AiAnalysisJob>.Filter.Where(value => value.State == "Queued" && !value.CancelRequested);
+        var queue = Builders<AiAnalysisJob>.Filter.Where(value => value.State == "Queued" && !value.CancelRequested)
+            & Builders<AiAnalysisJob>.Filter.Ne(value => value.AudienceCoordinator, true);
         if (worker.Capabilities.AiExecutionVersion < 2)
         {
             queue &= Builders<AiAnalysisJob>.Filter.Ne(value => value.Purpose, AiJobPurposes.AUDIENCE_PREFERENCES);
+        }
+        else if (worker.Capabilities.AiExecutionVersion < AiAudiencePreferencesInput.SECTION_EXECUTION_VERSION)
+        {
+            queue &= Builders<AiAnalysisJob>.Filter.Eq(value => value.AudienceParentId, null);
         }
         for (var index = 0; index < available; index++)
         {
@@ -90,11 +95,14 @@ public sealed class AiJobScheduler(IMongoContext context, ISettingsStore setting
                 Builders<AiAnalysisJob>.Update.Set(value => value.State, "Running").Set(value => value.WorkerId, workerId)
                     .Set(value => value.LeaseOwner, workerId).Set(value => value.LeaseUntilUtc, now.AddSeconds(90))
                     .Set(value => value.LeaseTokenHash, TranscodeWorkerService.SecretHash(token))
+                    .Set(value => value.RecoveryPreviousLeaseTokenHash, null)
                     .Set(value => value.ReportOnlyRecovery, false).Set(value => value.CheckpointSequence, 0)
-                    .Set(value => value.CheckpointHash, null).Inc(value => value.Attempt, 1),
+                    .Set(value => value.CheckpointHash, null).Inc(value => value.Attempt, 1).Inc(value => value.ExecutionRevision, 1),
                 new FindOneAndUpdateOptions<AiAnalysisJob>
                 {
-                    ReturnDocument = ReturnDocument.After, Sort = Builders<AiAnalysisJob>.Sort.Ascending(value => value.CreatedAtUtc)
+                    ReturnDocument = ReturnDocument.After,
+                    Sort = Builders<AiAnalysisJob>.Sort.Ascending(value => value.CreatedAtUtc).Ascending(value => value.AudiencePartIndex)
+                        .Ascending(value => value.Id)
                 }, cancellationToken);
             if (job is null)
             {

@@ -13,6 +13,8 @@ internal sealed class AiRemoteCheckpoint(AiCheckpointStore store, AiExecutionLea
     private int? replayRequest;
     private bool replayProcessing;
 
+    internal bool IsAudienceSection { get; set; }
+
     internal AiAnalysisJob PrepareRecovery(AiExecutionSpecification specification)
     {
         var local = store.Read();
@@ -56,6 +58,22 @@ internal sealed class AiRemoteCheckpoint(AiCheckpointStore store, AiExecutionLea
         return AiExecutionMapper.ToJob(store.Read().Execution);
     }
 
+    internal async Task FlushRecoveredSettlementAsync(CancellationToken cancellationToken)
+    {
+        if (!IsAudienceSection || !lease.ReportOnly)
+        {
+            return;
+        }
+
+        var current = store.Read();
+        if (current.Execution.RequestInFlight || current.Journal is not { Applied: true, HasKnownResponse: true })
+        {
+            return;
+        }
+
+        await FlushSettlementAsync(current, cancellationToken);
+    }
+
     /// <inheritdoc />
     public Task SaveAsync(AiAnalysisJob job, CancellationToken cancellationToken) => SaveCoreAsync(job, null, cancellationToken);
 
@@ -74,13 +92,23 @@ internal sealed class AiRemoteCheckpoint(AiCheckpointStore store, AiExecutionLea
             if (job.RequestInFlight && !replay)
             {
                 lease.RequireModelCall();
-                if (store.Read().Journal is { Dispatched: true } previous && (!previous.HasKnownResponse || !previous.Applied))
+                var current = store.Read();
+                if (current.Journal is { Dispatched: true } previous)
                 {
-                    throw new AiExecutionPausedException("An earlier AI request has an unknown result.");
+                    if (!previous.HasKnownResponse || !previous.Applied)
+                    {
+                        throw new AiExecutionPausedException("An earlier AI request has an unknown result.");
+                    }
+                    if (IsAudienceSection && !previous.SettlementConfirmed)
+                    {
+                        await FlushSettlementAsync(current, cancellationToken);
+                        lease.RequireModelCall();
+                    }
                 }
             }
             store.Update(value =>
             {
+                var beforeReservation = value.Execution;
                 value.Execution = LocalExecution(job);
                 if (memory is not null)
                 {
@@ -95,7 +123,8 @@ internal sealed class AiRemoteCheckpoint(AiCheckpointStore store, AiExecutionLea
                     value.Journal = new()
                     {
                         RequestNumber = job.ModelRequests, BeforeExecution = LocalExecution(job),
-                        BeforeMemory = AiCheckpointStore.Clone(value.Memory)
+                        BeforeMemory = AiCheckpointStore.Clone(value.Memory),
+                        BeforeReservation = IsAudienceSection ? beforeReservation : null
                     };
                 }
             });
@@ -143,6 +172,18 @@ internal sealed class AiRemoteCheckpoint(AiCheckpointStore store, AiExecutionLea
         }
     }
 
+    private async Task FlushSettlementAsync(AiWorkerCheckpoint current, CancellationToken cancellationToken)
+    {
+        if (current.Pending is not null)
+        {
+            await SendPendingAsync(current, cancellationToken);
+        }
+        if (store.Read().Journal is not { SettlementConfirmed: true } || lease.ReportOnly)
+        {
+            await FlushCurrentAsync(cancellationToken);
+        }
+    }
+
     internal async Task FlushCurrentAsync(CancellationToken cancellationToken)
     {
         if (!lease.CanReport)
@@ -166,15 +207,49 @@ internal sealed class AiRemoteCheckpoint(AiCheckpointStore store, AiExecutionLea
     {
         var payload = current.Pending!;
         var ack = await transport.CheckpointAsync(current.Assignment, payload, cancellationToken);
-        if (ack.Sequence != payload.Sequence)
+        if (IsAudienceSection && payload.Execution.RequestInFlight &&
+            current.Journal is { Dispatched: false, Confirmed: false, BeforeReservation: not null } reservation &&
+            reservation.RequestNumber == payload.Execution.ModelRequests)
+        {
+            while (ack.State == AiCheckpointAcknowledgement.CALL_CAPACITY_BUSY && ack.Sequence == current.Sequence)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken);
+                lease.RequireModelCall();
+                ack = await transport.CheckpointAsync(current.Assignment, payload, cancellationToken);
+            }
+            if (ack.State == AiCheckpointAcknowledgement.CALL_LIMIT_REACHED && ack.Sequence == current.Sequence)
+            {
+                store.Update(value =>
+                {
+                    value.Execution = reservation.BeforeReservation;
+                    value.Memory = reservation.BeforeMemory;
+                    value.Pending = null;
+                    value.Journal = null;
+                });
+                throw new AiProviderException("AI_CALL_LIMIT_REACHED");
+            }
+        }
+        if (ack.Sequence != payload.Sequence ||
+            ack.State is AiCheckpointAcknowledgement.CALL_CAPACITY_BUSY or AiCheckpointAcknowledgement.CALL_LIMIT_REACHED)
         {
             throw new InvalidDataException("The coordinator acknowledged a different AI checkpoint sequence.");
         }
+        var confirmsSettlement = IsAudienceSection && !payload.Execution.RequestInFlight && payload.Memory is not null &&
+            current.Journal is { Applied: true, HasKnownResponse: true } settlement &&
+            settlement.RequestNumber == payload.Execution.ModelRequests;
         store.Update(value =>
         {
             value.Sequence = ack.Sequence;
             value.Pending = null;
+            if (confirmsSettlement)
+            {
+                value.Journal!.SettlementConfirmed = true;
+            }
         });
+        if (confirmsSettlement && lease.ReportOnly && ack.State == "Running")
+        {
+            lease.ConfirmSettlement();
+        }
     }
 
     internal async Task CompleteAsync(AiAnalysisJob job, AiConnectionTestOutcome? connectionTest, CancellationToken cancellationToken)

@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
+using Yohuke.LiveRecorder.Infrastructure.Tasks;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
@@ -47,7 +48,8 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<ISettingsStore>(),
             provider.GetRequiredService<OperationsAnalyticsReportService>(),
             provider.GetRequiredService<OperationsAnalyticsAiEvidenceBuilder>(),
-            provider.GetRequiredService<TimeProvider>()));
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetService<TaskEventLogStore>()));
         services.AddSingleton(provider => new OperationsAnalyticsExecutionService(
             provider.GetRequiredService<IMongoContext>(),
             provider.GetRequiredService<IAppPaths>(),

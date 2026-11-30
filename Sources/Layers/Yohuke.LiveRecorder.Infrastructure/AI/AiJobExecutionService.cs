@@ -13,6 +13,7 @@ using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Jobs;
 using Yohuke.LiveRecorder.Infrastructure.Library;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
+using Yohuke.LiveRecorder.Infrastructure.Tasks;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
 
@@ -22,9 +23,12 @@ namespace Yohuke.LiveRecorder.Infrastructure.AI;
 public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore settingsStore, IAppPaths paths,
     TranscodeWorkerService workers, LibraryService library, ISecretProtector protector, IStatusPublisher publisher,
     AiLiveMarkerPublisher liveMarkers, AiInputManifestFactory manifests, AiConnectionTestCoordinator probes,
-    OperationsAudiencePreferencesService? audience = null)
+    OperationsAudiencePreferencesService? audience = null, TaskEventLogStore? events = null)
 {
     private IMongoCollection<AiAnalysisJob> Jobs => context.Collection<AiAnalysisJob>("ai_analysis_jobs");
+    private IMongoCollection<AiAnalysisJob> CurrentJobs => Jobs.WithReadPreference(ReadPreference.Primary);
+    private static FilterDefinitionBuilder<AiAnalysisJob> Filters => Builders<AiAnalysisJob>.Filter;
+    private static UpdateDefinitionBuilder<AiAnalysisJob> Updates => Builders<AiAnalysisJob>.Update;
 
     /// <summary>在有效租约下领取不含主站文件路径的模型执行参数。</summary>
     public async Task<AiExecutionSpecification> GetExecutionAsync(string workerId, string jobId, int attempt, string token, CancellationToken cancellationToken)
@@ -36,23 +40,43 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         }
         await using var jobLock = await LockAsync(jobId, cancellationToken);
         var job = await RequireAsync(workerId, jobId, attempt, token, cancellationToken);
-        if (job.Input is null)
+        while (job.Input is null)
         {
-            job.Input = manifests.Legacy(job);
-            job.SourcePaths = [job.Snapshot.EvidenceRelativePath];
-            await Jobs.UpdateOneAsync(Fence(job), Builders<AiAnalysisJob>.Update.Set(value => value.Input, job.Input)
-                .Set(value => value.SourcePaths, job.SourcePaths), cancellationToken: cancellationToken);
+            var input = manifests.Legacy(job);
+            List<string> sourcePaths = [job.Snapshot.EvidenceRelativePath];
+            if (await TryUpdateAsync(job, AiJobStateUpdates.Current(job) & AiJobStateUpdates.ValidLease & Filters.Eq(value => value.Input, null),
+                    Updates.Set(value => value.Input, input).Set(value => value.SourcePaths, sourcePaths), cancellationToken))
+            {
+                job.Input = input;
+                job.SourcePaths = sourcePaths;
+                break;
+            }
+            job = await RequireAsync(workerId, jobId, attempt, token, cancellationToken);
         }
         var settings = (await settingsStore.GetAsync(cancellationToken)).Ai;
         AiAnalysisMemory? memory = null;
-        if (job.Context.ConversationPath is { Length: > 0 } relative)
+        while (job.Context.ConversationPath is { Length: > 0 } relative)
         {
-            await using var input = File.OpenRead(MediaPaths.Resolve(paths.DataDirectory, relative));
-            memory = await JsonSerializer.DeserializeAsync<AiAnalysisMemory>(input, JsonFiles.Options, cancellationToken);
+            try
+            {
+                await using var input = File.OpenRead(MediaPaths.Resolve(paths.DataDirectory, relative));
+                memory = await JsonSerializer.DeserializeAsync<AiAnalysisMemory>(input, JsonFiles.Options, cancellationToken)
+                    ?? throw AiErrors.CreateException("AI_PROCESS_INTERRUPTED", 410);
+                break;
+            }
+            catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                job = await RequireAsync(workerId, jobId, attempt, token, cancellationToken);
+                if (job.Context.ConversationPath == relative)
+                {
+                    throw AiErrors.CreateException("AI_PROCESS_INTERRUPTED", 410);
+                }
+            }
         }
         return new()
         {
-            Execution = AiExecutionMapper.ToExecution(job), Input = job.Input, Memory = memory, CheckpointSequence = job.CheckpointSequence,
+            Execution = AiExecutionMapper.ToExecution(job), Input = job.Input ?? throw AiErrors.CreateException("AI_SOURCE_UNAVAILABLE", 410),
+            Memory = memory, CheckpointSequence = job.CheckpointSequence,
             AudienceInput = job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES ? job.AudienceInput : null,
             ApiKey = string.IsNullOrEmpty(settings.ApiKey) ? "" : protector.Unprotect(settings.ApiKey)
         };
@@ -90,17 +114,38 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         }
         await using var jobLock = await LockAsync(jobId, cancellationToken);
         var job = await RequireAsync(workerId, jobId, attempt, token, cancellationToken);
+        var expected = CheckpointFence(job);
+        await using var parentLock = await LockAudienceParentAsync(job, cancellationToken);
+        var parent = job.AudienceParentId is null ? null : await RequireActiveAudienceParentAsync(job, cancellationToken);
         var hash = Hash(checkpoint);
         if (Repeated(job, checkpoint.Sequence, hash))
         {
+            if (parent is not null && checkpoint.Execution.RequestInFlight)
+            {
+                await RequireActiveAudienceParentAsync(job, cancellationToken);
+            }
             return new() { Sequence = job.CheckpointSequence, State = job.ReportOnlyRecovery ? "ReportOnly" : job.State };
         }
         Validate(job, checkpoint.Execution, checkpoint.Sequence);
+        if (parent is not null)
+        {
+            ValidateAudienceRound(job, checkpoint.Execution, checkpoint.Memory);
+            if (checkpoint.Execution.RequestInFlight && await AudienceCallBudgetAsync(parent, job, cancellationToken) is { } budgetState)
+            {
+                return new() { Sequence = job.CheckpointSequence, State = budgetState };
+            }
+            if (job.ReportOnlyRecovery && !checkpoint.Execution.RequestInFlight && (job.RequestInFlight || job.UnsettledModelRequest))
+            {
+                job.ReportOnlyRecovery = false;
+            }
+        }
         Apply(job, checkpoint.Execution);
-        await SaveMemoryAsync(job, checkpoint.Memory, checkpoint.Sequence, cancellationToken);
-        job.CheckpointSequence = checkpoint.Sequence;
-        job.CheckpointHash = hash;
-        await PersistAsync(job, cancellationToken);
+        job = await CommitCheckpointAsync(job, expected, checkpoint.Sequence, hash, checkpoint.Memory,
+            completing: false, writeStages: false, cancellationToken);
+        if (parent is not null && checkpoint.Execution.RequestInFlight)
+        {
+            await RequireActiveAudienceParentAsync(job, cancellationToken);
+        }
         return new() { Sequence = job.CheckpointSequence, State = job.ReportOnlyRecovery ? "ReportOnly" : job.State };
     }
 
@@ -114,17 +159,27 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
             return probes.Complete(workerId, jobId, attempt, token, result);
         }
         await using var jobLock = await LockAsync(jobId, cancellationToken);
-        var job = await Jobs.Find(value => value.Id == jobId).FirstOrDefaultAsync(cancellationToken)
-            ?? throw AiErrors.CreateException("AI_SOURCE_UNAVAILABLE", 410);
+        var job = await ReadJobAsync(jobId, cancellationToken);
         RequireIdentity(job, workerId, attempt, token);
         var hash = Hash(result);
         if (Repeated(job, result.Sequence, hash))
         {
-            await PublishPendingAsync(job, cancellationToken);
+            job = await PublishPendingAsync(job, cancellationToken);
             return new() { Sequence = job.CheckpointSequence, State = job.State };
         }
         job = await RequireAsync(workerId, jobId, attempt, token, cancellationToken);
+        var expected = CheckpointFence(job);
         Validate(job, result.Execution, result.Sequence);
+        await using var parentLock = await LockAudienceParentAsync(job, cancellationToken);
+        if (job.AudienceParentId is not null)
+        {
+            await RequireActiveAudienceParentAsync(job, cancellationToken);
+            ValidateAudienceRound(job, result.Execution, result.Memory);
+            if (result.Execution.RequestInFlight)
+            {
+                throw AiErrors.CreateException("AI_JOB_CONFLICT", 409);
+            }
+        }
         if (result.Execution.State is not ("Completed" or "Partial" or "Failed" or "Interrupted" or "Cancelled"))
         {
             throw AiErrors.CreateException("AI_JOB_CONFLICT", 409);
@@ -147,9 +202,6 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
                 ElapsedMs = value.ElapsedMs, ErrorCode = value.ErrorCode
             }).ToList();
         }
-        await SaveMemoryAsync(job, result.Memory, result.Sequence, cancellationToken);
-        job.CheckpointSequence = result.Sequence;
-        job.CheckpointHash = hash;
         job.State = result.Execution.State;
         if (job.RequestInFlight)
         {
@@ -181,8 +233,9 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         {
             Finalize(job);
         }
-        await PersistAsync(job, cancellationToken);
-        await PublishPendingAsync(job, cancellationToken);
+        job = await CommitCheckpointAsync(job, expected, result.Sequence, hash, result.Memory,
+            completing: true, writeStages: result.Stages.Count > 0, cancellationToken);
+        job = await PublishPendingAsync(job, cancellationToken);
         return new() { Sequence = job.CheckpointSequence, State = job.State };
     }
 
@@ -197,16 +250,20 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         try
         {
             var job = await RequireAsync(workerId, progress.JobId, progress.Attempt, progress.LeaseToken, cancellationToken);
-            if (job.PublicationStarted)
+            var now = DateTime.UtcNow;
+            var active = AiJobStateUpdates.LeaseIdentity(job) & Filters.Eq(value => value.State, "Running") & AiJobStateUpdates.ValidLease;
+            var executing = active & Filters.Ne(value => value.CancelRequested, true) & Filters.Ne(value => value.PublicationStarted, true);
+            var renewed = await Jobs.UpdateOneAsync(executing, Updates.Max(value => value.LeaseUntilUtc, (DateTime?)now.AddSeconds(90)),
+                cancellationToken: cancellationToken);
+            if (renewed.MatchedCount == 0)
             {
-                return true;
+                return await CurrentJobs.Find(active & Filters.Eq(value => value.PublicationStarted, true)).AnyAsync(cancellationToken);
             }
-            job.LeaseUntilUtc = DateTime.UtcNow.AddSeconds(90);
             if (progress.Stages.Count > 0)
             {
-                job.Stages = progress.Stages;
+                await Jobs.UpdateOneAsync(executing, Updates.Set(value => value.Stages, progress.Stages), cancellationToken: cancellationToken);
             }
-            await PersistAsync(job, cancellationToken);
+            await PublishStatusAsync(job, cancellationToken);
             return true;
         }
         catch (InfrastructureException error) when (error.StatusCode is 409 or 410)
@@ -221,108 +278,207 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
     {
         await using var jobLock = await LockAsync(request.JobId, cancellationToken);
         var rejected = new WorkerJobRecoveryStatus { JobId = request.JobId, Attempt = request.Attempt };
-        var job = await Jobs.Find(value => value.Id == request.JobId).FirstOrDefaultAsync(cancellationToken);
-        if (job is null || job.WorkerId != workerId || job.Attempt != request.Attempt || job.CancelRequested
-            || request.NextLeaseToken.Length is < 16 or > 256
-            || job.LeaseTokenHash != TranscodeWorkerService.SecretHash(request.LeaseToken)
-                && job.LeaseTokenHash != TranscodeWorkerService.SecretHash(request.NextLeaseToken))
+        if (string.IsNullOrEmpty(request.LeaseToken) || request.NextLeaseToken is not { Length: >= 16 and <= 256 } ||
+            request.NextLeaseToken == request.LeaseToken)
         {
             return rejected;
         }
-        if (job.State is "Completed" or "Failed" or "Cancelled" or "Partial")
+        var previousToken = TranscodeWorkerService.SecretHash(request.LeaseToken);
+        var nextToken = TranscodeWorkerService.SecretHash(request.NextLeaseToken);
+        AiAnalysisJob? verified = null;
+        while (await FindCurrentAsync(request.JobId, cancellationToken) is { } job)
+        {
+            var replay = job.LeaseTokenHash == nextToken &&
+                (job.RecoveryPreviousLeaseTokenHash == previousToken || job is { ExecutionRevision: 0, RecoveryPreviousLeaseTokenHash: null });
+            if (job.WorkerId != workerId || job.Attempt != request.Attempt || job.LeaseTokenHash != previousToken && !replay)
+            {
+                break;
+            }
+            verified = job;
+            if (StoppedRecovery(job, rejected) is { } stopped)
+            {
+                return stopped.Disposition == "Rejected"
+                    ? await RejectRecoveryAsync(job, stopped, job.CancelRequested ? "AI_CANCELLED" : "AI_LEASE_LOST", cancellationToken)
+                    : stopped;
+            }
+            await using var parentLock = await LockAudienceParentAsync(job, cancellationToken);
+            if (job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES &&
+                await AudienceRecoveryErrorAsync(workerId, job, cancellationToken) is { } errorCode)
+            {
+                return await RejectRecoveryAsync(job, rejected, errorCode, cancellationToken);
+            }
+            if (job.PublicationStarted)
+            {
+                var publication = await PublishPendingAsync(job, cancellationToken);
+                if (StoppedRecovery(publication, rejected) is { } finished)
+                {
+                    return finished;
+                }
+                continue;
+            }
+
+            var now = DateTime.UtcNow;
+            var expected = AiJobStateUpdates.Current(job);
+            if (replay && job.State == "Running")
+            {
+                if (job.LeaseUntilUtc > now)
+                {
+                    return await ConfirmRecoveryAsync(job, rejected, job.ReportOnlyRecovery,
+                        Math.Max(1, (int)(job.LeaseUntilUtc.Value - now).TotalSeconds), cancellationToken);
+                }
+                expected &= AiJobStateUpdates.Expired(now);
+            }
+
+            var activeKey = job.Purpose switch
+            {
+                AiJobPurposes.ANALYSIS => job.SessionId,
+                AiJobPurposes.AUDIENCE_PREFERENCES => OperationsAudiencePreferencesService.ActiveKey(job),
+                _ => job.Purpose + ":" + job.SessionId
+            };
+            if (await CurrentJobs.Find(value => value.Id != job.Id && value.ActiveKey == activeKey).AnyAsync(cancellationToken))
+            {
+                return await RejectRecoveryAsync(job, rejected, "AI_JOB_CONFLICT", cancellationToken);
+            }
+            var sameRequest = local is not null && local.ModelRequests == job.ModelRequests && local.Sequence >= job.CheckpointSequence;
+            var unsettled = job.RequestInFlight || job.UnsettledModelRequest;
+            var unsent = unsettled && sameRequest && !local!.HasDispatchedRequest;
+            var known = sameRequest && local!.HasKnownResponse;
+            if (unsettled && !known && !unsent)
+            {
+                if (job is { State: "Interrupted", ErrorCode: "AI_REQUEST_UNKNOWN" } ||
+                    await InterruptAsync(job, "AI_REQUEST_UNKNOWN", cancellationToken, expected))
+                {
+                    return await RejectRecoveryAsync(job, rejected with { State = "Interrupted" }, "AI_REQUEST_UNKNOWN", cancellationToken);
+                }
+                continue;
+            }
+            var reportOnly = !unsent && (unsettled || job.State == "Interrupted" || replay && job.ReportOnlyRecovery);
+            var update = Updates.Set(value => value.State, "Running").Set(value => value.ActiveKey, activeKey)
+                .Set(value => value.LeaseTokenHash, nextToken).Set(value => value.LeaseUntilUtc, DateTime.UtcNow.AddSeconds(90))
+                .Set(value => value.RecoveryPreviousLeaseTokenHash, previousToken)
+                .Set(value => value.ReportOnlyRecovery, reportOnly).Set(value => value.FinishedAtUtc, null);
+            if (unsent)
+            {
+                update = Updates.Combine(update, ReleaseUnsentReservation(job));
+            }
+            try
+            {
+                if (await UpdateStatusAsync(job, expected, update, cancellationToken))
+                {
+                    job.FinishedAtUtc = null;
+                    return await ConfirmRecoveryAsync(job, rejected, reportOnly, rejected.LeaseSeconds, cancellationToken);
+                }
+            }
+            catch (MongoWriteException error) when (error.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                return await RejectRecoveryAsync(job, rejected, "AI_JOB_CONFLICT", cancellationToken);
+            }
+        }
+        return await RejectRecoveryAsync(verified, rejected, "AI_LEASE_LOST", cancellationToken);
+    }
+
+    private static WorkerJobRecoveryStatus? StoppedRecovery(AiAnalysisJob job, WorkerJobRecoveryStatus rejected)
+    {
+        if (job.State is "Completed" or "Failed" or "Cancelled" or "Partial" ||
+            job is { AudienceParentId: not null, State: "Interrupted", RequestInFlight: false, UnsettledModelRequest: false })
         {
             return rejected with { Disposition = "Completed", State = job.State };
         }
-        if (job.State is not ("Running" or "Interrupted"))
+        if (job.CancelRequested)
         {
-            return rejected;
+            return rejected with { State = "Cancelling" };
         }
-        if (job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES)
+        return job.State is "Running" or "Interrupted" ? null : rejected;
+    }
+
+    private async Task<WorkerJobRecoveryStatus> ConfirmRecoveryAsync(AiAnalysisJob job, WorkerJobRecoveryStatus reply, bool reportOnly,
+        int leaseSeconds, CancellationToken cancellationToken)
+    {
+        if (job.AudienceParentId is not null)
         {
             try
             {
-                var worker = await RequireWorkerAsync(workerId, cancellationToken);
-                if (worker.Capabilities.AiExecutionVersion < 2)
-                {
-                    return rejected;
-                }
-                await RequireAudienceExecutionAsync(job, cancellationToken);
+                await RequireActiveAudienceParentAsync(job, cancellationToken);
             }
-            catch (InfrastructureException)
+            catch (InfrastructureException error) when (error.Code == "AI_LEASE_LOST")
             {
-                return rejected;
+                return await RejectRecoveryAsync(job, reply, "AI_LEASE_LOST", cancellationToken);
             }
         }
-        var activeKey = job.Purpose switch
+        return reply with { Disposition = reportOnly ? "ReportOnly" : "Resume", State = "Running", LeaseSeconds = leaseSeconds };
+    }
+
+    private async Task<WorkerJobRecoveryStatus> RejectRecoveryAsync(AiAnalysisJob? job, WorkerJobRecoveryStatus reply, string code,
+        CancellationToken cancellationToken)
+    {
+        if (job is not null)
         {
-            AiJobPurposes.ANALYSIS => job.SessionId,
-            AiJobPurposes.AUDIENCE_PREFERENCES => OperationsAudiencePreferencesService.ActiveKey(job),
-            _ => job.Purpose + ":" + job.SessionId
-        };
-        if (await Jobs.Find(value => value.Id != job.Id && value.ActiveKey == activeKey).AnyAsync(cancellationToken))
-        {
-            return rejected;
+            await OperationsAudienceAnalysisDiagnostics.RecordRecoveryRejectionAsync(events, job, code, cancellationToken);
         }
-        var sameRequest = local is not null && local.ModelRequests == job.ModelRequests && local.Sequence >= job.CheckpointSequence;
-        var unsettled = job.RequestInFlight || job.UnsettledModelRequest;
-        var unsent = unsettled && sameRequest && !local!.HasDispatchedRequest;
-        var known = sameRequest && local!.HasKnownResponse;
-        if (unsettled && !known && !unsent)
-        {
-            await InterruptAsync(job, "AI_REQUEST_UNKNOWN", cancellationToken);
-            return rejected with { State = "Interrupted" };
-        }
-        var reportOnly = !unsent && (unsettled || job.State == "Interrupted");
-        if (unsent)
-        {
-            job.RequestInFlight = false;
-            job.ReservedTokens = 0;
-            job.ModelRequests = Math.Max(0, job.ModelRequests - 1);
-            job.EstimatedTokens = Math.Max(0, job.EstimatedTokens - job.UnsettledReservedTokens);
-            job.UnsettledModelRequest = false;
-            job.UnsettledReservedTokens = 0;
-        }
-        job.State = "Running";
-        job.ActiveKey = activeKey;
-        job.LeaseTokenHash = TranscodeWorkerService.SecretHash(request.NextLeaseToken);
-        job.LeaseUntilUtc = DateTime.UtcNow.AddSeconds(90);
-        job.ReportOnlyRecovery = reportOnly;
+        return reply;
+    }
+
+    private async Task<string?> AudienceRecoveryErrorAsync(string workerId, AiAnalysisJob job, CancellationToken cancellationToken)
+    {
         try
         {
-            await PersistAsync(job, cancellationToken);
+            var worker = await RequireWorkerAsync(workerId, cancellationToken);
+            if (worker.Capabilities.AiExecutionVersion < AudienceExecutionVersion(job))
+            {
+                return "AI_LEASE_LOST";
+            }
+            await RequireAudienceExecutionAsync(job, cancellationToken);
+            return null;
         }
-        catch (MongoWriteException error) when (error.WriteError.Category == ServerErrorCategory.DuplicateKey)
+        catch (InfrastructureException error)
         {
-            return rejected;
+            return error.Code ?? "AI_LEASE_LOST";
         }
-        return rejected with { Disposition = reportOnly ? "ReportOnly" : "Resume", State = job.State };
     }
+
+    private static UpdateDefinition<AiAnalysisJob> ReleaseUnsentReservation(AiAnalysisJob job) =>
+        Updates.Set(value => value.RequestInFlight, false).Set(value => value.ReservedTokens, 0)
+            .Set(value => value.ModelRequests, Math.Max(0, job.ModelRequests - 1))
+            .Set(value => value.EstimatedTokens, Math.Max(0, job.EstimatedTokens - job.UnsettledReservedTokens))
+            .Set(value => value.UnsettledModelRequest, false).Set(value => value.UnsettledReservedTokens, 0);
 
     /// <summary>恢复发布并停止过期或撤销的任务；未知请求从不重新排队。</summary>
     public async Task MaintainAsync(CancellationToken cancellationToken)
     {
-        var pending = await Jobs.Find(value => value.State == "Running"
-            && (value.PublicationStarted || value.CancelRequested || value.LeaseUntilUtc == null || value.LeaseUntilUtc < DateTime.UtcNow))
+        var pending = await CurrentJobs.Find(Filters.Ne(value => value.AudienceCoordinator, true) & Filters.Eq(value => value.State, "Running")
+            & (Filters.Eq(value => value.PublicationStarted, true) | Filters.Eq(value => value.CancelRequested, true) | AiJobStateUpdates.Expired(DateTime.UtcNow)))
             .Limit(100).ToListAsync(cancellationToken);
         foreach (var candidate in pending)
         {
             await using var jobLock = await LockAsync(candidate.Id, cancellationToken);
-            var job = await Jobs.Find(value => value.Id == candidate.Id && value.State == "Running").FirstOrDefaultAsync(cancellationToken);
+            var job = await CurrentJobs.Find(value => value.Id == candidate.Id && value.State == "Running").FirstOrDefaultAsync(cancellationToken);
             if (job is null)
             {
                 continue;
             }
-            if (job.CancelRequested && !job.PublicationStarted)
+            var expected = AiJobStateUpdates.Current(job);
+            if (job.PublicationStarted)
+            {
+                await PublishPendingAsync(job, cancellationToken);
+                continue;
+            }
+            if (job.CancelRequested)
             {
                 job.State = "Cancelled";
                 job.ErrorCode = "AI_CANCELLED";
                 job.Result.IsComplete = false;
                 job.Result.CompletedAtUtc = null;
                 Finalize(job);
-                await PersistAsync(job, cancellationToken);
+                await UpdateStatusAsync(job, expected, TerminalUpdate(job), cancellationToken);
                 continue;
             }
-            if (job.PublicationStarted || !job.RequestInFlight && job.Context.Phase is "Completed" or "Publishing" && HasCompleteResult(job))
+            var cutoff = DateTime.UtcNow;
+            if (job.LeaseUntilUtc > cutoff)
+            {
+                continue;
+            }
+            expected &= AiJobStateUpdates.Expired(cutoff);
+            if (!job.RequestInFlight && job.Context.Phase is "Completed" or "Publishing" && HasCompleteResult(job))
             {
                 if (job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES)
                 {
@@ -330,46 +486,36 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
                     {
                         await RequireAudienceExecutionAsync(job, cancellationToken);
                     }
-                    catch (InfrastructureException error) when (error.StatusCode == 410)
+                    catch (InfrastructureException error) when (error.StatusCode is 409 or 410)
                     {
                         continue;
                     }
                 }
                 if (job.Purpose == AiJobPurposes.LIVE_MARKERS)
                 {
-                    job.PublicationStarted = true;
-                    await PersistAsync(job, cancellationToken);
-                    await PublishPendingAsync(job, cancellationToken);
+                    if (await UpdateStatusAsync(job, expected, Updates.Set(value => value.PublicationStarted, true), cancellationToken))
+                    {
+                        job.PublicationStarted = true;
+                        await PublishPendingAsync(job, cancellationToken);
+                    }
                 }
                 else
                 {
                     job.State = "Completed";
                     Finalize(job);
-                    await PersistAsync(job, cancellationToken);
+                    await UpdateStatusAsync(job, expected, TerminalUpdate(job), cancellationToken);
                 }
                 continue;
             }
-            if (job.CancelRequested)
+            if ((job.ModelRequests == 0 || job.AudienceParentId is not null) && !job.RequestInFlight && !job.UnsettledModelRequest && job.WorkerId is not null)
             {
-                job.State = "Cancelled";
-                job.ErrorCode = "AI_CANCELLED";
-                Finalize(job);
-                await PersistAsync(job, cancellationToken);
+                await UpdateStatusAsync(job, expected, Updates.Set(value => value.State, "Queued").Set(value => value.WorkerId, null)
+                    .Set(value => value.LeaseOwner, null).Set(value => value.LeaseTokenHash, null).Set(value => value.LeaseUntilUtc, null)
+                    .Set(value => value.RecoveryPreviousLeaseTokenHash, null).Set(value => value.ReportOnlyRecovery, false), cancellationToken);
             }
-            else if (job.LeaseUntilUtc is null || job.LeaseUntilUtc < DateTime.UtcNow)
+            else
             {
-                if (job.ModelRequests == 0 && !job.RequestInFlight && !job.UnsettledModelRequest && job.WorkerId is not null)
-                {
-                    job.State = "Queued";
-                    job.WorkerId = null;
-                    job.LeaseTokenHash = null;
-                    job.LeaseUntilUtc = null;
-                    await PersistAsync(job, cancellationToken);
-                }
-                else
-                {
-                    await InterruptAsync(job, "AI_PROCESS_INTERRUPTED", cancellationToken);
-                }
+                await InterruptAsync(job, "AI_PROCESS_INTERRUPTED", cancellationToken, expected);
             }
         }
     }
@@ -378,10 +524,10 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         CancellationToken cancellationToken)
     {
         var worker = await RequireWorkerAsync(workerId, cancellationToken);
-        var job = await Jobs.Find(value => value.Id == jobId).FirstOrDefaultAsync(cancellationToken)
-            ?? throw AiErrors.CreateException("AI_SOURCE_UNAVAILABLE", 410);
+        var job = await ReadJobAsync(jobId, cancellationToken);
         RequireIdentity(job, workerId, attempt, token);
-        if (job.State != "Running" || job.LeaseUntilUtc is null || job.LeaseUntilUtc <= DateTime.UtcNow || job.CancelRequested && !job.PublicationStarted)
+        if (job.AudienceCoordinator || job.State != "Running" || job.LeaseUntilUtc is null || job.LeaseUntilUtc <= DateTime.UtcNow ||
+            job.CancelRequested && !job.PublicationStarted)
         {
             throw AiErrors.CreateException("AI_LEASE_LOST", 409);
         }
@@ -397,7 +543,7 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         }
         if (job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES)
         {
-            if (worker.Capabilities.AiExecutionVersion < 2)
+            if (worker.Capabilities.AiExecutionVersion < AudienceExecutionVersion(job))
             {
                 throw AiErrors.CreateException("AI_LEASE_LOST", 409);
             }
@@ -443,10 +589,59 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         {
             await (audience ?? throw AiErrors.CreateException("AI_SOURCE_UNAVAILABLE", 410)).RequireExecutionAsync(job, cancellationToken);
         }
-        catch (InfrastructureException error) when (error.StatusCode is 403 or 404 or 409 or 410)
+        catch (InfrastructureException error) when (error.Code != "AI_LEASE_LOST" && (error.StatusCode is 403 or 404 or 409 or 410))
         {
             await InterruptAsync(job, "AI_SOURCE_UNAVAILABLE", cancellationToken);
             throw AiErrors.CreateException("AI_SOURCE_UNAVAILABLE", 410);
+        }
+    }
+
+    private static int AudienceExecutionVersion(AiAnalysisJob job) => job.AudienceParentId is null
+        ? 2 : AiAudiencePreferencesInput.SECTION_EXECUTION_VERSION;
+
+    private async Task<FileStream?> LockAudienceParentAsync(AiAnalysisJob job, CancellationToken cancellationToken) =>
+        job.AudienceParentId is { } parentId ? await LockAsync(parentId, cancellationToken) : null;
+
+    private async Task<AiAnalysisJob> RequireActiveAudienceParentAsync(AiAnalysisJob job, CancellationToken cancellationToken)
+    {
+        return await CurrentJobs.Find(value => value.Id == job.AudienceParentId && value.AudienceCoordinator && !value.CancelRequested && value.ErrorCode == null &&
+            value.AudienceStopState == null && (value.State == "Queued" || value.State == "Running")).FirstOrDefaultAsync(cancellationToken)
+            ?? throw AiErrors.CreateException("AI_LEASE_LOST", 409);
+    }
+
+    private async Task<string?> AudienceCallBudgetAsync(AiAnalysisJob parent, AiAnalysisJob job, CancellationToken cancellationToken)
+    {
+        var modelLimit = parent.Settings.MaxModelRequests;
+        var toolLimit = parent.Settings.MaxToolCalls;
+        if (modelLimit == 0 && toolLimit == 0)
+        {
+            return null;
+        }
+
+        var siblings = await CurrentJobs.Find(value => value.AudienceParentId == parent.Id && value.Id != job.Id)
+            .Project(value => new { value.ModelRequests, value.ToolCalls, value.RequestInFlight }).ToListAsync(cancellationToken);
+        var modelRequests = job.ModelRequests + siblings.Sum(value => (long)value.ModelRequests);
+        var toolCalls = job.ToolCalls + siblings.Sum(value => (long)value.ToolCalls);
+        var openRequests = siblings.Count(value => value.RequestInFlight);
+        if (modelLimit > 0 && modelRequests - openRequests >= modelLimit || toolLimit > 0 && toolCalls >= toolLimit)
+        {
+            return AiCheckpointAcknowledgement.CALL_LIMIT_REACHED;
+        }
+        // A reserved model round may consume one tool call. Let it settle before deciding the budget has run out.
+        return modelLimit > 0 && modelRequests >= modelLimit || toolLimit > 0 && toolCalls + openRequests >= toolLimit
+            ? AiCheckpointAcknowledgement.CALL_CAPACITY_BUSY : null;
+    }
+
+    private static void ValidateAudienceRound(AiAnalysisJob job, AiExecutionState execution, AiAnalysisMemory? memory)
+    {
+        var unsettled = job.RequestInFlight || job.UnsettledModelRequest;
+        var settlesRound = unsettled && !execution.RequestInFlight;
+        var modelRequests = (long)job.ModelRequests + (execution.RequestInFlight ? 1 : 0);
+        var maxToolCalls = (long)job.ToolCalls + (settlesRound ? 1 : 0);
+        if (unsettled && execution.RequestInFlight || settlesRound && memory is null || execution.ModelRequests != modelRequests ||
+            execution.ToolCalls < job.ToolCalls || execution.ToolCalls > maxToolCalls)
+        {
+            throw AiErrors.CreateException("AI_JOB_CONFLICT", 409);
         }
     }
 
@@ -530,28 +725,105 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         job.LastProgressAtUtc = DateTime.UtcNow;
     }
 
-    private async Task SaveMemoryAsync(AiAnalysisJob job, AiAnalysisMemory? memory, long sequence, CancellationToken cancellationToken)
+    private async Task<AiAnalysisJob> CommitCheckpointAsync(AiAnalysisJob job, FilterDefinition<AiAnalysisJob> expected, long sequence,
+        string hash, AiAnalysisMemory? memory, bool completing, bool writeStages, CancellationToken cancellationToken)
+    {
+        var previousPath = job.Context.ConversationPath;
+        var candidate = await SaveMemoryAsync(job, memory, sequence, cancellationToken);
+        var update = WriteReservation(job).Set(value => value.Context, job.Context).Set(value => value.Result, job.Result)
+            .Set(value => value.Snapshot, job.Snapshot).Set(value => value.Progress, job.Progress).Set(value => value.ErrorCode, job.ErrorCode)
+            .Set(value => value.PromptTokens, job.PromptTokens).Set(value => value.CompletionTokens, job.CompletionTokens)
+            .Set(value => value.ModelRequests, job.ModelRequests).Set(value => value.RequestRetries, job.RequestRetries).Set(value => value.ToolCalls, job.ToolCalls)
+            .Set(value => value.ReportOnlyRecovery, job.ReportOnlyRecovery).Set(value => value.LastProgressAtUtc, job.LastProgressAtUtc)
+            .Set(value => value.CheckpointSequence, sequence).Set(value => value.CheckpointHash, hash);
+        if (completing)
+        {
+            update = update.Set(value => value.State, job.State).Set(value => value.PublicationStarted, job.PublicationStarted);
+            if (!job.PublicationStarted)
+            {
+                update = EndLease(update, job);
+            }
+            if (writeStages)
+            {
+                update = update.Set(value => value.Stages, job.Stages);
+            }
+        }
+
+        AiAnalysisJob? observed = null;
+        bool committed;
+        try
+        {
+            committed = await TryUpdateAsync(job, expected & AiJobStateUpdates.ValidLease, update, cancellationToken);
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested && error is MongoException or TimeoutException or OperationCanceledException)
+        {
+            observed = await FindCurrentAsync(job.Id, cancellationToken);
+            if (observed is null || observed.ExecutionRevision <= job.ExecutionRevision)
+            {
+                throw;
+            }
+            committed = false;
+        }
+
+        if (!committed)
+        {
+            if (candidate is not null)
+            {
+                DeleteMemory(observed?.Context.ConversationPath == candidate ? previousPath : candidate);
+            }
+            var current = observed ?? await ReadJobAsync(job.Id, cancellationToken);
+            if (current.Attempt != job.Attempt || current.WorkerId != job.WorkerId || current.LeaseTokenHash != job.LeaseTokenHash ||
+                !completing && (current.State != "Running" || current.LeaseUntilUtc is null || current.LeaseUntilUtc <= DateTime.UtcNow ||
+                    current.CancelRequested || current.PublicationStarted))
+            {
+                throw AiErrors.CreateException("AI_LEASE_LOST", 409);
+            }
+            if (!Repeated(current, sequence, hash))
+            {
+                throw AiErrors.CreateException("AI_JOB_CONFLICT", 409);
+            }
+            if (!completing && current.AudienceParentId is not null)
+            {
+                await RequireActiveAudienceParentAsync(current, cancellationToken);
+            }
+            return current;
+        }
+
+        if (candidate is not null)
+        {
+            DeleteMemory(previousPath);
+        }
+        job.CheckpointSequence = sequence;
+        job.CheckpointHash = hash;
+        await PublishStatusAsync(job, cancellationToken);
+        return job;
+    }
+
+    private async Task<string?> SaveMemoryAsync(AiAnalysisJob job, AiAnalysisMemory? memory, long sequence, CancellationToken cancellationToken)
     {
         if (memory is null)
         {
-            return;
+            return null;
         }
         if (memory.JobId != job.Id || memory.SessionId != job.SessionId || memory.Version < 0)
         {
             throw AiErrors.CreateException("AI_JOB_CONFLICT", 409);
         }
-        var relative = Path.Combine("ai", "contexts", job.Id, job.Attempt.ToString(CultureInfo.InvariantCulture) + "-" + sequence.ToString(CultureInfo.InvariantCulture) + ".json");
+        var name = $"{job.Attempt.ToString(CultureInfo.InvariantCulture)}-{sequence.ToString(CultureInfo.InvariantCulture)}-{Guid.NewGuid():N}.json";
+        var relative = Path.Combine("ai", "contexts", job.Id, name);
         await JsonFiles.WriteAsync(MediaPaths.Resolve(paths.DataDirectory, relative), memory, cancellationToken);
         job.Context.ConversationPath = relative;
         job.Context.ConversationVersion = memory.Version;
+        return relative;
     }
 
-    private async Task PublishPendingAsync(AiAnalysisJob job, CancellationToken cancellationToken)
+    private async Task<AiAnalysisJob> PublishPendingAsync(AiAnalysisJob job, CancellationToken cancellationToken)
     {
-        if (!job.PublicationStarted || job.State == "Completed")
+        if (!job.PublicationStarted || job.State != "Running")
         {
-            return;
+            return job;
         }
+        var expected = AiJobStateUpdates.Current(job);
         try
         {
             var id = await liveMarkers.PublishAsync(job, cancellationToken);
@@ -571,27 +843,38 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
             job.Result.LiveMarkerFileId = null;
         }
         Finalize(job);
-        await PersistAsync(job, cancellationToken);
+        var update = TerminalUpdate(job).Set(value => value.Context.Phase, job.Context.Phase)
+            .Set(value => value.LiveMarkerFileId, job.LiveMarkerFileId).Set(value => value.Progress, job.Progress);
+        return await UpdateStatusAsync(job, expected, update, cancellationToken) ? job : await ReadJobAsync(job.Id, cancellationToken);
     }
 
-    private async Task InterruptAsync(AiAnalysisJob job, string code, CancellationToken cancellationToken)
+    private async Task<bool> InterruptAsync(AiAnalysisJob job, string code, CancellationToken cancellationToken,
+        FilterDefinition<AiAnalysisJob>? expected = null)
     {
-        job.State = "Interrupted";
-        job.ErrorCode = code;
+        if (job.PublicationStarted)
+        {
+            return false;
+        }
+        expected ??= AiJobStateUpdates.Current(job);
+        var finishedAt = DateTime.UtcNow;
+        var update = Updates.Set(value => value.State, "Interrupted").Set(value => value.ErrorCode, code)
+            .Set(value => value.Result.IsComplete, false).Set(value => value.Result.CompletedAtUtc, null)
+            .Set(value => value.ActiveKey, null).Set(value => value.LeaseUntilUtc, null).Set(value => value.FinishedAtUtc, finishedAt);
         if (job.RequestInFlight)
         {
-            job.UnsettledModelRequest = true;
-            job.UnsettledReservedTokens = job.ReservedTokens;
-            job.EstimatedTokens += job.ReservedTokens;
-            job.ReservedTokens = 0;
-            job.RequestInFlight = false;
+            update = update.Set(value => value.UnsettledModelRequest, true).Set(value => value.UnsettledReservedTokens, job.ReservedTokens)
+                .Set(value => value.EstimatedTokens, job.EstimatedTokens + job.ReservedTokens)
+                .Set(value => value.ReservedTokens, 0).Set(value => value.RequestInFlight, false);
         }
-        job.Result.IsComplete = false;
-        job.Result.CompletedAtUtc = null;
-        job.ActiveKey = null;
-        job.LeaseUntilUtc = null;
-        job.FinishedAtUtc = DateTime.UtcNow;
-        await PersistAsync(job, cancellationToken);
+        if (!await UpdateStatusAsync(job, expected, update, cancellationToken))
+        {
+            return false;
+        }
+        job.State = "Interrupted";
+        job.ErrorCode = code;
+        job.FinishedAtUtc = finishedAt;
+        await OperationsAudienceAnalysisDiagnostics.RecordPartStopAsync(events, job, cancellationToken);
+        return true;
     }
 
     private static void Finalize(AiAnalysisJob job)
@@ -610,63 +893,85 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         job.FinishedAtUtc = DateTime.UtcNow;
     }
 
-    private async Task PersistAsync(AiAnalysisJob job, CancellationToken cancellationToken)
+    private static UpdateDefinition<AiAnalysisJob> WriteReservation(AiAnalysisJob job) =>
+        Updates.Set(value => value.UnsettledModelRequest, job.UnsettledModelRequest).Set(value => value.UnsettledReservedTokens, job.UnsettledReservedTokens)
+            .Set(value => value.EstimatedTokens, job.EstimatedTokens).Set(value => value.ReservedTokens, job.ReservedTokens)
+            .Set(value => value.RequestInFlight, job.RequestInFlight);
+
+    private static UpdateDefinition<AiAnalysisJob> EndLease(UpdateDefinition<AiAnalysisJob> update, AiAnalysisJob job) =>
+        update.Set(value => value.ActiveKey, job.ActiveKey).Set(value => value.LeaseOwner, job.LeaseOwner)
+            .Set(value => value.LeaseUntilUtc, job.LeaseUntilUtc).Set(value => value.FinishedAtUtc, job.FinishedAtUtc);
+
+    private static UpdateDefinition<AiAnalysisJob> TerminalUpdate(AiAnalysisJob job) =>
+        EndLease(WriteReservation(job).Set(value => value.State, job.State).Set(value => value.ErrorCode, job.ErrorCode)
+            .Set(value => value.Result, job.Result), job);
+
+    private async Task<bool> TryUpdateAsync(AiAnalysisJob job, FilterDefinition<AiAnalysisJob> expected,
+        UpdateDefinition<AiAnalysisJob> update, CancellationToken cancellationToken)
     {
-        var cancelled = job.State == "Cancelled";
-        var changed = await Jobs.UpdateOneAsync(value => value.Id == job.Id && value.Attempt == job.Attempt
-                && (!value.CancelRequested || value.PublicationStarted || cancelled),
-            Builders<AiAnalysisJob>.Update.Set(value => value.State, job.State).Set(value => value.ActiveKey, job.ActiveKey)
-                .Set(value => value.WorkerId, job.WorkerId).Set(value => value.LeaseTokenHash, job.LeaseTokenHash)
-                .Set(value => value.LeaseOwner, job.LeaseOwner).Set(value => value.LeaseUntilUtc, job.LeaseUntilUtc)
-                .Set(value => value.ReportOnlyRecovery, job.ReportOnlyRecovery)
-                .Set(value => value.UnsettledModelRequest, job.UnsettledModelRequest)
-                .Set(value => value.UnsettledReservedTokens, job.UnsettledReservedTokens)
-                .Set(value => value.Input, job.Input).Set(value => value.SourcePaths, job.SourcePaths)
-                .Set(value => value.Context, job.Context).Set(value => value.Result, job.Result).Set(value => value.Snapshot, job.Snapshot)
-                .Set(value => value.Progress, job.Progress).Set(value => value.ErrorCode, job.ErrorCode)
-                .Set(value => value.PromptTokens, job.PromptTokens).Set(value => value.CompletionTokens, job.CompletionTokens)
-                .Set(value => value.EstimatedTokens, job.EstimatedTokens).Set(value => value.ReservedTokens, job.ReservedTokens)
-                .Set(value => value.ModelRequests, job.ModelRequests).Set(value => value.RequestRetries, job.RequestRetries)
-                .Set(value => value.ToolCalls, job.ToolCalls).Set(value => value.RequestInFlight, job.RequestInFlight)
-                .Set(value => value.CheckpointSequence, job.CheckpointSequence).Set(value => value.CheckpointHash, job.CheckpointHash)
-                .Set(value => value.PublicationStarted, job.PublicationStarted).Set(value => value.LiveMarkerFileId, job.LiveMarkerFileId)
-                .Set(value => value.FinishedAtUtc, job.FinishedAtUtc).Set(value => value.LastProgressAtUtc, job.LastProgressAtUtc)
-                .Set(value => value.Stages, job.Stages), cancellationToken: cancellationToken);
+        var changed = await Jobs.UpdateOneAsync(expected, AiJobStateUpdates.Advance(update), cancellationToken: cancellationToken);
         if (changed.MatchedCount == 0)
         {
-            await Jobs.UpdateOneAsync(value => value.Id == job.Id && value.CancelRequested && !value.PublicationStarted,
-                Builders<AiAnalysisJob>.Update.Set(value => value.State, "Cancelled").Set(value => value.ActiveKey, null)
-                    .Set(value => value.ErrorCode, "AI_CANCELLED").Set(value => value.Result.IsComplete, false)
-                    .Set(value => value.Result.CompletedAtUtc, null).Set(value => value.FinishedAtUtc, DateTime.UtcNow), cancellationToken: cancellationToken);
-            throw AiErrors.CreateException("AI_LEASE_LOST", 409);
+            return false;
         }
-        CleanupMemory(job.Context.ConversationPath);
+        job.ExecutionRevision++;
+        return true;
+    }
+
+    private async Task<bool> UpdateStatusAsync(AiAnalysisJob job, FilterDefinition<AiAnalysisJob> expected,
+        UpdateDefinition<AiAnalysisJob> update, CancellationToken cancellationToken)
+    {
+        if (!await TryUpdateAsync(job, expected, update, cancellationToken))
+        {
+            return false;
+        }
+        await PublishStatusAsync(job, cancellationToken);
+        return true;
+    }
+
+    private async Task PublishStatusAsync(AiAnalysisJob job, CancellationToken cancellationToken)
+    {
         if (job.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES)
         {
             await publisher.PublishAsync("ai-analysis", job.SessionId, cancellationToken: cancellationToken);
         }
     }
 
-    private void CleanupMemory(string? relative)
+    private void DeleteMemory(string? relative)
     {
         if (string.IsNullOrEmpty(relative))
         {
             return;
         }
-        var current = MediaPaths.Resolve(paths.DataDirectory, relative);
-        var directory = Path.GetDirectoryName(current)!;
-        foreach (var other in Directory.EnumerateFiles(directory, "*.json"))
+        try
         {
-            if (!string.Equals(other, current, StringComparison.Ordinal))
-            {
-                File.Delete(other);
-            }
+            File.Delete(MediaPaths.Resolve(paths.DataDirectory, relative));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InfrastructureException)
+        {
         }
     }
 
-    private static FilterDefinition<AiAnalysisJob> Fence(AiAnalysisJob job) =>
-        Builders<AiAnalysisJob>.Filter.Where(value => value.Id == job.Id && value.WorkerId == job.WorkerId
-            && value.Attempt == job.Attempt && value.LeaseTokenHash == job.LeaseTokenHash);
+    private async Task<AiAnalysisJob> ReadJobAsync(string id, CancellationToken cancellationToken) =>
+        await FindCurrentAsync(id, cancellationToken)
+        ?? throw AiErrors.CreateException("AI_SOURCE_UNAVAILABLE", 410);
+
+    private async Task<AiAnalysisJob?> FindCurrentAsync(string id, CancellationToken cancellationToken) =>
+        await CurrentJobs.Find(value => value.Id == id).FirstOrDefaultAsync(cancellationToken);
+
+    private static FilterDefinition<AiAnalysisJob> CheckpointFence(AiAnalysisJob job)
+    {
+        if (job.PublicationStarted)
+        {
+            throw AiErrors.CreateException("AI_LEASE_LOST", 409);
+        }
+        var sequence = Filters.Eq(value => value.CheckpointSequence, job.CheckpointSequence);
+        if (job.CheckpointSequence == 0)
+        {
+            sequence |= Filters.Exists(value => value.CheckpointSequence, false);
+        }
+        return AiJobStateUpdates.Current(job) & sequence;
+    }
 
     private Task<FileStream> LockAsync(string jobId, CancellationToken cancellationToken) =>
         LockJobAsync(paths, jobId, cancellationToken);

@@ -143,6 +143,7 @@ public sealed class OperationsAnalyticsScheduler
             var token = TranscodeWorkerService.NewSecret();
             var job = await Jobs.FindOneAndUpdateAsync(available,
                 Updates.Set(value => value.State, "Running").Set(value => value.Stage, "Downloading")
+                    .Set(value => value.Stages, [])
                     .Set(value => value.WorkerId, worker.Id).Set(value => value.WorkerCredentialHash, worker.SecretHash)
                     .Set(value => value.LeaseUntilUtc, now.AddSeconds(LEASE_SECONDS)).Set(value => value.LastProgressAtUtc, now)
                     .Set(value => value.LeaseTokenHash, TranscodeWorkerService.SecretHash(token)).Set(value => value.Progress, 0)
@@ -169,6 +170,7 @@ public sealed class OperationsAnalyticsScheduler
         context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION).UpdateManyAsync(
             value => value.WorkerId == workerId && value.State == "Running",
             Updates.Set(value => value.State, "Queued").Set(value => value.Stage, "WaitingForWorker")
+                .Set(value => value.Stages, [])
                 .Set(value => value.WorkerId, null).Set(value => value.WorkerCredentialHash, null)
                 .Set(value => value.LeaseTokenHash, null).Set(value => value.LeaseUntilUtc, null)
                 .Set(value => value.Progress, 0), cancellationToken: cancellationToken);
@@ -180,13 +182,20 @@ public sealed class OperationsAnalyticsScheduler
             return false;
         }
         var progressValue = double.IsFinite(progress.Progress) ? Math.Clamp(progress.Progress, 0, 1) : 0;
-        var stage = progress.Stage is "Downloading" or "Indexing" or "Uploading" or "Reporting" ? progress.Stage : "Indexing";
+        var stage = progress.Stage is "Preparing" or "Downloading" or "Indexing" or "Aggregating" or "Uploading" or "Reporting"
+            ? progress.Stage : "Indexing";
         var tokenHash = TranscodeWorkerService.SecretHash(progress.LeaseToken);
+        var update = Updates.Set(value => value.LeaseUntilUtc, now.AddSeconds(LEASE_SECONDS)).Set(value => value.LastProgressAtUtc, now)
+            .Set(value => value.Stage, stage).Set(value => value.Progress, progressValue);
+        var stages = WorkerStageSnapshotPolicy.Normalize("Analytics", progress.Stages);
+        if (stages.Count > 0)
+        {
+            update = update.Set(value => value.Stages, stages);
+        }
         var result = await Jobs.UpdateOneAsync(value => value.Id == progress.JobId && value.WorkerId == worker.Id
             && value.WorkerCredentialHash == worker.SecretHash && value.Attempt == progress.Attempt
             && value.LeaseTokenHash == tokenHash && value.State == "Running" && value.LeaseUntilUtc > now,
-            Updates.Set(value => value.LeaseUntilUtc, now.AddSeconds(LEASE_SECONDS)).Set(value => value.LastProgressAtUtc, now)
-                .Set(value => value.Stage, stage).Set(value => value.Progress, progressValue), cancellationToken: cancellationToken);
+            update, cancellationToken: cancellationToken);
         return result.MatchedCount == 1;
     }
 }

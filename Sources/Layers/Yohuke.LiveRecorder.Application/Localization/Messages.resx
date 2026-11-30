@@ -219,6 +219,7 @@
   <data name="AI_PROVIDER_REJECTED" xml:space="preserve"><value>AI 服务拒绝了请求（HTTP {0}），请检查 API 地址、模型、密钥和服务额度。</value></data>
   <data name="AI_REQUEST_FAILED" xml:space="preserve"><value>AI 请求失败，请检查服务设置后重试。</value></data>
   <data name="AI_NETWORK_UNKNOWN" xml:space="preserve"><value>AI 连接中断，未取得完整响应。</value></data>
+  <data name="AI_CONNECT_TIMEOUT" xml:space="preserve"><value>AI Worker 连接 AI 服务超时，请检查节点到服务商的网络或代理。</value></data>
   <data name="AI_REQUEST_TIMEOUT" xml:space="preserve"><value>AI 服务持续未返回响应数据，请求已超时。</value></data>
   <data name="AI_RESPONSE_INTERRUPTED" xml:space="preserve"><value>AI 响应传输中断，未取得完整结果。</value></data>
   <data name="AI_RESPONSE_INVALID" xml:space="preserve"><value>AI 服务返回了无法解析的响应。</value></data>

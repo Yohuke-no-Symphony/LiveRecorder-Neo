@@ -202,8 +202,7 @@ internal sealed class AnalyticsWorkerRuntime(WorkerSettingsStore settings, Actio
             Log("The analysis workspace has insufficient capacity for this task.", "Warning", job);
             await ReportFailureAsync(job, transport, "Queued", "WorkerCapacityUnavailable");
         }
-        catch (Exception error) when (WorkerTransferClient.CanRetry(error)
-            && job.Snapshot().Stage is "Downloading" or "Uploading" or "Reporting")
+        catch (Exception error) when (WorkerTransferClient.CanRetry(error) && job.IsTransferStage())
         {
             Log("The analysis transfer could not finish (" + error.GetType().Name + "). The lease will expire for reassignment.", "Warning", job);
         }
@@ -220,7 +219,10 @@ internal sealed class AnalyticsWorkerRuntime(WorkerSettingsStore settings, Actio
     {
         try
         {
-            await transport.FinishAsync(job.Lease, new() { State = state, ErrorCode = errorCode }, job.Token);
+            await transport.FinishAsync(job.Lease, new()
+            {
+                State = state, ErrorCode = errorCode, Stages = state == "Failed" ? job.FailStage(errorCode) : []
+            }, job.Token);
         }
         catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException)
         {

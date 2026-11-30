@@ -83,6 +83,12 @@ public sealed class OpenAiCompatibleChatClient(HttpClient http, TimeProvider tim
             cancellationToken.ThrowIfCancellationRequested();
             return ParseCompletion(body, false);
         }
+        catch (OperationCanceledException error) when (!responseStarted && !timeout.Token.IsCancellationRequested &&
+            http.Timeout == Timeout.InfiniteTimeSpan && error.InnerException is TimeoutException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new AiProviderException("AI_CONNECT_TIMEOUT", retryable: true);
+        }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return RecoverCompletedResponse(body, "AI_REQUEST_TIMEOUT", cancellationToken);

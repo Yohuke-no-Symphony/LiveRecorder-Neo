@@ -179,6 +179,34 @@ public sealed class AiChatTransportTests
     }
 
     [Theory]
+    [InlineData(false, false, "AI_CONNECT_TIMEOUT", false)]
+    [InlineData(true, false, "AI_REQUEST_TIMEOUT", true)]
+    [InlineData(false, true, "AI_REQUEST_TIMEOUT", true)]
+    public async Task DistinguishesConnectionDeadlineFromOtherTimeouts(bool idleExpired, bool finiteHttpTimeout,
+        string expectedCode, bool unknownOutcome)
+    {
+        var clock = new AiManualTimeProvider();
+        using var http = new HttpClient(new AiTestHttpHandler(_ =>
+        {
+            if (idleExpired)
+            {
+                clock.Advance(TimeSpan.FromSeconds(181));
+            }
+            return Task.FromException<HttpResponseMessage>(new TaskCanceledException(null, new TimeoutException("private-provider-detail")));
+        }))
+        {
+            Timeout = finiteHttpTimeout ? TimeSpan.FromSeconds(30) : Timeout.InfiniteTimeSpan
+        };
+
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => CompleteAsync(http, clock));
+
+        Assert.Equal(expectedCode, error.Code);
+        Assert.Equal(unknownOutcome, error.UnknownOutcome);
+        Assert.True(error.Retryable);
+        Assert.DoesNotContain("private-provider-detail", error.ToString());
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(int.MaxValue)]
     public async Task DisabledOrLargeTimeoutDoesNotOverflowThePlatformTimer(int seconds)

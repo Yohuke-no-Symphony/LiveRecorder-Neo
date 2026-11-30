@@ -14,6 +14,11 @@ public sealed class AiAnalysisJob : Entity
     public string? OperationsReportId { get; set; }
     public string? AudienceUid { get; set; }
     public AiAudiencePreferencesInput? AudienceInput { get; set; }
+    public bool AudienceCoordinator { get; set; }
+    public string? AudienceStopState { get; set; }
+    public string? AudienceParentId { get; set; }
+    public int AudiencePartIndex { get; set; }
+    public string? AudienceReportArtifactSha256 { get; set; }
     public string? LiveMarkerFileId { get; set; }
     public bool PublicationStarted { get; set; }
     public string State { get; set; } = "Queued";
@@ -24,6 +29,8 @@ public sealed class AiAnalysisJob : Entity
     public string? WorkerId { get; set; }
     public int Attempt { get; set; }
     public string? LeaseTokenHash { get; set; }
+    public string? RecoveryPreviousLeaseTokenHash { get; set; }
+    public long ExecutionRevision { get; set; }
     public long CheckpointSequence { get; set; }
     public string? CheckpointHash { get; set; }
     public bool ReportOnlyRecovery { get; set; }

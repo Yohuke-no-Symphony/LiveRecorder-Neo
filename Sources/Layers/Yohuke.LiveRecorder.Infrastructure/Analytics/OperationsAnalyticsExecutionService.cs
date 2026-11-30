@@ -168,6 +168,7 @@ public sealed class OperationsAnalyticsExecutionService
     /// <summary>核验成品与当前输入版本，并提交可幂等重试的发布结果。</summary>
     public async Task CompleteAsync(OperationsAnalyticsLease lease, OperationsAnalyticsIndexUpload upload, CancellationToken cancellationToken)
     {
+        var reportingStarted = timeProvider.GetTimestamp();
         if (upload.Sha256 is not { Length: 64 } || !upload.Sha256.All(char.IsAsciiHexDigitLower))
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
@@ -203,15 +204,19 @@ public sealed class OperationsAnalyticsExecutionService
         }
         await using var identity = await WorkerIdentityLock.AcquireAsync(paths, lease.WorkerId, cancellationToken);
         await RequireCurrentInputAsync(job, cancellationToken);
-        await RequireJobAsync(lease, false, cancellationToken);
+        var (current, _) = await RequireJobAsync(lease, false, cancellationToken);
         if (candidate != published)
         {
             File.Move(candidate, published, overwrite: true);
         }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
+        var reported = OperationsAnalyticsStages.ReadCompletion(upload.Stages);
+        var stages = OperationsAnalyticsStages.Close(reported.Count > 0 ? reported : current.Stages, "Completed", now,
+            reportingElapsedMs: timeProvider.GetElapsedTime(reportingStarted).TotalMilliseconds);
         var result = await Jobs.UpdateOneAsync(ActiveLease(job, now),
             Updates.Set(value => value.State, "Completed").Set(value => value.Stage, "Completed")
+                .Set(value => value.Stages, stages)
                 .Set(value => value.LeaseUntilUtc, null).Set(value => value.LastProgressAtUtc, now)
                 .Set(value => value.FinishedAtUtc, now).Set(value => value.Progress, 1)
                 .Set(value => value.IndexLength, upload.Length).Set(value => value.IndexSha256, upload.Sha256)
@@ -236,9 +241,13 @@ public sealed class OperationsAnalyticsExecutionService
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var errorCode = result.ErrorCode == "OPERATIONS_ANALYTICS_WORKER_STORAGE"
             ? "OPERATIONS_ANALYTICS_WORKER_STORAGE" : "OPERATIONS_ANALYTICS_WORKER_FAILED";
+        var reported = WorkerStageSnapshotPolicy.Normalize("Analytics", result.Stages);
+        List<WorkerStageSnapshot> stages = requeue ? [] :
+            OperationsAnalyticsStages.Close(reported.Count > 0 ? reported : job.Stages, "Failed", now, errorCode);
         var changed = await Jobs.UpdateOneAsync(ActiveLease(job, now),
             Updates.Set(value => value.State, requeue ? "Queued" : "Failed")
-                .Set(value => value.Stage, requeue ? "WaitingForWorker" : job.Stage)
+                .Set(value => value.Stage, requeue ? "WaitingForWorker" : stages.LastOrDefault(stage => stage.State == "Failed")?.Id ?? job.Stage)
+                .Set(value => value.Stages, stages).Set(value => value.Progress, requeue ? 0 : job.Progress)
                 .Set(value => value.WorkerId, requeue ? null : job.WorkerId)
                 .Set(value => value.ErrorCode, requeue ? null : errorCode).Set(value => value.LastProgressAtUtc, now)
                 .Set(value => value.WorkerCredentialHash, null).Set(value => value.LeaseTokenHash, null).Set(value => value.LeaseUntilUtc, null)

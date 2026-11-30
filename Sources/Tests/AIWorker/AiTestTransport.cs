@@ -8,6 +8,7 @@ internal sealed class AiTestTransport : IAiExecutionTransport
 {
     internal int FailCheckpointCount { get; set; }
     internal Func<AiExecutionCheckpoint, Task>? OnCheckpoint { get; set; }
+    internal Func<AiExecutionCheckpoint, AiCheckpointAcknowledgement>? AcknowledgeCheckpoint { get; set; }
     internal int FailResultCount { get; set; }
     internal List<AiExecutionCheckpoint> Checkpoints { get; } = [];
     internal List<AiExecutionResult> Results { get; } = [];
@@ -28,7 +29,7 @@ internal sealed class AiTestTransport : IAiExecutionTransport
         {
             await OnCheckpoint(payload);
         }
-        return new() { Sequence = payload.Sequence, State = payload.Execution.State };
+        return AcknowledgeCheckpoint?.Invoke(payload) ?? new() { Sequence = payload.Sequence, State = payload.Execution.State };
     }
 
     public Task<AiCheckpointAcknowledgement> CompleteAsync(AiAssignment assignment, AiExecutionResult payload, CancellationToken cancellationToken)

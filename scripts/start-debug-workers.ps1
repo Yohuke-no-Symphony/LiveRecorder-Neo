@@ -9,48 +9,22 @@ param(
     [Parameter(ParameterSetName = 'All', Mandatory)]
     [switch]$All,
 
-    [uri]$ServerUrl = 'http://127.0.0.1:9089'
+    [uri]$ServerUrl = 'http://127.0.0.1:9089',
+
+    [ValidateRange(1, 65535)]
+    [int]$ControlPort = 4790
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+$sessionCookieNamePattern = '^lr\.session(?:C[0-9]+)?$'
 
-function Read-WorkerId
+function Save-PrivateJson
 {
-    param([string]$Path, [uri]$Server, [string]$ControlHost, [int]$ControlPort)
+    param([string]$Path, [System.Collections.IDictionary]$Data)
 
-    if (-not (Test-Path -LiteralPath $Path))
-    {
-        return
-    }
-
-    try
-    {
-        $settings = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-        $binding = $settings.Worker
-        $matchesServer = [uri]$binding.ApiBaseUrl -eq $Server -and $binding.ControlHost -eq $ControlHost -and
-            $binding.ControlPort -eq $ControlPort -and $binding.ControlUseTls -eq $false
-        $hasCredentials = -not [string]::IsNullOrWhiteSpace($binding.WorkerId) -and -not [string]::IsNullOrWhiteSpace($binding.Secret)
-    }
-    catch
-    {
-        throw "无法读取 Worker 配置 $Path。请检查 JSON 格式和 Worker 字段。"
-    }
-
-    if (-not ($matchesServer -and $hasCredentials))
-    {
-        throw "无法复用 Worker 配置 $Path。请核对本机连接地址、Worker ID 和 Secret。"
-    }
-
-    return $binding.WorkerId
-}
-
-function Save-WorkerSettings
-{
-    param([string]$Path, [System.Collections.IDictionary]$Settings)
-
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes(($Settings | ConvertTo-Json -Depth 16))
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes(($Data | ConvertTo-Json -Depth 16))
     $temporaryPath = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
     $options = [System.IO.FileStreamOptions]::new()
     $options.Mode = [System.IO.FileMode]::CreateNew
@@ -74,7 +48,7 @@ function Save-WorkerSettings
             $stream.Dispose()
         }
 
-        [System.IO.File]::Move($temporaryPath, $Path)
+        [System.IO.File]::Move($temporaryPath, $Path, $true)
     }
     finally
     {
@@ -82,88 +56,193 @@ function Save-WorkerSettings
     }
 }
 
-function Register-Workers
+function Import-AdminSession
 {
-    param([object[]]$Workers, [string]$Origin, [hashtable]$Requests, [string]$ControlHost, [int]$ControlPort)
+    param([string]$Path, [uri]$Origin, [Microsoft.PowerShell.Commands.WebRequestSession]$Session)
 
-    $session = $null
+    if (-not [System.IO.File]::Exists($Path))
+    {
+        return
+    }
+
     try
     {
-        $anonymous = Invoke-RestMethod @Requests -Uri "$Origin/api/auth/me" -SessionVariable session
-        $credential = Get-Credential -Message "请输入 $Origin 的管理员邮箱和密码以注册 Debug Worker"
-        if ($null -eq $credential)
+        $saved = [System.IO.File]::ReadAllText($Path) | ConvertFrom-Json -AsHashtable
+        if ($saved.ServerUrl -cne $Origin.AbsoluteUri)
         {
-            throw '注册已取消。'
+            return
         }
 
-        $post = @{ Method = 'Post'; ContentType = 'application/json; charset=utf-8'; WebSession = $session }
-        try
+        $cookies = [System.Net.CookieContainer]::new()
+        foreach ($entry in $saved.Cookies.GetEnumerator())
         {
-            $loginBody = @{ email = $credential.UserName; password = $credential.GetNetworkCredential().Password } | ConvertTo-Json -Compress
-            $login = Invoke-RestMethod @Requests @post -Uri "$Origin/api/auth/login" `
-                -Headers @{ 'X-CSRF-TOKEN' = $anonymous.csrfToken } -Body $loginBody
+            if ($entry.Key -cmatch $sessionCookieNamePattern)
+            {
+                $cookie = [System.Net.Cookie]::new($entry.Key, $entry.Value, '/')
+                $cookie.Secure = $Origin.Scheme -eq 'https'
+                $cookie.HttpOnly = $true
+                $cookies.Add($Origin, $cookie)
+            }
         }
-        finally
+
+        $email = [string]$saved.Email
+        $Session.Cookies = $cookies
+        return $email
+    }
+    catch
+    {
+        Write-Verbose "无法读取 $Origin 的本地登录会话。"
+    }
+}
+
+function Save-AdminSession
+{
+    param([string]$Path, [uri]$Origin, [Microsoft.PowerShell.Commands.WebRequestSession]$Session, [string]$Email)
+
+    $cookies = [ordered]@{}
+    foreach ($cookie in $Session.Cookies.GetCookies($Origin))
+    {
+        if ($cookie.Name -cmatch $sessionCookieNamePattern)
         {
-            $loginBody = $null
-            $credential.Password.Dispose()
+            $cookies[$cookie.Name] = $cookie.Value
+        }
+    }
+
+    if ($cookies.Count -eq 0)
+    {
+        return
+    }
+
+    try
+    {
+        $directory = [System.IO.Path]::GetDirectoryName($Path)
+        if ($IsWindows)
+        {
+            [void][System.IO.Directory]::CreateDirectory($directory)
+        }
+        else
+        {
+            $mode = [System.IO.UnixFileMode]'UserRead, UserWrite, UserExecute'
+            [void][System.IO.Directory]::CreateDirectory($directory, $mode)
+        }
+
+        Save-PrivateJson -Path $Path -Data ([ordered]@{
+            ServerUrl = $Origin.AbsoluteUri
+            Email = $Email
+            Cookies = $cookies
+        })
+    }
+    catch
+    {
+        Write-Warning "无法将 $Origin 的登录会话保存到 $Path。"
+    }
+}
+
+function Register-Workers
+{
+    param([object[]]$Workers, [string]$Origin, [hashtable]$Requests, [string]$SessionPath, [string]$ControlHost, [int]$ControlPort)
+
+    $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+    try
+    {
+        $email = Import-AdminSession -Path $SessionPath -Origin $Origin -Session $session
+        $identity = Invoke-RestMethod @Requests -Uri "$Origin/api/auth/me" -WebSession $session
+        $post = @{ Method = 'Post'; ContentType = 'application/json; charset=utf-8'; WebSession = $session }
+        if ($null -eq $identity.user -or $identity.user.role -ne 'Admin')
+        {
+            $prompt = @{ Message = "请输入 $Origin 的管理员邮箱和密码以配置 Debug Worker" }
+            if (-not [string]::IsNullOrWhiteSpace($email))
+            {
+                $prompt.UserName = $email
+            }
+
+            $credential = Get-Credential @prompt
+            if ($null -eq $credential)
+            {
+                throw '已取消配置 Debug Worker。'
+            }
+
+            try
+            {
+                $loginBody = @{ email = $credential.UserName; password = $credential.GetNetworkCredential().Password } | ConvertTo-Json -Compress
+                $identity = Invoke-RestMethod @Requests @post -Uri "$Origin/api/auth/login" `
+                    -Headers @{ 'X-CSRF-TOKEN' = $identity.csrfToken } -Body $loginBody
+            }
+            finally
+            {
+                $loginBody = $null
+                $credential.Password.Dispose()
+            }
+
+            if ($identity.user.role -ne 'Admin')
+            {
+                throw '请使用管理员账号配置 Debug Worker。'
+            }
         }
 
         $workersUrl = "$Origin/api/transcoding/workers"
         $registered = Invoke-RestMethod @Requests -Uri $workersUrl -WebSession $session
+        Save-AdminSession -Path $SessionPath -Origin $Origin -Session $session -Email $identity.user.email
+        $adminHeaders = @{ 'X-CSRF-TOKEN' = $identity.csrfToken }
         foreach ($worker in $Workers)
         {
-            $existing = $registered | Where-Object { $_.name -eq $worker.Name } | Select-Object -First 1
-            if ($null -ne $existing)
-            {
-                throw "主站已有 $($worker.Name)（ID $($existing.id)）。请先恢复与该登记匹配的配置 $($worker.SettingsPath)。"
-            }
-
             [void][System.IO.Directory]::CreateDirectory($worker.CachePath)
         }
 
         foreach ($worker in $Workers)
         {
-            $registrationBody = @{ name = $worker.Name; kind = $worker.Kind } | ConvertTo-Json -Compress
-            $created = Invoke-RestMethod @Requests @post -Uri $workersUrl `
-                -Headers @{ 'X-CSRF-TOKEN' = $login.csrfToken } -Body $registrationBody
-            if ([string]::IsNullOrWhiteSpace($created.worker.id) -or [string]::IsNullOrWhiteSpace($created.secret))
+            $registration = $registered | Where-Object { $_.name -eq $worker.Name -and $_.kind -eq $worker.Kind } |
+                Select-Object -First 1
+            if ($null -eq $registration)
             {
-                throw "Server 未返回 $($worker.Name) 的完整注册信息。请在管理页核对该登记。"
+                $body = @{ name = $worker.Name; kind = $worker.Kind } | ConvertTo-Json -Compress
+                $created = Invoke-RestMethod @Requests @post -Uri $workersUrl -Headers $adminHeaders -Body $body
+                $registration = $created.worker
+                $secret = $created.secret
+                $action = '已注册'
+            }
+            else
+            {
+                $registrationId = [uri]::EscapeDataString($registration.id)
+                $rotated = Invoke-RestMethod @Requests @post -Uri "$workersUrl/$registrationId/rotate-key" -Headers $adminHeaders
+                $secret = $rotated.secret
+                $action = '已接管'
             }
 
-            $worker.Id = $created.worker.id
-            $configuration = $created.worker.configuration
+            if ([string]::IsNullOrWhiteSpace($registration.id) -or [string]::IsNullOrWhiteSpace($secret))
+            {
+                throw "主站未返回 $($worker.Name) 的完整登记信息。"
+            }
+
+            $worker.Id = $registration.id
+            $configuration = $registration.configuration
             $configuration.tempDirectory = $worker.CachePath
             try
             {
-                Save-WorkerSettings -Path $worker.SettingsPath -Settings ([ordered]@{
+                Save-PrivateJson -Path $worker.SettingsPath -Data ([ordered]@{
                     Worker = [ordered]@{
                         ApiBaseUrl = $Origin
                         ControlHost = $ControlHost
                         ControlPort = $ControlPort
                         ControlUseTls = $false
                         WorkerId = $worker.Id
-                        Secret = $created.secret
+                        Secret = $secret
                     }
                     Configuration = $configuration
-                    ConfigurationRevision = $created.worker.configurationRevision
+                    ConfigurationRevision = $registration.configurationRevision
                 })
             }
             catch
             {
-                throw "已注册 $($worker.Name)（ID $($worker.Id)），写入 $($worker.SettingsPath) 失败。$($_.Exception.Message)"
+                throw "$action $($worker.Name)（ID $($worker.Id)），写入 $($worker.SettingsPath) 失败。$($_.Exception.Message)"
             }
 
-            Write-Host "已注册 $($worker.Name)（ID $($worker.Id)）"
+            Write-Host "$action $($worker.Name)（ID $($worker.Id)）"
         }
     }
     finally
     {
-        if ($null -ne $session)
-        {
-            $session.Dispose()
-        }
+        $session.Dispose()
     }
 }
 
@@ -204,7 +283,6 @@ if (-not $selectedKinds)
 
 $serverOrigin = $ServerUrl.GetLeftPart([System.UriPartial]::Authority)
 $controlHost = '127.0.0.1'
-$controlPort = 4790
 $httpRequests = @{ NoProxy = $true; MaximumRedirection = 0; ConnectionTimeoutSeconds = 10; OperationTimeoutSeconds = 10 }
 try
 {
@@ -223,11 +301,11 @@ if (-not $setup.installed)
 $probe = [System.Net.Sockets.TcpClient]::new()
 try
 {
-    [void]$probe.ConnectAsync($controlHost, $controlPort).WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()
+    [void]$probe.ConnectAsync($controlHost, $ControlPort).WaitAsync([TimeSpan]::FromSeconds(3)).GetAwaiter().GetResult()
 }
 catch
 {
-    throw "无法连接 Worker 控制端口 ${controlHost}:$controlPort。$($_.Exception.GetBaseException().Message)"
+    throw "无法连接 Worker 控制端口 ${controlHost}:$ControlPort。$($_.Exception.GetBaseException().Message)"
 }
 finally
 {
@@ -238,6 +316,7 @@ $dotnet = (Get-Command dotnet -CommandType Application | Select-Object -First 1)
 $repository = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $originBytes = [System.Text.Encoding]::UTF8.GetBytes($serverOrigin)
 $serverKey = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($originBytes)).ToLowerInvariant()
+$sessionPath = Join-Path $repository ".worker/$serverKey.json"
 $stateRoot = Join-Path $repository "Artifacts/debug-workers/$serverKey"
 $workers = @(foreach ($workerKind in $selectedKinds)
 {
@@ -252,7 +331,8 @@ $workers = @(foreach ($workerKind in $selectedKinds)
         CachePath = Join-Path $directory 'cache'
         ProjectPath = Join-Path $repository "Sources/Worker/$project/$project.csproj"
         AssemblyPath = $null
-        Lock = $null
+        LauncherLock = $null
+        SettingsLock = $null
         Process = $null
     }
 })
@@ -266,14 +346,13 @@ try
         $lockPath = Join-Path $worker.Directory '.launcher.lock'
         try
         {
-            $worker.Lock = [System.IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+            $worker.LauncherLock = [System.IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+            $worker.SettingsLock = [System.IO.File]::Open("$($worker.SettingsPath).lock", 'OpenOrCreate', 'ReadWrite', 'None')
         }
         catch [System.IO.IOException]
         {
             throw "无法锁定 $($worker.Name) 的配置目录。请检查是否已启动该 Worker。$($_.Exception.GetBaseException().Message)"
         }
-
-        $worker.Id = Read-WorkerId -Path $worker.SettingsPath -Server $ServerUrl -ControlHost $controlHost -ControlPort $controlPort
     }
 
     foreach ($worker in $workers)
@@ -281,14 +360,13 @@ try
         $worker.AssemblyPath = Build-Worker -Dotnet $dotnet -ProjectPath $worker.ProjectPath -WorkerKind $worker.Kind
     }
 
-    $missing = @($workers | Where-Object { $null -eq $_.Id })
-    if ($missing.Count -gt 0)
-    {
-        Register-Workers -Workers $missing -Origin $serverOrigin -Requests $httpRequests -ControlHost $controlHost -ControlPort $controlPort
-    }
+    Register-Workers -Workers $workers -Origin $serverOrigin -Requests $httpRequests -SessionPath $sessionPath `
+        -ControlHost $controlHost -ControlPort $ControlPort
 
     foreach ($worker in $workers)
     {
+        $worker.SettingsLock.Dispose()
+        $worker.SettingsLock = $null
         $worker.Process = [System.Diagnostics.Process]::new()
         $start = $worker.Process.StartInfo
         $start.FileName = $dotnet
@@ -388,9 +466,14 @@ finally
             }
         }
 
-        if ($null -ne $worker.Lock)
+        if ($null -ne $worker.SettingsLock)
         {
-            $worker.Lock.Dispose()
+            $worker.SettingsLock.Dispose()
+        }
+
+        if ($null -ne $worker.LauncherLock)
+        {
+            $worker.LauncherLock.Dispose()
         }
     }
 }

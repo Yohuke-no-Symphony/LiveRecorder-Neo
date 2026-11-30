@@ -39,6 +39,12 @@ public sealed class AiAudiencePreferencesRunner(IAiChatClient client, TimeProvid
     public async Task RunAsync(AiAnalysisJob job, AiAudiencePreferencesInput input, string apiKey,
         IAiRunCheckpoint checkpoint, CancellationToken cancellationToken)
     {
+        if (input.Section is not null)
+        {
+            await new AiAudienceSectionRunner(client, timeProvider).RunAsync(job, input, apiKey, checkpoint, cancellationToken);
+            return;
+        }
+
         var memory = await checkpoint.LoadMemoryAsync(job, cancellationToken);
         memory.JobId = job.Id;
         memory.SessionId = job.SessionId;

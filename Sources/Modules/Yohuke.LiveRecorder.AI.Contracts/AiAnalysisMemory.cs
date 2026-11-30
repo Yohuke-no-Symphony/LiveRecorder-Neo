@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Yohuke.LiveRecorder.Domain;
 
 /// <summary>在私有文件中保存可重新打开的上下文、已提供证据与读取断点。</summary>
@@ -20,4 +22,7 @@ public sealed class AiAnalysisMemory
     public string? LastRestorationFingerprint { get; set; }
     public int LastRawInputEstimate { get; set; }
     public long? LastPromptTokens { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AiAudienceSectionMemory? AudienceSection { get; set; }
 }

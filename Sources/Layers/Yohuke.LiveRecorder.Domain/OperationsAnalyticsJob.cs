@@ -1,4 +1,5 @@
 using Yohuke.LiveRecorder.Analytics.Contracts;
+using Yohuke.LiveRecorder.Transcoding.Contracts;
 
 namespace Yohuke.LiveRecorder.Domain;
 
@@ -13,6 +14,7 @@ public sealed class OperationsAnalyticsJob : Entity
     public string Fingerprint { get; set; } = "";
     public string State { get; set; } = "Queued";
     public string Stage { get; set; } = "WaitingForWorker";
+    public List<WorkerStageSnapshot> Stages { get; set; } = [];
     public int Attempt { get; set; }
     public string? WorkerId { get; set; }
     public string? WorkerCredentialHash { get; set; }

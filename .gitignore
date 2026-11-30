@@ -91,4 +91,5 @@ x86/
 publish/
 
 # Worker local binding credentials and settings
+/.worker/
 /Sources/Worker/Yohuke.LiveRecorder.Transcoding.Worker/settings.json*

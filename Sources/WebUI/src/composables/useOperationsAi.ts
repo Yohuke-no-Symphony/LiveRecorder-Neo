@@ -8,7 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 const POLL_INTERVAL = 1800
 const STALE_CODES = new Set(['OPERATIONS_ANALYTICS_REPORT_STALE', 'OPERATIONS_ANALYTICS_REPORT_UNAVAILABLE'])
 
-export function useOperationsAi(reportId: Ref<string>, subject: Ref<string | undefined>, requestedJob: Ref<string | undefined>,
+export function useOperationsAi(reportId: Ref<string>, subject: Ref<string | null | undefined>, requestedJob: Ref<string | undefined>,
   onStale: () => void, readOnlySnapshot?: Ref<boolean>)
 {
   const { t } = useI18n()
@@ -21,7 +21,8 @@ export function useOperationsAi(reportId: Ref<string>, subject: Ref<string | und
   let timer: ReturnType<typeof setTimeout> | undefined
   const job = computed(() => status.value?.job ?? undefined)
   const running = computed(() => job.value?.state === 'Queued' || job.value?.state === 'Running')
-  const canGenerate = computed(() => !requestedJob.value && !readOnlySnapshot?.value && auth.canGenerateOperationsAnalytics && status.value?.enabled === true
+  const hasTarget = computed(() => subject.value !== null || Boolean(requestedJob.value))
+  const canGenerate = computed(() => hasTarget.value && !requestedJob.value && !readOnlySnapshot?.value && auth.canGenerateOperationsAnalytics && status.value?.enabled === true
     && status.value.workerAvailable && !running.value && !loading.value && !action.value)
   const canCancel = computed(() => auth.canGenerateOperationsAnalytics && running.value && !job.value?.cancelRequested)
 
@@ -77,7 +78,7 @@ export function useOperationsAi(reportId: Ref<string>, subject: Ref<string | und
     current = new AbortController()
     const { signal } = current
     const key = reportId.value
-    const uid = subject.value
+    const uid = subject.value ?? undefined
     error.value = ''
     loading.value = mode === 'status'
     action.value = mode === 'status' ? undefined : mode
@@ -106,6 +107,14 @@ export function useOperationsAi(reportId: Ref<string>, subject: Ref<string | und
 
   function refresh(): Promise<void>
   {
+    if (!hasTarget.value)
+    {
+      stop()
+      error.value = ''
+      loading.value = false
+      action.value = undefined
+      return Promise.resolve()
+    }
     const specific = requestedJob.value
     return run('status', specific ? (key, _uid, signal) => OperationsAiAPI.job(key, specific, signal) : OperationsAiAPI.status)
   }
@@ -130,5 +139,5 @@ export function useOperationsAi(reportId: Ref<string>, subject: Ref<string | und
     void refresh()
   }, { immediate: true, flush: 'sync' })
   onScopeDispose(stop)
-  return { status, job, running, loading, action, error, canGenerate, canCancel, refresh, generate, cancel }
+  return { status, job, running, loading, action, error, hasTarget, canGenerate, canCancel, refresh, generate, cancel }
 }

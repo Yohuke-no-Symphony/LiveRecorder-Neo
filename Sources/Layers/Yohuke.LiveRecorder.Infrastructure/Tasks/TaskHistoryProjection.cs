@@ -137,6 +137,7 @@ internal static class TaskHistoryProjection
 
     private static List<BsonDocument> Ai() =>
     [
+        new("$match", new BsonDocument(nameof(AiAnalysisJob.AudienceParentId), BsonNull.Value)),
         Project("ai", IfNull("$Purpose", AiJobPurposes.ANALYSIS), "$Snapshot.Title", "$SessionId", UserOrigin(), Initiator(),
             IfNull("$Provenance.InitiatorName", IfNull("$OwnerName", "")), IfNull("$WorkerId",
                 Cond(And(Eq(IfNull("$Attempt", 0), 0), Eq(IfNull("$Input", BsonNull.Value), BsonNull.Value),
@@ -145,6 +146,7 @@ internal static class TaskHistoryProjection
             new BsonDocument
             {
                 { "Phase", IfNull("$Context.Phase", "Preparing") }, { "CancelRequested", "$CancelRequested" },
+                { "AudienceCoordinator", "$AudienceCoordinator" },
                 { "Stages", IfNull("$Stages", new BsonArray()) }, { "LastUpdatedAtUtc", "$LastProgressAtUtc" },
                 { "ErrorCode", "$ErrorCode" }, { "PromptTokens", "$PromptTokens" }, { "CompletionTokens", "$CompletionTokens" },
                 { "ModelRequests", "$ModelRequests" }, { "ToolCalls", "$ToolCalls" }, { "RequestRetries", "$RequestRetries" },
@@ -183,7 +185,8 @@ internal static class TaskHistoryProjection
             Cond(Eq("$State", "WaitingForIndex"), "Queued", Cond(Eq("$State", "Empty"), "Completed", Cond(Eq("$State", "Stale"), "Skipped", "$State"))),
             new BsonDocument
             {
-                { "Stage", "$Stage" }, { "LastUpdatedAtUtc", "$LastProgressAtUtc" }, { "ErrorCode", "$ErrorCode" }
+                { "Stage", "$Stage" }, { "Stages", IfNull("$Stages", new BsonArray()) },
+                { "LastUpdatedAtUtc", "$LastProgressAtUtc" }, { "ErrorCode", "$ErrorCode" }
             })
     ];
 

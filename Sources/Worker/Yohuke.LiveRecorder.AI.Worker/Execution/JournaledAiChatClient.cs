@@ -7,7 +7,8 @@ using Yohuke.LiveRecorder.Transcoding.Contracts;
 
 namespace Yohuke.LiveRecorder.AI.Worker.Execution;
 
-internal sealed class JournaledAiChatClient(IAiChatClient client, AiCheckpointStore store, AiExecutionLease lease, Action? checkCapacity = null) : IAiChatClient
+internal sealed class JournaledAiChatClient(IAiChatClient client, AiCheckpointStore store, AiExecutionLease lease,
+    Action? checkCapacity = null, bool audienceSection = false) : IAiChatClient
 {
     /// <inheritdoc />
     public async Task<AiCompletion> CompleteAsync(AiSettings settings, string apiKey, JsonArray messages,
@@ -69,6 +70,7 @@ internal sealed class JournaledAiChatClient(IAiChatClient client, AiCheckpointSt
                     Code = error.Code, UnknownOutcome = error.UnknownOutcome, PromptTokens = error.PromptTokens,
                     CompletionTokens = error.CompletionTokens, Retryable = error.Retryable
                 };
+                value.Journal.KnownTruncatedResponse = audienceSection && error.Code == "AI_OUTPUT_LIMIT_REACHED";
                 value.Journal.Returned = true;
             });
             throw;

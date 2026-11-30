@@ -53,6 +53,13 @@ public sealed class TaskLogService(TaskHistoryService history, TranscodeWorkerLo
                 stage = null;
             }
         }
+        else if (kind == "ai" && task.Type == AiJobPurposes.AUDIENCE_PREFERENCES
+            && await context.Collection<AiAnalysisJob>("ai_analysis_jobs").Find(value =>
+                value.Id == id && value.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES && value.AudienceCoordinator
+                && value.AudienceParentId == null).AnyAsync(cancellationToken))
+        {
+            workerId = TaskEventLogStore.LOCAL_WORKER_ID;
+        }
         if (string.IsNullOrWhiteSpace(workerId))
         {
             return new();

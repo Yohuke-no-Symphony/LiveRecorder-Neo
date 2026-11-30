@@ -8,7 +8,7 @@ internal sealed class AiProviderRequests(IAiChatClient client, TimeProvider time
 {
     internal async Task<AiCompletion> CompleteAsync(AiAnalysisJob job, string apiKey, JsonArray messages, JsonArray tools,
         int estimatedInput, AiAnalysisMemory memory, IAiRunCheckpoint checkpoint, CancellationToken cancellationToken,
-        bool singleRequestScope = false)
+        bool singleRequestScope = false, bool settleWithTurn = false)
     {
         var retries = 0;
         var retriesBeforeRecovery = singleRequestScope ? job.RequestRetries : 0;
@@ -52,6 +52,10 @@ internal sealed class AiProviderRequests(IAiChatClient client, TimeProvider time
                 Account(job, error.PromptTokens, error.CompletionTokens, error.UnknownOutcome, estimatedInput, outputLimit);
                 Calibrate(memory, estimatedInput, error.PromptTokens);
                 job.ErrorCode = error.Code;
+                if (settleWithTurn)
+                {
+                    throw;
+                }
                 await checkpoint.SaveMemoryAsync(job, memory, cancellationToken);
                 var recordedRetries = retriesBeforeRecovery + retries;
                 if (singleRequestScope && error.UnknownOutcome || !error.Retryable || recordedRetries >= job.Settings.MaxRequestRetries)
@@ -70,7 +74,10 @@ internal sealed class AiProviderRequests(IAiChatClient client, TimeProvider time
             Account(job, completion.PromptTokens, completion.CompletionTokens, true, estimatedInput, outputLimit);
             Calibrate(memory, estimatedInput, completion.PromptTokens);
             job.ErrorCode = null;
-            await checkpoint.SaveAsync(job, cancellationToken);
+            if (!settleWithTurn)
+            {
+                await checkpoint.SaveAsync(job, cancellationToken);
+            }
             return completion;
         }
     }

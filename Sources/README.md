@@ -30,13 +30,16 @@ pnpm dev
 ```powershell
 pwsh ./scripts/start-debug-workers.ps1 -Kind AI
 pwsh ./scripts/start-debug-workers.ps1 -All
+pwsh ./scripts/start-debug-workers.ps1 -All -ServerUrl http://127.0.0.1:9091 -ControlPort 4791
 ```
 
-`-Kind` 接受 `Transcoding`、`Clipping`、`Recording`、`AI` 或 `Analytics`，`-All` 同时启动五种。HTTP 地址默认是 `http://127.0.0.1:9089`，可用 `-ServerUrl` 指定其他本机地址。控制通道使用 Debug 默认的 `127.0.0.1:4790`，TCP 不启用 TLS。
+`-Kind` 接受 `Transcoding`、`Clipping`、`Recording`、`AI` 或 `Analytics`，`-All` 同时启动五种。HTTP 地址默认是 `http://127.0.0.1:9089`，可用 `-ServerUrl` 指定其他本机地址。控制通道连接 `127.0.0.1`，默认端口为 `4790`，可通过 `-ControlPort` 指定与服务端 `TranscodingControl:Port` 一致的端口。TCP 不启用 TLS。
 
-首次缺少 Worker 登记时，输入一次管理员邮箱和密码。脚本创建 `local-debug-<Kind>`，按 Server 地址和类型将带凭据的 `settings.json` 及缓存放在 Git 忽略的 `Artifacts/debug-workers/` 下。再次启动会复用原 Worker ID 和配置。如果主站已有同名登记而本地配置丢失，需恢复对应的 `settings.json`。
+首次启动时输入管理员邮箱和密码。脚本按主站地址将邮箱和登录会话保存到 Git 忽略的 `.worker/` 下。后续启动自动复用有效会话，会话失效时会带上已保存的邮箱重新提示登录。
 
-按 Ctrl+C 停止本次启动的 Worker。主站保留登记并将节点显示为离线，本地配置和缓存可用于下次启动。
+主站已有同名同类型的 `local-debug-<Kind>` 时，脚本会保留 Worker ID、轮换密钥并覆盖本地 `settings.json`。主站缺少对应登记时，脚本会创建一个。配置和缓存按 Server 地址和 Worker 类型存放在 Git 忽略的 `Artifacts/debug-workers/` 下。
+
+按 Ctrl+C 停止本次启动的 Worker。主站保留登记并将节点显示为离线，下次启动会继续使用本地缓存目录。
 
 ## 发布
 

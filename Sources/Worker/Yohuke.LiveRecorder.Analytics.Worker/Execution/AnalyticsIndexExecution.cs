@@ -17,6 +17,7 @@ internal sealed class AnalyticsIndexExecution(AnalyticsExecutionTransport transp
     internal async Task RunAsync(AnalyticsJobExecution job, AnalyticsWorkerConfiguration settings)
     {
         var cancellationToken = job.Token;
+        job.StartStage("Preparing");
         var input = await transport.GetInputAsync(job.Lease, cancellationToken);
         if (input.Fingerprint != job.Assignment.Fingerprint || input.Sources.Any(source => source.Length < 0))
         {
@@ -28,18 +29,28 @@ internal sealed class AnalyticsIndexExecution(AnalyticsExecutionTransport transp
         using var directory = workspace.Open(settings, inputBytes);
         var inputDirectory = Path.Combine(directory.DirectoryPath, "input");
         Directory.CreateDirectory(inputDirectory);
+        job.FinishStage();
+
         var received = 0L;
+        if (sources.Length > 0)
+        {
+            job.StartStage("Downloading");
+        }
         foreach (var source in sources)
         {
             await transport.DownloadAsync(job.Lease, source, SourcePath(inputDirectory, source), settings.DownloadBytesPerSecond, count =>
             {
                 received += count;
                 directory.Written(count);
-                job.Report("Downloading", 0.35 * received / inputBytes);
+                job.ReportStage(100d * received / inputBytes);
             }, cancellationToken);
         }
+        if (sources.Length > 0)
+        {
+            job.FinishStage();
+        }
 
-        job.Report("Indexing", 0.35);
+        job.StartStage("Indexing");
         using var reader = new EventArchiveReader();
         var index = await new OperationsAnalyticsIndexBuilder().BuildAsync(input,
             (source, token) => reader.EnumerateAsync(SourcePath(inputDirectory, source), token), cancellationToken);
@@ -53,6 +64,7 @@ internal sealed class AnalyticsIndexExecution(AnalyticsExecutionTransport transp
             await JsonSerializer.SerializeAsync(limited, index, WorkerProtocol.JsonOptions, cancellationToken);
             await limited.FlushAsync(cancellationToken);
         }
+        job.FinishStage();
         await transport.PublishAsync(job, directory.DirectoryPath, INDEX_FILE, settings.UploadBytesPerSecond);
     }
 

@@ -61,6 +61,30 @@ public sealed class AiExecutionStageTests : IDisposable
         Assert.Throws<AiExecutionPausedException>(lease.RequireModelCall);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SettlementAcknowledgementDoesNotRestoreAnInactiveLease(bool disconnected)
+    {
+        var clock = new AiTestTimeProvider();
+        var lease = new AiExecutionLease(clock);
+        lease.Renew(5, true);
+        if (disconnected)
+        {
+            lease.Disconnect();
+        }
+        else
+        {
+            clock.Advance(TimeSpan.FromSeconds(6));
+        }
+
+        lease.ConfirmSettlement();
+        lease.Renew(90);
+
+        Assert.True(lease.ReportOnly);
+        Assert.Throws<AiExecutionPausedException>(lease.RequireModelCall);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(directory))

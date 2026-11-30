@@ -50,11 +50,25 @@ internal sealed class AiExecutionLease(TimeProvider? timeProvider = null)
         }
     }
 
+    internal void ConfirmSettlement()
+    {
+        lock (sync)
+        {
+            if (connected && clock.GetElapsedTime(renewedAt) < duration)
+            {
+                reportOnly = false;
+            }
+        }
+    }
+
     internal void RequireModelCall()
     {
-        if (!CanReport || ReportOnly)
+        lock (sync)
         {
-            throw new AiExecutionPausedException();
+            if (!connected || clock.GetElapsedTime(renewedAt) >= duration || reportOnly)
+            {
+                throw new AiExecutionPausedException();
+            }
         }
     }
 }

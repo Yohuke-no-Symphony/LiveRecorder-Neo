@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div :class="{ 'task-stage-details-compact': compact }">
     <div v-if="stage.substate && te(`taskHistory.substates.${stage.substate}`)" class="text-caption muted mt-2">{{
       t(`taskHistory.substates.${stage.substate}`) }}
     </div>
@@ -41,7 +41,7 @@ import type {TaskStage} from '@/models/taskHistory'
 import {formatDate, formatDuration} from '@/utilities/format'
 import {taskErrorLabel, taskMetricValue, taskStageLabel, taskStageProgress} from '@/utilities/taskHistory'
 
-defineProps<{ stage: TaskStage; taskType: string; error?: string }>()
+defineProps<{ stage: TaskStage; taskType: string; error?: string; compact?: boolean }>()
 const {t, te} = useI18n()
 </script>
 
@@ -77,5 +77,19 @@ const {t, te} = useI18n()
   .stage-metrics {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.task-stage-details-compact {
+  border-block-start: 1px solid rgba(var(--v-theme-on-surface), .12);
+  padding-block-start: 8px;
+}
+
+.task-stage-details-compact .stage-progress {
+  margin-block: 4px 12px;
+}
+
+.task-stage-details-compact .stage-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: 8px 16px;
 }
 </style>

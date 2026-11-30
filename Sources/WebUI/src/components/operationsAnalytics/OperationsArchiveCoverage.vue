@@ -18,7 +18,8 @@
         <dd :class="metric.color">{{ metric.value }}</dd>
       </div>
     </dl>
-    <v-progress-linear v-if="pending && !error" color="primary" class="mt-3"
+    <OperationsTaskStages v-if="stages.length" :key="status.id" :stages="stages" task-type="BuildReport"/>
+    <v-progress-linear v-else-if="pending && !error" color="primary" class="mt-3"
                        :model-value="Math.max(0, Math.min(1, status.progress)) * 100" :indeterminate="status.progress <= 0"
                        :aria-label="t('operationsAnalytics.states.' + status.status)"/>
   </ContentCard>
@@ -31,6 +32,7 @@ import type { OperationsAnalyticsQuery, OperationsAnalyticsReportStatus } from '
 import { formatNumber } from '@/utilities/format'
 import ContentCard from '@/components/common/ContentCard.vue'
 import OperationsRoomBadge from './OperationsRoomBadge.vue'
+import OperationsTaskStages from './OperationsTaskStages.vue'
 import { reportingDate, type OperationsRoomIdentity } from './reportDisplay'
 
 const props = defineProps<{
@@ -41,6 +43,9 @@ const props = defineProps<{
   error?: boolean
 }>()
 const { t, locale } = useI18n()
+const stages = computed(() => (props.status.stages ?? []).map(({ errorCode, ...stage }) => ({
+  ...stage, error: errorCode, metrics: [],
+})))
 const dateRange = computed(() => props.scope ? t('operationsAnalytics.range', {
   from: reportingDate(props.scope.startDate, locale.value), to: reportingDate(props.scope.endDate, locale.value),
 }) : '')

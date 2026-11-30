@@ -12,6 +12,7 @@ using Yohuke.LiveRecorder.Infrastructure.Jobs;
 using Yohuke.LiveRecorder.Infrastructure.Recording;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 using Yohuke.LiveRecorder.Recording.Contracts;
+using Yohuke.LiveRecorder.Transcoding.Contracts;
 
 namespace Yohuke.LiveRecorder.Http.Tests;
 
@@ -82,6 +83,20 @@ public sealed class TaskHistoryHttpTests
         Assert.Empty((await fixture.Admin.Client.GetFromJsonAsync<TaskHistoryPage>("/api/tasks?kind=analytics"))!.Items);
         using var personalDetail = await fixture.Admin.Client.GetAsync($"/api/tasks/analytics/{sessionId}");
         Assert.Equal(HttpStatusCode.NotFound, personalDetail.StatusCode);
+
+        await fixture.Context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION).UpdateOneAsync(
+            job => job.Id == sessionId, Builders<OperationsAnalyticsJob>.Update.Set(job => job.Stages, new List<WorkerStageSnapshot>
+            {
+                new() { Id = "Preparing", State = "Completed", Progress = 100, ElapsedMs = 25 },
+                new() { Id = "Downloading", State = "Completed", Progress = 100, ElapsedMs = 75 },
+                new() { Id = "Indexing", State = "Running", Progress = 40 },
+                new() { Id = "Uploading" },
+                new() { Id = "Reporting" }
+            }));
+        var staged = await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>($"/api/admin/worker-tasks/analytics/{sessionId}");
+        Assert.Equal(new[] { "Preparing", "Downloading", "Indexing", "Uploading", "Reporting" }, staged!.Stages.Select(item => item.Id));
+        Assert.Equal(75, staged.Stages[1].ElapsedMs);
+        Assert.Equal(40, staged.Stages[2].Progress);
     }
 
     /// <summary>个人页包含本人手动来源，管理员页包含全部来源且不暴露私有字段。</summary>

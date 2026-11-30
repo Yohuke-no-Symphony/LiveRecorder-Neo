@@ -52,32 +52,47 @@ public sealed class AiLiveMarkerPublisher(LibraryService library, IAppPaths path
         }
         await LiveMarkerProjectionGuard.EnsureWritableAsync(paths.RecordsDirectory, job.SessionId, cancellationToken);
         await LiveMarkerProjectionGuard.EnsureNoTrashIntentAsync(paths.RecordsDirectory, job.SessionId, cancellationToken);
-        LiveMarkerFileMetadata? existing;
+        var existing = await ReadPublishedAsync(detail.Session.DirectoryPath, id, cancellationToken);
+        if (existing is null)
+        {
+            try
+            {
+                await files.PublishAsync(detail.Session.DirectoryPath, bytes, document, metadata, cancellationToken);
+                return id;
+            }
+            catch (IOException)
+            {
+                existing = await ReadPublishedAsync(detail.Session.DirectoryPath, id, cancellationToken);
+                if (existing is null)
+                {
+                    throw;
+                }
+            }
+        }
+        if (existing.GeneratedByAiJobId != job.Id || existing.OriginId != id || existing.ContentHash != metadata.ContentHash ||
+            existing.UploaderId != job.OwnerId || existing.EntryCount != document.Entries.Count)
+        {
+            throw new InfrastructureException(MessageCode.LIVE_MARKER_FILE_CORRUPT, 409);
+        }
+        var saved = await files.ReadDocumentAsync(detail.Session.DirectoryPath, existing, cancellationToken);
+        await files.ReadOriginalAsync(detail.Session.DirectoryPath, existing, cancellationToken);
+        if (saved.StartTime != document.StartTime || !saved.Entries.SequenceEqual(document.Entries))
+        {
+            throw new InfrastructureException(MessageCode.LIVE_MARKER_FILE_CORRUPT, 409);
+        }
+        return id;
+    }
+
+    private async Task<LiveMarkerFileMetadata?> ReadPublishedAsync(string sessionDirectory, string id, CancellationToken cancellationToken)
+    {
         try
         {
-            existing = await files.ReadMetadataAsync(detail.Session.DirectoryPath, id, cancellationToken);
+            return await files.ReadMetadataAsync(sessionDirectory, id, cancellationToken);
         }
         catch (InfrastructureException error) when (error.Code == MessageCode.LIVE_MARKER_NOT_FOUND.ToString())
         {
-            existing = null;
+            return null;
         }
-        if (existing is not null)
-        {
-            if (existing.GeneratedByAiJobId != job.Id || existing.OriginId != id || existing.ContentHash != metadata.ContentHash ||
-                existing.UploaderId != job.OwnerId || existing.EntryCount != document.Entries.Count)
-            {
-                throw new InfrastructureException(MessageCode.LIVE_MARKER_FILE_CORRUPT, 409);
-            }
-            var saved = await files.ReadDocumentAsync(detail.Session.DirectoryPath, existing, cancellationToken);
-            await files.ReadOriginalAsync(detail.Session.DirectoryPath, existing, cancellationToken);
-            if (saved.StartTime != document.StartTime || !saved.Entries.SequenceEqual(document.Entries))
-            {
-                throw new InfrastructureException(MessageCode.LIVE_MARKER_FILE_CORRUPT, 409);
-            }
-            return id;
-        }
-        await files.PublishAsync(detail.Session.DirectoryPath, bytes, document, metadata, cancellationToken);
-        return id;
     }
 
     /// <summary>只读检查已生成文件是否仍存在；用户删除后不会重新创建。</summary>

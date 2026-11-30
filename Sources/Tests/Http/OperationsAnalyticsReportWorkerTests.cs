@@ -63,12 +63,27 @@ public sealed class OperationsAnalyticsReportWorkerTests
                 published = await request.Content!.ReadFromJsonAsync<OperationsAnalyticsIndexUpload>(WorkerProtocol.JsonOptions, token);
                 return new(HttpStatusCode.NoContent);
             });
-            await RunAsync(handler, directory);
+            var completed = await RunAsync(handler, directory);
             Assert.Equal(input.Sources.Select(source => source.Id), sources);
             Assert.NotNull(published);
             Assert.Equal(REPORT_FINGERPRINT, published.Fingerprint);
             Assert.Equal(staged.Length, published.Length);
             Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(staged.ToArray())), published.Sha256);
+            var stages = Assert.IsAssignableFrom<IReadOnlyList<OperationsAnalyticsStage>>(published.Stages);
+            Assert.Equal(new[] { "Preparing", "Aggregating", "Uploading", "Reporting" }, stages.Select(stage => stage.Id));
+            Assert.All(stages.Take(3), stage =>
+            {
+                Assert.Equal("Completed", stage.State);
+                Assert.Equal(100, stage.Progress);
+                Assert.NotNull(stage.StartedAtUtc);
+                Assert.NotNull(stage.FinishedAtUtc);
+                Assert.True(stage.ElapsedMs >= 0);
+            });
+            Assert.Equal("Running", stages[3].State);
+            Assert.NotNull(stages[3].StartedAtUtc);
+            Assert.Null(stages[3].FinishedAtUtc);
+            Assert.Equal(1, completed.Progress);
+            Assert.All(completed.Stages, stage => Assert.Equal("Completed", stage.State));
             staged.Position = 0;
             using var archive = new ZipArchive(staged, ZipArchiveMode.Read);
             var report = await ReadEntryAsync<OperationsAnalyticsReport>(archive, "summary.json");
@@ -129,7 +144,33 @@ public sealed class OperationsAnalyticsReportWorkerTests
         }
     }
 
-    private static async Task RunAsync(HttpMessageHandler handler, string directory)
+    /// <summary>无归档下载的索引仍记录实际计算阶段和失败位置。</summary>
+    [Fact]
+    public void IndexStagesSkipAnUnusedDownload()
+    {
+        using var job = new AnalyticsJobExecution(new() { Kind = OperationsAnalyticsAssignment.INDEX_SESSION }, CancellationToken.None);
+        job.StartStage("Preparing");
+        job.FinishStage();
+        job.StartStage("Indexing");
+        job.ReportStage(50);
+
+        var running = job.Snapshot();
+        Assert.Equal("Indexing", running.Stage);
+        Assert.InRange(running.Progress, 0.35, 0.75);
+        Assert.Equal(new[] { "Preparing", "Downloading", "Indexing", "Uploading", "Reporting" }, running.Stages.Select(stage => stage.Id));
+        Assert.Equal("Skipped", running.Stages[1].State);
+        Assert.Null(running.Stages[1].StartedAtUtc);
+        Assert.Null(running.Stages[1].FinishedAtUtc);
+        Assert.Equal(0, running.Stages[1].ElapsedMs);
+
+        var failed = Assert.Single(job.FailStage("OPERATIONS_ANALYTICS_WORKER_FAILED"), stage => stage.State == "Failed");
+        Assert.Equal("Indexing", failed.Id);
+        Assert.Equal(50, failed.Progress);
+        Assert.NotNull(failed.FinishedAtUtc);
+        Assert.Equal("OPERATIONS_ANALYTICS_WORKER_FAILED", failed.ErrorCode);
+    }
+
+    private static async Task<WorkerJobProgress> RunAsync(HttpMessageHandler handler, string directory)
     {
         using var workspace = new AnalyticsWorkspace("test", _ => { });
         using var transport = new AnalyticsExecutionTransport(new() { ApiBaseUrl = "http://127.0.0.1", WorkerId = "test", Secret = "test" }, handler);
@@ -138,6 +179,7 @@ public sealed class OperationsAnalyticsReportWorkerTests
             Kind = OperationsAnalyticsAssignment.BUILD_REPORT, JobId = REPORT_ID, Attempt = 1, LeaseToken = "lease", Fingerprint = REPORT_FINGERPRINT
         }, CancellationToken.None);
         await new AnalyticsReportExecution(transport, workspace).RunAsync(job, new() { TempDirectory = directory, MinimumFreeBytes = 0 });
+        return job.Snapshot();
     }
 
     private static async Task<T> ReadEntryAsync<T>(ZipArchive archive, string path)

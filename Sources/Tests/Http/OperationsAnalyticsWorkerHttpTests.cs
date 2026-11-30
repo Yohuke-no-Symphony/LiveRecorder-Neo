@@ -85,7 +85,16 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             Assert.Equal(HttpStatusCode.Accepted, submitted.StatusCode);
             var id = (await submitted.Content.ReadFromJsonAsync<OperationsAnalyticsReportStatus>(timeout.Token))!.Id;
             var reportPath = "/api/operations-analytics/reports/" + id;
-            var report = (await WaitForReportAsync(fixture.Admin, reportPath, logs, timeout.Token)).Report!;
+            var completedReport = await WaitForReportAsync(fixture.Admin, reportPath, logs, timeout.Token);
+            var report = completedReport.Report!;
+            Assert.Equal(new[] { "Preparing", "Aggregating", "Uploading", "Reporting" }, completedReport.Stages!.Select(stage => stage.Id));
+            Assert.All(completedReport.Stages!, stage =>
+            {
+                Assert.Equal("Completed", stage.State);
+                Assert.Equal(100, stage.Progress);
+                Assert.NotNull(stage.StartedAtUtc);
+                Assert.NotNull(stage.FinishedAtUtc);
+            });
             Assert.Equal(1, report.Totals.InteractionUsers);
             Assert.Equal(2, report.Totals.DanmuCount);
             Assert.Equal(1, Assert.Single(report.Overlaps).Users);

@@ -56,7 +56,7 @@
         <OperationsPreferencesPanel :report="report" :room-identity="roomIdentity" :uid="lookupUser?.uid"
                                     :user-name="lookupUser?.userName" :job-id="linkedAiJob"
                                     :read-only-snapshot="status?.status === 'Stale'"
-                                    @lookup="openLookup()" @stale="refresh"/>
+                                    @lookup="openLookup(undefined, $event)" @stale="refresh"/>
       </section>
       <v-footer v-if="lookupOpen" app :order="1" tag="div" color="transparent" class="operations-lookup-dock">
         <div class="page-container operations-lookup-dock-content">
@@ -313,6 +313,7 @@ function toggleLookup(event: MouseEvent): void
   position: sticky;
   top: calc(var(--v-layout-top, 0px) + 12px);
   z-index: 11;
+  min-width: 0;
 }
 
 .operations-section {

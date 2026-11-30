@@ -5,6 +5,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h, ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createVuetify } from 'vuetify'
+import { VBtn } from 'vuetify/components/VBtn'
+import { VCheckboxBtn } from 'vuetify/components/VCheckbox'
+import { VTab, VTabs } from 'vuetify/components/VTabs'
 import { ApiError } from '../src/apis/APIBase'
 import { useOperationsAi } from '../src/composables/useOperationsAi'
 import { useOperationsAnalytics } from '../src/composables/useOperationsAnalytics'
@@ -12,9 +15,11 @@ import { roomOverlapCells } from '../src/components/operationsAnalytics/reportDi
 import OperationsAnalyticsView from '../src/views/OperationsAnalyticsView.vue'
 import AnalyticsTable from '../src/components/analytics/AnalyticsTable.vue'
 import AnalyticsUserIdentity from '../src/components/analytics/AnalyticsUserIdentity.vue'
+import OperationsArchiveCoverage from '../src/components/operationsAnalytics/OperationsArchiveCoverage.vue'
 import OperationsAudience from '../src/components/operationsAnalytics/OperationsAudience.vue'
 import OperationsDataTable from '../src/components/operationsAnalytics/OperationsDataTable.vue'
 import OperationsHistoryList from '../src/components/operationsAnalytics/OperationsHistoryList.vue'
+import OperationsPreferencesPanel from '../src/components/operationsAnalytics/OperationsPreferencesPanel.vue'
 import OperationsRoomCombinations from '../src/components/operationsAnalytics/OperationsRoomCombinations.vue'
 import OperationsUserRankings from '../src/components/operationsAnalytics/OperationsUserRankings.vue'
 import OperationsValueFlow from '../src/components/operationsAnalytics/OperationsValueFlow.vue'
@@ -68,6 +73,7 @@ const viewStubs = {
   VAutocomplete: rooms, VDateInput: dateInput, VListItem: roomAction, VBtn: button, VCard: container, VAlert: container,
   VProgressLinear: true, VIcon: true, VDivider: true, VChip: container, UserAvatar: true, ConfirmDialog: true,
 }
+const stageStubs = { ...viewStubs, VProgressCircular: true, VTooltip: { template: '<slot name="activator" :props="{}" />' } }
 
 function report(id: string, roomIds = scope.roomIds): OperationsAnalyticsReport
 {
@@ -126,6 +132,34 @@ afterEach(() =>
 
 describe('运营分析报表', () =>
 {
+  it('展示报表步骤及耗时，缺少步骤时保留整体进度', async () =>
+  {
+    const running = status('running', 'Running')
+    const wrapper = mount(OperationsArchiveCoverage, {
+      props: { status: { ...running, stages: [
+        { id: 'Preparing', state: 'Completed', progress: 100, elapsedMs: 2000 },
+        { id: 'Aggregating', state: 'Running', progress: 63 },
+        { id: 'Uploading', state: 'Pending' },
+        { id: 'Reporting', state: 'Pending' },
+      ] }, pending: true, roomIdentity: id => ({ name: id }) },
+      global: { plugins: [i18n], stubs: stageStubs },
+    })
+    mounted.push(wrapper)
+    expect(wrapper.findAll('button[data-stage-id]').map(stage => stage.attributes('data-stage-id')))
+      .toEqual(['Preparing', 'Aggregating', 'Uploading', 'Reporting'])
+    expect(wrapper.get('[data-stage-id="Aggregating"]').attributes('aria-label')).toContain('读取与汇总 · 运行中 · 63%')
+    expect(wrapper.text()).toContain('校验并发布')
+    expect(wrapper.find('v-progress-linear-stub').exists()).toBe(false)
+
+    await wrapper.get('button[data-stage-id="Preparing"]').trigger('click')
+    expect(wrapper.get('[data-stage-id="Preparing"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.text()).toContain('00:00:02')
+
+    await wrapper.setProps({ status: running })
+    expect(wrapper.find('[data-stage-id]').exists()).toBe(false)
+    expect(wrapper.get('v-progress-linear-stub').attributes('model-value')).toBe('60')
+  })
+
   it('使用默认日期和 Vuetify 日期字段，支持全选、清空并提交报表', async () =>
   {
     const catalog = Array.from({ length: 7 }, (_, index) => ({ id: String(index + 1), name: '主播 ' + index, streamerId: '10' }))
@@ -245,6 +279,7 @@ describe('运营分析报表', () =>
     api.lookup.mockResolvedValue({ uid, userName: '月光听众', rooms: [{ roomId: '1', metrics: paidMetrics },
       { roomId: '2', metrics: { ...paidMetrics, observedAmount: 0, payingUsers: 0 } }], interactionsByHour: {},
       metrics: paidMetrics, firstInteractionAtUtc: '2026-11-24T03:00:00Z' })
+    ai.status.mockResolvedValue(view)
     const footer = defineComponent({ props: { app: Boolean }, setup: (props, { slots }) => () => h('div', {
       'data-layout-footer': props.app,
     }, slots.default?.()) })
@@ -254,15 +289,14 @@ describe('运营分析报表', () =>
     const rankings = defineComponent({ emits: ['user'], setup: (_, { emit }) => () => h('button', {
       'data-ranked-user': '', onClick: () => emit('user', uid),
     }) })
-    const preferences = defineComponent({ props: ['uid'], emits: ['lookup'], setup: (props, { emit }) => () => h('button', {
-      'data-lookup-ai': props.uid ?? '', onClick: () => emit('lookup'),
-    }) })
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/operations-analytics', component: container }] })
     await router.push(`/operations-analytics?report=${loaded.reportId}`)
     const wrapper = mount(OperationsAnalyticsView, { attachTo: document.body, global: {
-      plugins: [i18n, router, createVuetify()], stubs: { ...viewStubs, VFooter: footer, VTextField: textField, VCardText: container,
+      plugins: [i18n, router, createVuetify({ components: { VBtn, VCheckboxBtn, VTab, VTabs } }), createPinia()],
+      stubs: { ...viewStubs, VBtn: false, VFooter: footer,
+        VTextField: textField, VCardText: container,
         OperationsReportOverview: true, OperationsAudience: true, OperationsValueFlow: true, OperationsUserRankings: rankings,
-        OperationsPreferencesPanel: preferences, OperationsDataTable: true, OperationsChartCard: true, OperationsMetricsBreakdown: true,
+        OperationsDataTable: true, OperationsChartCard: true, OperationsMetricsBreakdown: true,
       },
     } })
     mounted.push(wrapper)
@@ -272,7 +306,17 @@ describe('运营分析报表', () =>
     expect(toggle.attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('.operations-lookup-panel').exists()).toBe(false)
 
-    await toggle.trigger('click')
+    const preferences = wrapper.get('#operations-preferences')
+    expect(preferences.find('.preferences-user').exists()).toBe(false)
+    const person = preferences.findAll('[role="tab"]').find(tab => tab.text() === '单个用户')!
+    expect(person.attributes('disabled')).toBeUndefined()
+    await person.trigger('click')
+    expect(person.attributes('aria-selected')).toBe('true')
+    expect(ai.status).toHaveBeenCalledTimes(1)
+    expect(preferences.find('[aria-label="刷新 AI 状态"]').exists()).toBe(false)
+    const choose = preferences.get('.preferences-user button')
+    expect(choose.text()).toBe('选择用户')
+    await choose.trigger('click')
     const panel = wrapper.get('[data-layout-footer="true"] .operations-lookup-panel')
     expect(toggle.attributes('aria-controls')).toBe(panel.attributes('id'))
     const uidField = panel.get('input')
@@ -285,17 +329,22 @@ describe('运营分析报表', () =>
       '房间数2', '付费房间数1', '单房最高流水¥42.00', '观测流水¥42.00',
     ])
     expect(panel.getComponent(OperationsDataTable).props('rows').map(row => row[2])).toEqual(['100%', '0%'])
-    expect(wrapper.get('[data-lookup-ai]').attributes('data-lookup-ai')).toBe(uid)
+    expect(preferences.getComponent(AnalyticsUserIdentity).props('userId')).toBe(uid)
+    expect(ai.status).toHaveBeenLastCalledWith(loaded.reportId, uid, expect.any(AbortSignal))
 
     await uidField.trigger('keydown', { key: 'Escape' })
     expect(wrapper.find('.operations-lookup-panel').exists()).toBe(false)
-    expect(document.activeElement).toBe(toggle.element)
-    await wrapper.get('[data-lookup-ai]').trigger('click')
+    expect(document.activeElement).toBe(choose.element)
+    expect(choose.text()).toBe('更换用户')
+    await choose.trigger('click')
     expect(wrapper.get<HTMLInputElement>('.operations-lookup-panel input').element.value).toBe(uid)
     expect(wrapper.get('.operations-lookup-result').text()).toContain('月光听众')
     await wrapper.get('.operations-lookup-panel [aria-label="关闭"]').trigger('click')
     expect(wrapper.find('.operations-lookup-panel').exists()).toBe(false)
 
+    await toggle.trigger('click')
+    await wrapper.get('.operations-lookup-panel [aria-label="关闭"]').trigger('click')
+    expect(document.activeElement).toBe(toggle.element)
     await wrapper.get('[data-ranked-user]').trigger('click')
     await flushPromises()
     expect(wrapper.find('.operations-lookup-panel').exists()).toBe(true)
@@ -434,6 +483,28 @@ describe('运营分析报表', () =>
 
 describe('AI 偏好任务', () =>
 {
+  it('显示证据、分析、组装和发布步骤并可查看所选步骤的错误', async () =>
+  {
+    ai.status.mockResolvedValue({ ...view, job: { ...aiJob('preferences', 'Interrupted'), error: '分析已中断', stages: [
+      { id: 'Preparing', state: 'Completed', progress: 100, metrics: [] },
+      { id: 'Analyzing', state: 'Interrupted', progress: 25, error: '模型请求超时', metrics: [] },
+      { id: 'Summarizing', state: 'Skipped', metrics: [] },
+      { id: 'Reporting', state: 'Skipped', metrics: [] },
+    ] } })
+    const wrapper = mount(OperationsPreferencesPanel, {
+      props: { report: report('preferences-report'), roomIdentity: id => ({ name: id }) },
+      global: { plugins: [i18n, createPinia()], stubs: { ...stageStubs, VTabs: container, VTab: button } },
+    })
+    mounted.push(wrapper)
+    await flushPromises()
+    expect(wrapper.findAll('.stage-node-name').map(stage => stage.text())).toEqual(['准备证据', '分析', '组装结果', '发布'])
+    expect(wrapper.text()).toContain('分析已中断')
+    expect(wrapper.text()).not.toContain('模型请求超时')
+    await wrapper.get('button[data-stage-id="Analyzing"]').trigger('click')
+    expect(wrapper.get('[data-stage-id="Analyzing"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.text()).toContain('模型请求超时')
+  })
+
   it('保留归档修订前的偏好结果并限制历史快照生成', async () =>
   {
     ai.status.mockResolvedValue({ ...view, job: aiJob('saved', 'Completed') })
@@ -469,16 +540,21 @@ describe('AI 偏好任务', () =>
   it('群体与个人状态请求互斥，历史深链接不会串用最新的群体结果', async () =>
   {
     const group = deferred<OperationsAiStatus>()
-    const uid = ref<string>()
+    const uid = ref<string | null>()
     const link = ref<string>()
     const statusFor = (id: string) => ({ ...view, job: aiJob(id, 'Completed') })
     ai.status.mockReturnValueOnce(group.promise).mockResolvedValue(statusFor('person'))
     ai.job.mockResolvedValue(statusFor('history'))
     const { state } = useMounted(() => useOperationsAi(ref('r'), uid, link, vi.fn()))
-    uid.value = '12'
+    uid.value = null
     await flushPromises()
     expect(ai.status.mock.calls[0]?.[2].aborted).toBe(true)
     group.resolve(statusFor('group'))
+    await flushPromises()
+    expect(ai.status).toHaveBeenCalledTimes(1)
+    expect(state.job.value).toBeUndefined()
+    expect(state.loading.value).toBe(false)
+    uid.value = '12'
     await flushPromises()
     expect(state.job.value?.id).toBe('person')
     link.value = 'history'

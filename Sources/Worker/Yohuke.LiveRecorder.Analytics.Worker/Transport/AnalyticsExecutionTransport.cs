@@ -68,18 +68,23 @@ internal sealed class AnalyticsExecutionTransport(WorkerConnectionOptions option
     internal async Task PublishAsync(AnalyticsJobExecution job, string directory, string fileName, long bytesPerSecond)
     {
         var cancellationToken = job.Token;
+        job.StartStage("Uploading");
         var artifact = (await WorkerArtifactStore.CaptureAsync(directory, [fileName], cancellationToken)).Single();
+        await client.UploadFileAsync(job.Lease, Path.Combine(directory, fileName), "index", artifact.Length,
+            bytesPerSecond, cancellationToken, sent => job.ReportStage(100d * sent / artifact.Length));
+        job.FinishStage();
+
+        job.StartStage("Reporting");
         var upload = new OperationsAnalyticsIndexUpload
         {
             Fingerprint = job.Assignment.Fingerprint,
             Length = artifact.Length,
-            Sha256 = artifact.Sha256
+            Sha256 = artifact.Sha256,
+            Stages = job.Snapshot().Stages.Select(stage => new OperationsAnalyticsStage(stage.Id, stage.State, stage.Progress,
+                stage.StartedAtUtc, stage.FinishedAtUtc, stage.ElapsedMs, stage.ErrorCode)).ToArray()
         };
-        job.Report("Uploading", 0.75);
-        await client.UploadFileAsync(job.Lease, Path.Combine(directory, fileName), "index", upload.Length,
-            bytesPerSecond, cancellationToken, sent => job.Report("Uploading", 0.75 + 0.23 * sent / upload.Length));
-        job.Report("Reporting", 0.98);
         await client.PostJsonAsync(job.Lease, "complete", upload, cancellationToken, timeout: TimeSpan.FromMinutes(2), retries: 3);
+        job.FinishStage();
     }
 
     internal Task FinishAsync(WorkerTransferLease lease, WorkerJobResult result, CancellationToken cancellationToken) =>

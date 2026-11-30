@@ -13,6 +13,15 @@ export function taskStageProgress(stage: TaskStage): string
 export function taskStageLabel(id: string, taskType?: string): string
 {
   if (id === 'Encoding' && taskType === 'Clip') { return i18n.global.t('taskHistory.stages.Exporting') }
+  if (id === 'Reporting' && (taskType === 'BuildReport' || taskType === 'IndexSession'))
+  {
+    return i18n.global.t('taskHistory.stages.ValidatingPublication')
+  }
+  if (taskType === 'AudiencePreferences')
+  {
+    if (id === 'Preparing') { return i18n.global.t('taskHistory.stages.PreparingEvidence') }
+    if (id === 'Reporting') { return i18n.global.t('taskHistory.stages.Publishing') }
+  }
   const key = `taskHistory.stages.${id}`
   return i18n.global.te(key) ? i18n.global.t(key) : id
 }

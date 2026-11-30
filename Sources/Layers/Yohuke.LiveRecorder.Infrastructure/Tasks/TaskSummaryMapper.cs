@@ -95,7 +95,7 @@ internal static class TaskSummaryMapper
 
     internal static IReadOnlyList<TaskStageSummary> PublicAiStages(AiAnalysisJob job)
     {
-        if (job.State == "Queued" || job.Stages is not { Count: > 0 } snapshots)
+        if ((job.State == "Queued" && !job.AudienceCoordinator) || job.Stages is not { Count: > 0 } snapshots)
         {
             return [];
         }
@@ -103,6 +103,7 @@ internal static class TaskSummaryMapper
         var stages = snapshots.Select(snapshot => FromWorkerSnapshot(snapshot) with
         {
             Error = AiErrors.Describe(snapshot.ErrorCode),
+            ElapsedMs = job.AudienceCoordinator && snapshot.StartedAtUtc is null ? null : snapshot.ElapsedMs,
             Metrics = Metrics(snapshot.Activity, null, includeCurrentFile: false)
         }).ToArray();
         return ApplyTerminalState(stages, job.State);
@@ -176,7 +177,9 @@ internal static class TaskSummaryMapper
     private static IReadOnlyList<TaskStageSummary> AiStages(BsonDocument row, BsonDocument data)
     {
         var state = Text(row, "State") ?? "Queued";
-        if (state == "Queued")
+        var snapshots = data.GetValue("Stages", BsonNull.Value) as BsonArray;
+        var audienceRoot = Bool(data, "AudienceCoordinator");
+        if (state == "Queued" && !audienceRoot)
         {
             return [];
         }
@@ -187,10 +190,13 @@ internal static class TaskSummaryMapper
         Add(metrics, "toolCalls", Number(data, "ToolCalls"));
         Add(metrics, "completedSegments", Number(data, "CompletedSegments"));
         Add(metrics, "totalSegments", Number(data, "TotalSegments"));
-        if (data.GetValue("Stages", BsonNull.Value) is BsonArray snapshots && snapshots.Count > 0)
+        if (snapshots is { Count: > 0 })
         {
-            return WorkerStages(row, data).Select(stage => stage.Id == "Analyzing"
-                ? stage with { Metrics = stage.Metrics.Concat(metrics).ToArray() } : stage).ToArray();
+            return WorkerStages(row, data).Select(stage => stage with
+            {
+                ElapsedMs = audienceRoot && stage.StartedAtUtc is null ? null : stage.ElapsedMs,
+                Metrics = stage.Id == "Analyzing" ? stage.Metrics.Concat(metrics).ToArray() : stage.Metrics
+            }).ToArray();
         }
         return [new()
         {

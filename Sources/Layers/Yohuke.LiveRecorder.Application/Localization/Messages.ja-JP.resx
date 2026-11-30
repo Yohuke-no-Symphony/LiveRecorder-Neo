@@ -219,6 +219,7 @@
   <data name="AI_PROVIDER_REJECTED" xml:space="preserve"><value>AI サービスがリクエストを拒否しました（HTTP {0}）。API URL、モデル、キー、利用枠を確認してください。</value></data>
   <data name="AI_REQUEST_FAILED" xml:space="preserve"><value>AI リクエストに失敗しました。サービス設定を確認して再試行してください。</value></data>
   <data name="AI_NETWORK_UNKNOWN" xml:space="preserve"><value>AI 接続が切断され、完全な応答を受信できませんでした。</value></data>
+  <data name="AI_CONNECT_TIMEOUT" xml:space="preserve"><value>AI Worker が AI サービスへの接続中にタイムアウトしました。ネットワークやプロキシの設定を確認してください。</value></data>
   <data name="AI_REQUEST_TIMEOUT" xml:space="preserve"><value>AI サービスからの応答データを待機中にタイムアウトしました。</value></data>
   <data name="AI_RESPONSE_INTERRUPTED" xml:space="preserve"><value>AI 応答の転送が中断され、完全な結果を受信できませんでした。</value></data>
   <data name="AI_RESPONSE_INVALID" xml:space="preserve"><value>AI サービスから無効な応答が返されました。</value></data>

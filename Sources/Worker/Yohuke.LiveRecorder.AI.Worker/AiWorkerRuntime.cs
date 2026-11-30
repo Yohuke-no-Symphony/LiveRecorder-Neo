@@ -29,7 +29,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
     private string? configurationError;
     private readonly WorkerCapabilities capabilities = new()
     {
-        AiExecutionVersion = 2, OperatingSystem = RuntimeInformation.OSDescription,
+        AiExecutionVersion = AiAudiencePreferencesInput.SECTION_EXECUTION_VERSION, OperatingSystem = RuntimeInformation.OSDescription,
         Architecture = RuntimeInformation.ProcessArchitecture.ToString(), ToolVersion = typeof(AiWorkerRuntime).Assembly.GetName().Version?.ToString() ?? "1"
     };
 
@@ -118,8 +118,15 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
                                     }
                                 });
                                 recoveries.Remove(recovery.JobId);
-                                WriteLog(recovery.Disposition == "Completed" ? "The coordinator confirmed the AI job had already finished."
-                                    : "AI recovery was rejected; no model request was repeated.", "Warning", recovery.JobId, recovery.Attempt);
+                                var message = recovery.State switch
+                                {
+                                    "Cancelled" => "The coordinator confirmed the AI job was cancelled.",
+                                    "Cancelling" => "The coordinator requested cancellation of the AI job.",
+                                    _ when recovery.Disposition == "Completed" => "The coordinator confirmed the AI job had already finished.",
+                                    _ => "AI recovery was rejected; no model request was repeated."
+                                };
+                                var level = recovery.Disposition == "Completed" || recovery.State == "Cancelling" ? "Information" : "Warning";
+                                WriteLog(message, level, recovery.JobId, recovery.Attempt);
                             }
                         }
                         foreach (var assignment in state.AiAssignments)
@@ -292,6 +299,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
             {
                 throw new InvalidDataException("The AI execution specification has a different identity.");
             }
+            checkpoint.IsAudienceSection = specification.AudienceInput?.Section is not null;
             if (!recovering || store.Read().Execution.SessionId.Length == 0 && store.Read().Execution.ModelRequests == 0)
             {
                 store.Update(value =>
@@ -348,6 +356,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
             if (recovering)
             {
                 job = checkpoint.PrepareRecovery(specification);
+                await checkpoint.FlushRecoveredSettlementAsync(token);
             }
             using var http = new HttpClient(providerHandlerFactory?.Invoke()
                 ?? new SocketsHttpHandler
@@ -357,7 +366,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
                 });
             http.Timeout = Timeout.InfiniteTimeSpan;
             var client = new JournaledAiChatClient(new OpenAiCompatibleChatClient(http), store, running.Lease,
-                () => workspace.EnsureSpace(limits, 0));
+                () => workspace.EnsureSpace(limits, 0), checkpoint.IsAudienceSection);
             running.Stage = "Analyzing";
             if (assignment.IsConnectionTest)
             {
@@ -388,7 +397,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
                 WriteLog("The retained AI response did not match the restored request; no model call was repeated.", "Error", assignment.JobId, assignment.Attempt);
                 return;
             }
-            if (running.Lease.ReportOnly && job is not null && !job.RequestInFlight)
+            if (running.Lease.ReportOnly && !checkpoint.IsAudienceSection && job is not null && !job.RequestInFlight)
             {
                 job.State = job.Result.Topics.Count + job.Result.LiveMarkers.Count > 0 ? "Partial" : "Interrupted";
                 job.ErrorCode = "AI_PROCESS_INTERRUPTED";

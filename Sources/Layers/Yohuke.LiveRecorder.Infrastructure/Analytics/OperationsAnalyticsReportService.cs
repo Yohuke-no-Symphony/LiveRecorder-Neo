@@ -159,10 +159,12 @@ public sealed class OperationsAnalyticsReportService
         return (job, await ReadReportAsync(job, cancellationToken));
     }
 
-    internal async Task RequireVersionAsync(string id, string ownerId, string fingerprint, CancellationToken cancellationToken)
+    internal async Task RequireVersionAsync(string id, string ownerId, string fingerprint, CancellationToken cancellationToken,
+        string? artifactSha256 = null)
     {
         var job = await RequireOwnedAsync(id, ownerId, cancellationToken);
-        if (job.State != "Completed" || job.Fingerprint != fingerprint || !indexes.HasIndex(job))
+        if (job.State != "Completed" || job.Fingerprint != fingerprint ||
+            artifactSha256 is not null && job.IndexSha256 != artifactSha256 || !indexes.HasIndex(job))
         {
             throw new InfrastructureException(MessageCode.OPERATIONS_ANALYTICS_REPORT_STALE, 409);
         }
@@ -233,12 +235,16 @@ public sealed class OperationsAnalyticsReportService
         }
     }
 
-    private Task MarkStaleAsync(OperationsAnalyticsJob job, CancellationToken cancellationToken) =>
-        Jobs.UpdateOneAsync(value => value.Id == job.Id && value.Fingerprint == job.Fingerprint &&
+    private async Task MarkStaleAsync(OperationsAnalyticsJob job, CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        job.Stages = OperationsAnalyticsStages.Close(job.Stages, "Interrupted", now);
+        await Jobs.UpdateOneAsync(value => value.Id == job.Id && value.Fingerprint == job.Fingerprint && value.Attempt == job.Attempt &&
             (value.State == "Queued" || value.State == "Running"),
             Updates.Set(value => value.State, "Stale").Set(value => value.LeaseUntilUtc, null)
-                .Set(value => value.LeaseTokenHash, null).Set(value => value.FinishedAtUtc, timeProvider.GetUtcNow().UtcDateTime),
+                .Set(value => value.LeaseTokenHash, null).Set(value => value.FinishedAtUtc, now).Set(value => value.Stages, job.Stages),
             cancellationToken: cancellationToken);
+    }
 
     internal async Task PreparePendingAsync(CancellationToken cancellationToken)
     {
@@ -413,7 +419,10 @@ public sealed class OperationsAnalyticsReportService
 
     private static OperationsAnalyticsReportStatus Status(OperationsAnalyticsJob job, string status, double progress,
         OperationsAnalyticsReport? report = null) =>
-        new(job.Id, status, progress, report?.Coverage ?? job.ReportCoverage, report, job.ErrorCode, job.ReportQuery, job.ReportRooms);
+        new(job.Id, status, progress, report?.Coverage ?? job.ReportCoverage, report, job.ErrorCode, job.ReportQuery, job.ReportRooms)
+        {
+            Stages = OperationsAnalyticsStages.Public(job.Stages)
+        };
 
     private async Task<OperationsAnalyticsReport> ReadReportAsync(OperationsAnalyticsJob job, CancellationToken cancellationToken)
     {

@@ -216,6 +216,60 @@ public sealed class AiNodeExecutionTests
         Assert.Equal(100, settled.PromptTokens);
     }
 
+    [Fact]
+    public async Task RecoveryConfirmsCancellationOnlyAfterValidatingTheLease()
+    {
+        await using var fixture = await AiMongoFixture.CreateAsync();
+        var session = await fixture.SeedAsync();
+        await fixture.Service().CreateAsync(session.Id, "user", false, CancellationToken.None);
+        var worker = await fixture.RegisterNodeAsync();
+        var assignment = Assert.Single((await fixture.Scheduler.HeartbeatAsync(worker.Id, Heartbeat(worker), CancellationToken.None)).AiAssignments);
+        var request = new WorkerJobRecoveryRequest
+        {
+            JobId = assignment.JobId, Attempt = assignment.Attempt, LeaseToken = assignment.LeaseToken,
+            NextLeaseToken = Guid.NewGuid().ToString("N")
+        };
+        await fixture.Jobs.UpdateOneAsync(value => value.Id == assignment.JobId,
+            Builders<AiAnalysisJob>.Update.Set(value => value.CancelRequested, true));
+
+        var cancelling = await fixture.Execution.RecoverAsync(worker.Id, request, null, CancellationToken.None);
+        Assert.Equal("Rejected", cancelling.Disposition);
+        Assert.Equal("Cancelling", cancelling.State);
+        var unauthorized = await fixture.Execution.RecoverAsync(worker.Id, request with { LeaseToken = "invalid" }, null, CancellationToken.None);
+        Assert.Equal("Rejected", unauthorized.Disposition);
+        Assert.Empty(unauthorized.State);
+
+        await fixture.Execution.MaintainAsync(CancellationToken.None);
+        var cancelled = await fixture.Execution.RecoverAsync(worker.Id, request, null, CancellationToken.None);
+        Assert.Equal("Completed", cancelled.Disposition);
+        Assert.Equal("Cancelled", cancelled.State);
+    }
+
+    [Fact]
+    public async Task SettledAudienceInterruptionIsAlreadyTerminalForRecovery()
+    {
+        await using var fixture = await AiMongoFixture.CreateAsync();
+        var session = await fixture.SeedAsync();
+        await fixture.Service().CreateAsync(session.Id, "user", false, CancellationToken.None);
+        var worker = await fixture.RegisterNodeAsync();
+        var assignment = Assert.Single((await fixture.Scheduler.HeartbeatAsync(worker.Id, Heartbeat(worker), CancellationToken.None)).AiAssignments);
+        await fixture.Jobs.UpdateOneAsync(value => value.Id == assignment.JobId,
+            Builders<AiAnalysisJob>.Update.Set(value => value.Purpose, AiJobPurposes.AUDIENCE_PREFERENCES)
+                .Set(value => value.AudienceParentId, "finished-report")
+                .Set(value => value.State, "Interrupted").Set(value => value.ErrorCode, "AI_REQUEST_TIMEOUT"));
+
+        var result = await fixture.Execution.RecoverAsync(worker.Id, new()
+        {
+            JobId = assignment.JobId, Attempt = assignment.Attempt, LeaseToken = assignment.LeaseToken,
+            NextLeaseToken = Guid.NewGuid().ToString("N")
+        }, null, CancellationToken.None);
+
+        Assert.Equal("Completed", result.Disposition);
+        Assert.Equal("Interrupted", result.State);
+        var saved = await fixture.Jobs.Find(value => value.Id == assignment.JobId).SingleAsync();
+        Assert.Equal("AI_REQUEST_TIMEOUT", saved.ErrorCode);
+    }
+
     private static async Task<TranscodeWorker> RegisterAsync(TranscodeWorkerService workers, AiMongoFixture fixture)
     {
         var created = await workers.CreateAsync("AI test", "AI", CancellationToken.None);
