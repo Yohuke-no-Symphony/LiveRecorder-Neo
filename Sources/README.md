@@ -23,6 +23,21 @@ pnpm dev
 
 前后端使用相同主机名与协议。更换前端端口时，同步修改服务端 `appsettings.Development.json` 中的 `WebUI:DevelopmentOrigins`。开发环境的 OAuth 回调地址为 `http://127.0.0.1:5784/oauth/callback/提供方标识`。
 
+### 本机 Debug Worker
+
+启动本机 Debug Server 并完成安装后，在仓库根目录用 PowerShell 7.4 或更高版本启动 Worker。
+
+```powershell
+pwsh ./scripts/start-debug-workers.ps1 -Kind AI
+pwsh ./scripts/start-debug-workers.ps1 -All
+```
+
+`-Kind` 接受 `Transcoding`、`Clipping`、`Recording`、`AI` 或 `Analytics`，`-All` 同时启动五种。HTTP 地址默认是 `http://127.0.0.1:4784`，可用 `-ServerUrl` 指定其他本机地址。控制通道使用 Debug 默认的 `127.0.0.1:4790`，TCP 不启用 TLS。
+
+首次缺少 Worker 登记时，输入一次管理员邮箱和密码。脚本创建 `local-debug-<Kind>`，按 Server 地址和类型将带凭据的 `settings.json` 及缓存放在 Git 忽略的 `Artifacts/debug-workers/` 下。再次启动会复用原 Worker ID 和配置。如果主站已有同名登记而本地配置丢失，需恢复对应的 `settings.json`。
+
+按 Ctrl+C 停止本次启动的 Worker。主站保留登记并将节点显示为离线，本地配置和缓存可用于下次启动。
+
 ## 发布
 
 从仓库根目录执行：
