@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.SignalR;
-using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Auth;
+using Yohuke.LiveRecorder.Domain;
 
 namespace Yohuke.LiveRecorder.Server.Realtime;
 

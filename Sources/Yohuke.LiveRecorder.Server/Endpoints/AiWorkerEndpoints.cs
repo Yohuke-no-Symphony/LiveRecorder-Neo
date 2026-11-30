@@ -53,11 +53,11 @@ public static class AiWorkerEndpoints
     private static string WorkerId(HttpContext http) => http.Request.Headers["X-Worker-Id"].ToString();
 
     private static int Attempt(HttpContext http) => int.TryParse(http.Request.Headers["X-Ai-Attempt"], NumberStyles.None,
-        CultureInfo.InvariantCulture, out var attempt) && attempt > 0 ? attempt : throw new InfrastructureException("Invalid AI execution attempt.", 400);
+        CultureInfo.InvariantCulture, out var attempt) && attempt > 0 ? attempt : throw new InfrastructureException("Invalid AI execution attempt.");
 
     private static string Token(HttpContext http)
     {
         var token = http.Request.Headers["X-Ai-Lease-Token"].ToString();
-        return token.Length is > 0 and <= 256 ? token : throw new InfrastructureException("Invalid AI execution lease.", 400);
+        return token.Length is > 0 and <= 256 ? token : throw new InfrastructureException("Invalid AI execution lease.");
     }
 }

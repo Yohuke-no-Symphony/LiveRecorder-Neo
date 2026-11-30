@@ -1,18 +1,20 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 using Yohuke.LiveRecorder.Application;
-using Yohuke.LiveRecorder.Application.Auth;
 using Yohuke.LiveRecorder.Application.AI;
+using Yohuke.LiveRecorder.Application.Auth;
 using Yohuke.LiveRecorder.Application.Library;
+using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Domain.Localization;
-using Yohuke.LiveRecorder.Application.Localization;
-using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.AI;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
+using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Tasks;
-using Yohuke.LiveRecorder.Server.Configuration;
+using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 using Yohuke.LiveRecorder.Server.Bandwidth;
+using Yohuke.LiveRecorder.Server.Configuration;
 using Yohuke.LiveRecorder.Server.Contracts;
 using HttpJsonOptions = Microsoft.AspNetCore.Http.Json.JsonOptions;
 
@@ -149,7 +151,7 @@ public static class ManagementEndpoints
     {
         try
         {
-            Yohuke.LiveRecorder.Infrastructure.Transcoding.TranscodingSettingsPolicy.Validate(settings.Transcoding);
+            TranscodingSettingsPolicy.Validate(settings.Transcoding);
         }
         catch (ArgumentException)
         {
@@ -207,7 +209,7 @@ public static class ManagementEndpoints
 
         foreach (var provider in settings.OAuthProviders.Where(x => x.Enabled))
         {
-            if (!System.Text.RegularExpressions.Regex.IsMatch(provider.Id, "^[a-zA-Z0-9_-]{1,50}$") ||
+            if (!Regex.IsMatch(provider.Id, "^[a-zA-Z0-9_-]{1,50}$") ||
                 new[] { provider.AuthorizationEndpoint, provider.TokenEndpoint, provider.UserInfoEndpoint }.Any(x =>
                     !Uri.TryCreate(x, UriKind.Absolute, out var uri) ||
                     (uri.Scheme != "https" && !(uri.Scheme == "http" && uri.IsLoopback))))

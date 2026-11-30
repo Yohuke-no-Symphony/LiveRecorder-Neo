@@ -1,8 +1,9 @@
-using System.Security.Claims;
 using System.Globalization;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Mvc;
 using Yohuke.LiveRecorder.Application;
-using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Application.Auth;
+using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Application.Tasks;
 using Yohuke.LiveRecorder.Infrastructure.Recording;
 using Yohuke.LiveRecorder.Infrastructure.Tasks;
@@ -62,7 +63,7 @@ public static class TaskHistoryEndpoints
             NoStore(http);
             return Results.Ok(await tasks.GetAsync(kind, id, Viewer(http), administration, ct));
         });
-        api.MapDelete("/{kind}/{id}", async (string kind, string id, [Microsoft.AspNetCore.Mvc.FromBody] TaskHistoryDeleteRequest request,
+        api.MapDelete("/{kind}/{id}", async (string kind, string id, [FromBody] TaskHistoryDeleteRequest request,
             HttpContext http, TaskHistoryService tasks, CancellationToken ct) =>
         {
             await tasks.DeleteAsync(kind, id, request, Viewer(http), administration, ct);

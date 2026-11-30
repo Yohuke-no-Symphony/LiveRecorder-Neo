@@ -1,5 +1,5 @@
-using Yohuke.LiveRecorder.Application.Auth;
 using System.Security.Claims;
+using Yohuke.LiveRecorder.Application.Auth;
 using Yohuke.LiveRecorder.Infrastructure.Library;
 using Yohuke.LiveRecorder.Server.Contracts;
 

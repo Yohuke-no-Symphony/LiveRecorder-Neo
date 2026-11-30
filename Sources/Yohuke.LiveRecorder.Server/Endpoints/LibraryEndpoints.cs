@@ -1,4 +1,3 @@
-using Yohuke.LiveRecorder.Application.Localization;
 using System.Security.Claims;
 using System.Text.RegularExpressions;
 using MongoDB.Bson;
@@ -7,6 +6,7 @@ using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Auth;
 using Yohuke.LiveRecorder.Application.Bilibili;
 using Yohuke.LiveRecorder.Application.Library;
+using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Application.Media;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
@@ -17,6 +17,7 @@ using Yohuke.LiveRecorder.Infrastructure.Library;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 using Yohuke.LiveRecorder.Infrastructure.Playback;
 using Yohuke.LiveRecorder.Infrastructure.Storage;
+using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 using Yohuke.LiveRecorder.Server.Bandwidth;
 using Yohuke.LiveRecorder.Server.Contracts;
 using Yohuke.LiveRecorder.Server.Localization;
@@ -119,7 +120,7 @@ public static class LibraryEndpoints
             return window is null ? Results.NoContent() : Results.Ok(window);
         });
         viewing.MapMethods("/sessions/{id}/renditions/{segmentId}/{renditionId}/{fileName}", [HttpMethods.Get, HttpMethods.Head],
-            async (string id, string segmentId, string renditionId, string fileName, Yohuke.LiveRecorder.Infrastructure.Transcoding.TranscodingCoordinator transcoding, CancellationToken ct) =>
+            async (string id, string segmentId, string renditionId, string fileName, TranscodingCoordinator transcoding, CancellationToken ct) =>
             {
                 var asset = await transcoding.ResolveRenditionAssetAsync(id, segmentId, renditionId, fileName, ct);
                 return new MediaFileResult(asset.Path, fileName == "index.m3u8" ? "application/vnd.apple.mpegurl" : "video/mp4",

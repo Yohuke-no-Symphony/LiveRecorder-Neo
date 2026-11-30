@@ -5,8 +5,8 @@ using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Auth;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
-using Yohuke.LiveRecorder.Server.Contracts;
 using Yohuke.LiveRecorder.Server.Configuration;
+using Yohuke.LiveRecorder.Server.Contracts;
 
 namespace Yohuke.LiveRecorder.Server.Endpoints;
 
