@@ -23,13 +23,13 @@ Use the repository [quick start](../../../README.md#快速部署) for the releas
 
    ```sh
    chmod +x ./Yohuke.LiveRecorder.Server
-   ./Yohuke.LiveRecorder.Server --urls http://127.0.0.1:4784 --config '/absolute/path/to/settings.json' --TranscodingControl:Enabled false
+   ./Yohuke.LiveRecorder.Server --urls http://127.0.0.1:9089 --config '/absolute/path/to/settings.json' --TranscodingControl:Enabled false
    ```
 
    On Windows, use PowerShell.
 
    ```powershell
-   .\Yohuke.LiveRecorder.Server.exe --urls http://127.0.0.1:4784 --config 'C:\path\to\settings.json' --TranscodingControl:Enabled false
+   .\Yohuke.LiveRecorder.Server.exe --urls http://127.0.0.1:9089 --config 'C:\path\to\settings.json' --TranscodingControl:Enabled false
    ```
 
    Replace the settings path with the one verified on the target. Use a free web port or keep the existing deployment port. For a server, give the user a browser URL they can open through a private connection, a forwarded port, or the configured HTTPS site. The server's loopback address is only reachable on the server itself.

@@ -19,10 +19,10 @@ describe('服务器地址', () =>
   it('开发环境直接访问指定后端端口', () =>
   {
     vi.stubEnv('DEV', true)
-    vi.stubEnv('VITE_API_BASE_URL', 'http://127.0.0.1:4784/')
-    expect(getServerUrl('/api/auth/me')).toBe('http://127.0.0.1:4784/api/auth/me')
-    expect(getServerUrl('api/sessions?take=20')).toBe('http://127.0.0.1:4784/api/sessions?take=20')
-    expect(getServerUrl('/hubs/status')).toBe('http://127.0.0.1:4784/hubs/status')
+    vi.stubEnv('VITE_API_BASE_URL', 'http://127.0.0.1:9089/')
+    expect(getServerUrl('/api/auth/me')).toBe('http://127.0.0.1:9089/api/auth/me')
+    expect(getServerUrl('api/sessions?take=20')).toBe('http://127.0.0.1:9089/api/sessions?take=20')
+    expect(getServerUrl('/hubs/status')).toBe('http://127.0.0.1:9089/hubs/status')
   })
 
   it('开发地址未配置时使用当前站点', () =>
@@ -35,7 +35,7 @@ describe('服务器地址', () =>
   it('发布环境始终使用当前站点的协议、域名与端口', () =>
   {
     vi.stubEnv('DEV', false)
-    vi.stubEnv('VITE_API_BASE_URL', 'http://127.0.0.1:4784')
+    vi.stubEnv('VITE_API_BASE_URL', 'http://127.0.0.1:9089')
     expect(getServerUrl('/api/auth/me')).toBe('https://library.example:8443/api/auth/me')
   })
 

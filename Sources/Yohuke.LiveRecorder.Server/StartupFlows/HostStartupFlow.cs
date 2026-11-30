@@ -22,7 +22,7 @@ internal static class HostStartupFlow
         }
         if (builder.Environment.IsDevelopment() && string.IsNullOrEmpty(builder.Configuration["urls"]))
         {
-            builder.WebHost.UseUrls("http://127.0.0.1:4784");
+            builder.WebHost.UseUrls("http://127.0.0.1:9089");
         }
         var developmentOrigins = builder.Environment.IsDevelopment()
             ? builder.Configuration.GetSection("WebUI:DevelopmentOrigins").Get<string[]>() ?? []

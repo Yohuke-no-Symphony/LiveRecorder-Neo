@@ -77,12 +77,12 @@
 
    ```sh
    chmod +x ./Yohuke.LiveRecorder.Server
-   ./Yohuke.LiveRecorder.Server --urls http://0.0.0.0:4784 --config ./settings.json
+   ./Yohuke.LiveRecorder.Server --urls http://0.0.0.0:9089 --config ./settings.json
    ```
 
    Windows 跳过 `chmod`，使用 `.\Yohuke.LiveRecorder.Server.exe`，参数相同。
 
-4. 访问 `http://服务器地址:4784`，填写终端输出的安装令牌，按向导创建管理员、选择数据与录像目录、连接 MongoDB。登录后添加 B 站账号和直播间，开启录制。
+4. 访问 `http://服务器地址:9089`，填写终端输出的安装令牌，按向导创建管理员、选择数据与录像目录、连接 MongoDB。登录后添加 B 站账号和直播间，开启录制。
 
 对外使用时配置 HTTPS 反向代理；代理设置、备份和迁移见[部署与配置](Sources/README.md#部署与配置)。
 

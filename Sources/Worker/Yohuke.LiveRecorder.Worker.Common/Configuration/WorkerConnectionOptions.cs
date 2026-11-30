@@ -2,7 +2,7 @@ namespace Yohuke.LiveRecorder.Transcoding.Worker.Configuration;
 
 internal sealed record WorkerConnectionOptions
 {
-    public string ApiBaseUrl { get; set; } = "https://localhost:4784";
+    public string ApiBaseUrl { get; set; } = "http://localhost:9089";
     public string ControlHost { get; set; } = "localhost";
     public int ControlPort { get; set; } = 4790;
     public bool ControlUseTls { get; set; } = true;

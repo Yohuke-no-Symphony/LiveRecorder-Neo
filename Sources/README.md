@@ -8,7 +8,7 @@
 
 ```sh
 git submodule update --init --recursive
-dotnet run --project Sources/Yohuke.LiveRecorder.Server -- --urls http://127.0.0.1:4784 --config /绝对路径/settings.json
+dotnet run --project Sources/Yohuke.LiveRecorder.Server -- --urls http://127.0.0.1:9089 --config /绝对路径/settings.json
 ```
 
 另开终端启动前端：
@@ -19,7 +19,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-访问 `http://127.0.0.1:5784`，首次使用按安装向导完成配置。后端地址默认是 `http://127.0.0.1:4784`；需要修改时，在 `Sources/WebUI/.env.development.local` 设置 `VITE_API_BASE_URL` 并重启前端。
+访问 `http://127.0.0.1:5784`，首次使用按安装向导完成配置。后端地址默认是 `http://127.0.0.1:9089`；需要修改时，在 `Sources/WebUI/.env.development.local` 设置 `VITE_API_BASE_URL` 并重启前端。
 
 前后端使用相同主机名与协议。更换前端端口时，同步修改服务端 `appsettings.Development.json` 中的 `WebUI:DevelopmentOrigins`。开发环境的 OAuth 回调地址为 `http://127.0.0.1:5784/oauth/callback/提供方标识`。
 
@@ -32,7 +32,7 @@ pwsh ./scripts/start-debug-workers.ps1 -Kind AI
 pwsh ./scripts/start-debug-workers.ps1 -All
 ```
 
-`-Kind` 接受 `Transcoding`、`Clipping`、`Recording`、`AI` 或 `Analytics`，`-All` 同时启动五种。HTTP 地址默认是 `http://127.0.0.1:4784`，可用 `-ServerUrl` 指定其他本机地址。控制通道使用 Debug 默认的 `127.0.0.1:4790`，TCP 不启用 TLS。
+`-Kind` 接受 `Transcoding`、`Clipping`、`Recording`、`AI` 或 `Analytics`，`-All` 同时启动五种。HTTP 地址默认是 `http://127.0.0.1:9089`，可用 `-ServerUrl` 指定其他本机地址。控制通道使用 Debug 默认的 `127.0.0.1:4790`，TCP 不启用 TLS。
 
 首次缺少 Worker 登记时，输入一次管理员邮箱和密码。脚本创建 `local-debug-<Kind>`，按 Server 地址和类型将带凭据的 `settings.json` 及缓存放在 Git 忽略的 `Artifacts/debug-workers/` 下。再次启动会复用原 Worker ID 和配置。如果主站已有同名登记而本地配置丢失，需恢复对应的 `settings.json`。
 
@@ -59,7 +59,7 @@ pwsh ./release.ps1 --all --version 1.2.3
 在发布目录运行，确保运行账户可以写入设置文件、数据目录和录像目录：
 
 ```sh
-./Yohuke.LiveRecorder.Server --urls http://127.0.0.1:4784 --config /var/lib/live-recorder/settings.json
+./Yohuke.LiveRecorder.Server --urls http://127.0.0.1:9089 --config /var/lib/live-recorder/settings.json
 ```
 
 Windows 使用 `Yohuke.LiveRecorder.Server.exe`。首次启动会在终端输出安装令牌；安装向导配置管理员、MongoDB、存储目录及媒体工具。全新安装使用空数据库，恢复实例使用原数据库与已有管理员账号。

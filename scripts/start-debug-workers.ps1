@@ -9,7 +9,7 @@ param(
     [Parameter(ParameterSetName = 'All', Mandatory)]
     [switch]$All,
 
-    [uri]$ServerUrl = 'http://127.0.0.1:4784'
+    [uri]$ServerUrl = 'http://127.0.0.1:9089'
 )
 
 Set-StrictMode -Version Latest
@@ -192,7 +192,7 @@ function Build-Worker
 if (-not $ServerUrl.IsAbsoluteUri -or -not $ServerUrl.IsLoopback -or $ServerUrl.Scheme -notin @('http', 'https') -or
     $ServerUrl.AbsolutePath -ne '/' -or $ServerUrl.UserInfo -or $ServerUrl.Query -or $ServerUrl.Fragment)
 {
-    throw '请为 -ServerUrl 指定本机环回 HTTP 或 HTTPS 地址，例如 http://127.0.0.1:4784。'
+    throw '请为 -ServerUrl 指定本机环回 HTTP 或 HTTPS 地址，例如 http://127.0.0.1:9089。'
 }
 
 $workerKinds = @('Transcoding', 'Clipping', 'Recording', 'AI', 'Analytics')

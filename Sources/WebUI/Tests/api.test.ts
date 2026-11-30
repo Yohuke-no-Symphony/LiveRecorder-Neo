@@ -10,7 +10,7 @@ beforeEach(() =>
   i18n.global.locale.value = 'zh-CN'
   vi.stubGlobal('window', { location: { origin: 'http://127.0.0.1:5784' } })
   vi.stubEnv('DEV', true)
-  vi.stubEnv('VITE_API_BASE_URL', 'http://127.0.0.1:4784')
+  vi.stubEnv('VITE_API_BASE_URL', 'http://127.0.0.1:9089')
 })
 
 afterEach(() =>
@@ -45,7 +45,7 @@ describe('API 请求', () =>
     setCsrfToken('csrf-test')
     expect(await post('jobs', { kind: 'Clip' })).toEqual({ id: 'clip-1' })
     const [path, options] = fetcher.mock.calls[0]!
-    expect(path).toBe('http://127.0.0.1:4784/api/jobs')
+    expect(path).toBe('http://127.0.0.1:9089/api/jobs')
     expect(options.credentials).toBe('include')
     expect((options.headers as Headers).get('X-CSRF-TOKEN')).toBe('csrf-test')
     expect(JSON.parse(options.body)).toEqual({ kind: 'Clip' })
