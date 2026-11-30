@@ -13,6 +13,11 @@ export interface OperationsRoomIdentity
 
 export type DataRow = readonly (string | readonly OperationsRoomIdentity[])[]
 
+export function chartRoomTooltipTitle(room: OperationsRoomIdentity)
+{
+  return { text: room.name, avatarUrl: room.avatarUrl, badge: true }
+}
+
 export function chartRoomBadges(rooms: Iterable<readonly [string, OperationsRoomIdentity]>, color: string, background: string)
 {
   const rich: Record<string, object> = {

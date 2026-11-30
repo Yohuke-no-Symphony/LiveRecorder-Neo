@@ -5,6 +5,7 @@ namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 internal sealed class OperationsAnalyticsRankings
 {
     private const int PAGE_SIZE = 50;
+    private const int ROOM_COUNT_CAP = 4;
 
     private static readonly IReadOnlyDictionary<string, Func<OperationsAnalyticsRankingItem, decimal>> Values =
         new Dictionary<string, Func<OperationsAnalyticsRankingItem, decimal>>(StringComparer.Ordinal)
@@ -17,8 +18,16 @@ internal sealed class OperationsAnalyticsRankings
             [OperationsAnalyticsRankingQuery.GUARD] = user => user.GuardAmount
         };
 
+    private static readonly (string Method, Func<OperationsAnalyticsRankingItem, decimal> Amount)[] PaymentCategories =
+    [
+        ("SuperChat", user => user.SuperChatAmount),
+        ("Gift", user => user.GiftAmount),
+        ("Guard", user => user.GuardAmount)
+    ];
+
     private readonly Dictionary<string, OperationsAnalyticsRankingItem[]> orders = new(StringComparer.Ordinal);
     private readonly OperationsAnalyticsRankPercentiles[] percentiles;
+    private readonly OperationsAnalyticsValueInsights valueInsights;
 
     internal OperationsAnalyticsRankings(IReadOnlyCollection<OperationsAnalyticsRankingItem> users, CancellationToken cancellationToken)
     {
@@ -36,7 +45,8 @@ internal sealed class OperationsAnalyticsRankings
             CalculatePercentiles(OperationsAnalyticsRankingQuery.INTERACTIONS, users.Count),
             CalculatePercentiles(OperationsAnalyticsRankingQuery.ROOMS, users.Count)
         ];
-        EstimatedBytes = 256L + 512L * users.Count + 160L * users.Sum(user => (long)user.RoomCount);
+        valueInsights = CalculateValueInsights(users, cancellationToken);
+        EstimatedBytes = 2048L + 512L * users.Count + 160L * users.Sum(user => (long)user.RoomCount);
     }
 
     internal long EstimatedBytes { get; }
@@ -79,11 +89,48 @@ internal sealed class OperationsAnalyticsRankings
             }
             total++;
         }
-        return new(items.ToArray(), query.Page, PAGE_SIZE, total, percentiles);
+        return new(items.ToArray(), query.Page, PAGE_SIZE, total, percentiles) { ValueInsights = valueInsights };
     }
 
     private static long Interactions(OperationsAnalyticsMetrics metrics) =>
         checked(metrics.DanmuCount + metrics.GiftCount + metrics.SuperChatCount + metrics.GuardCount + metrics.RedPocketCount);
+
+    private static OperationsAnalyticsValueInsights CalculateValueInsights(IReadOnlyCollection<OperationsAnalyticsRankingItem> users,
+        CancellationToken cancellationToken)
+    {
+        var roomCounts = new Dictionary<(int InteractionRooms, int PayingRooms), long>();
+        var paymentCounts = new long[1 << PaymentCategories.Length];
+        foreach (var user in users)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var key = (Math.Min(user.RoomCount, ROOM_COUNT_CAP),
+                Math.Min(user.Rooms.Count(room => room.ObservedAmount > 0), ROOM_COUNT_CAP));
+            roomCounts[key] = roomCounts.GetValueOrDefault(key) + 1;
+            if (user.ObservedAmount <= 0)
+            {
+                continue;
+            }
+
+            var mask = 0;
+            for (var index = 0; index < PaymentCategories.Length; index++)
+            {
+                if (PaymentCategories[index].Amount(user) > 0)
+                {
+                    mask |= 1 << index;
+                }
+            }
+            paymentCounts[mask]++;
+        }
+
+        var roomFlows = roomCounts.OrderBy(entry => entry.Key.InteractionRooms).ThenBy(entry => entry.Key.PayingRooms)
+            .Select(entry => new OperationsAnalyticsPayingRoomFlow(entry.Key.InteractionRooms, entry.Key.PayingRooms, entry.Value))
+            .ToArray();
+        var combinations = Enumerable.Range(1, paymentCounts.Length - 1)
+            .Select(mask => new OperationsAnalyticsPaymentMethodCombination(PaymentCategories
+                .Where((_, index) => (mask & (1 << index)) != 0).Select(category => category.Method).ToArray(), paymentCounts[mask]))
+            .OrderBy(combination => combination.Methods.Length).ToArray();
+        return new(roomFlows, combinations);
+    }
 
     private OperationsAnalyticsRankPercentiles CalculatePercentiles(string metric, int sampleSize)
     {

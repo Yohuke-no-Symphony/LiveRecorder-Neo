@@ -1,0 +1,126 @@
+.echart-surface {
+  container-type: inline-size;
+}
+
+.analytics-chart-tooltip-host {
+  max-inline-size: min(24rem, max(1px, calc(100cqw - 16px)));
+}
+
+.analytics-chart-tooltip {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid rgba(var(--v-theme-on-surface), .14);
+  border-radius: var(--v-border-radius-md, 8px);
+  background-color: rgb(var(--v-theme-surface));
+  color: rgb(var(--v-theme-on-surface));
+  font: inherit;
+  font-size: .8125rem;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.analytics-chart-tooltip__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  min-inline-size: 0;
+}
+
+.analytics-chart-tooltip__title-part {
+  min-inline-size: 0;
+}
+
+.analytics-chart-tooltip__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 2px 6px 2px 3px;
+  border-radius: var(--v-border-radius-md, 8px);
+  background: rgba(var(--v-theme-on-surface), .07);
+}
+
+.analytics-chart-tooltip__avatar {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 18px;
+  inline-size: 18px;
+  block-size: 18px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: rgba(var(--v-theme-on-surface), .12);
+  font-size: .625rem;
+}
+
+.analytics-chart-tooltip__avatar > img {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.analytics-chart-tooltip__rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.analytics-chart-tooltip__rows.has-shares {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.analytics-chart-tooltip__row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+}
+
+.analytics-chart-tooltip__row.is-emphasized {
+  background: rgba(var(--v-theme-primary), .13);
+  border-radius: 4px;
+  font-weight: 650;
+}
+
+.analytics-chart-tooltip__label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-inline-size: 0;
+  color: rgba(var(--v-theme-on-surface), .74);
+}
+
+.analytics-chart-tooltip__marker {
+  inline-size: 7px;
+  block-size: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+}
+
+.analytics-chart-tooltip__name {
+  min-inline-size: 0;
+}
+
+.analytics-chart-tooltip__value,
+.analytics-chart-tooltip__share {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+
+.analytics-chart-tooltip__share {
+  color: rgba(var(--v-theme-on-surface), .74);
+}

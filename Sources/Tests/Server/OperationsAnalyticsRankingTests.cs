@@ -88,8 +88,47 @@ public sealed class OperationsAnalyticsRankingTests
         Assert.Equal(51, page.Items[0].Rank);
         Assert.All(page.Items, user => Assert.Null(user.RevenueShare));
         Assert.Equal(new("Revenue", 0, null, null, null, null), page.Percentiles[0]);
+        var insights = Assert.IsType<OperationsAnalyticsValueInsights>(page.ValueInsights);
+        Assert.Equal(new OperationsAnalyticsPayingRoomFlow(1, 0, 61), Assert.Single(insights.InteractionToPayingRooms));
+        Assert.Equal(7, insights.PaymentMethods.Length);
+        Assert.All(insights.PaymentMethods, combination => Assert.Equal(0, combination.Users));
         Assert.Empty(rankings.ReadPage(new() { Page = int.MaxValue }, CancellationToken.None).Items);
         Assert.Empty(rankings.ReadPage(new() { MinRevenueShare = 0.01m }, CancellationToken.None).Items);
+    }
+
+    [Fact]
+    public void CountsEachUserOnceAcrossRoomsAndPaymentMethodsRegardlessOfRankingQuery()
+    {
+        var users = new[]
+        {
+            PaymentUser("11", (8, 0, 0)),
+            PaymentUser("12", (0, 8, 0)),
+            PaymentUser("13", (0, 0, 8)),
+            PaymentUser("14", (3, 0, 0), (0, 2, 0), (0, 0, 0)),
+            PaymentUser("15", (4, 0, 6), (0, 0, 0)),
+            PaymentUser("16", (0, 2, 0), (0, 0, 6)),
+            PaymentUser("17", (3, 1, 1), (3, 0, 0), (0, 0, 1), (0, 1, 0), (1, 0, 0)),
+            PaymentUser("18", (0, 0, 0))
+        };
+        var rankings = new OperationsAnalyticsRankings(users, CancellationToken.None);
+        var summary = Assert.IsType<OperationsAnalyticsValueInsights>(rankings.ReadPage(new(), CancellationToken.None).ValueInsights);
+
+        Assert.Equal(new OperationsAnalyticsPayingRoomFlow[]
+        {
+            new(1, 0, 1), new(1, 1, 3), new(2, 1, 1), new(2, 2, 1), new(3, 2, 1), new(4, 4, 1)
+        }, summary.InteractionToPayingRooms);
+        Assert.Equal(users.Length, summary.InteractionToPayingRooms.Sum(flow => flow.Users));
+        Assert.Equal(new[] { "SuperChat", "Gift", "Guard", "SuperChat+Gift", "SuperChat+Guard", "Gift+Guard", "SuperChat+Gift+Guard" },
+            summary.PaymentMethods.Select(combination => string.Join('+', combination.Methods)));
+        Assert.All(summary.PaymentMethods, combination => Assert.Equal(1, combination.Users));
+        Assert.Equal(7, summary.PaymentMethods.Sum(combination => combination.Users));
+
+        var filtered = rankings.ReadPage(new() { RankBy = "Guard", MaxRank = 1, MinRevenue = 100, RoomId = "2" }, CancellationToken.None);
+        var paged = rankings.ReadPage(new() { RankBy = "Rooms", Page = 2 }, CancellationToken.None);
+        Assert.Empty(filtered.Items);
+        Assert.Empty(paged.Items);
+        Assert.Same(summary, filtered.ValueInsights);
+        Assert.Same(summary, paged.ValueInsights);
     }
 
     [Theory]
@@ -122,6 +161,28 @@ public sealed class OperationsAnalyticsRankingTests
             {
                 RoomId = id,
                 Metrics = new() { ObservedAmount = index == 0 ? revenue : 0, DanmuCount = index == 0 ? interactions - rooms.Length + 1 : 1 }
+            }).ToArray()
+        }, 300);
+
+    private static OperationsAnalyticsRankingItem PaymentUser(string uid, params (decimal Sc, decimal Gift, decimal Guard)[] payments) =>
+        OperationsAnalyticsRankings.ProjectUser(new()
+        {
+            Uid = uid,
+            Metrics = new()
+            {
+                ObservedAmount = payments.Sum(value => value.Sc + value.Gift + value.Guard),
+                SuperChatAmount = payments.Sum(value => value.Sc),
+                GiftAmount = payments.Sum(value => value.Gift),
+                GuardAmount = payments.Sum(value => value.Guard),
+                DanmuCount = payments.Length,
+                QuotedAmount = 168,
+                KnownRedPocketAmount = 10,
+                UnknownAmountCount = 1
+            },
+            Rooms = payments.Select((payment, index) => new OperationsAnalyticsUserRoom
+            {
+                RoomId = (index + 1).ToString(CultureInfo.InvariantCulture),
+                Metrics = new() { ObservedAmount = payment.Sc + payment.Gift + payment.Guard, DanmuCount = 1 }
             }).ToArray()
         }, 300);
 }

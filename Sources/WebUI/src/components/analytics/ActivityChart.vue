@@ -18,14 +18,16 @@
       : 'components.chart.empty') }}
     </div>
     <template v-else>
-      <div :id="tooltipId" class="chart-tooltip mb-5" :class="{ 'is-inactive': !activeGroup }"
-           :role="activeGroup ? 'tooltip' : undefined" :aria-hidden="!activeGroup"
-           :style="{ '--chart-value-width': tooltipValueWidth }">
-        <div class="chart-tooltip-time mono">{{ activeGroup ? formatDuration(activeGroup.offsetMs) : '—' }}</div>
-        <dl>
-          <div v-for="row in tooltipRows" :key="row.field" class="chart-tooltip-row">
-            <dt><i :style="{ background: 'rgb(var(--v-theme-' + row.color + '))' }"/>{{ row.label }}</dt>
-            <dd class="chart-tooltip-value mono">{{ row.value }}</dd>
+      <div :id="tooltipId" class="analytics-chart-tooltip mb-5" :class="{ 'is-inactive': !activeGroup }"
+           :role="activeGroup ? 'tooltip' : undefined" :aria-hidden="!activeGroup">
+        <div class="analytics-chart-tooltip__title">{{ activeGroup ? formatDuration(activeGroup.offsetMs) : '—' }}</div>
+        <dl class="analytics-chart-tooltip__rows">
+          <div v-for="row in tooltipRows" :key="row.field" class="analytics-chart-tooltip__row">
+            <dt class="analytics-chart-tooltip__label">
+              <span class="analytics-chart-tooltip__marker" :style="{ background: `rgb(var(--v-theme-${row.color}))` }"/>
+              <span class="analytics-chart-tooltip__name">{{ row.label }}</span>
+            </dt>
+            <dd class="analytics-chart-tooltip__value chart-tooltip-value">{{ row.value }}</dd>
           </div>
         </dl>
       </div>
@@ -70,6 +72,7 @@ import {useI18n} from 'vue-i18n'
 import type {Analytics, TranslationAnalyticsBucket} from '@/models/media'
 import {formatDuration, formatMoney, formatNumber} from '@/utilities/format'
 import CardHeader from '@/components/common/CardHeader.vue'
+import './analyticsChartTooltip.css'
 
 type ChartMetric = 'danmu' | 'users' | 'revenue' | 'cumulative'
 type BucketField =
@@ -160,15 +163,6 @@ const tooltipRows = computed(() => {
     color: item.color,
     value: group ? formatValue(metric.value === 'cumulative' ? group.cumulative : group.values[index]!) : '—',
   }))
-})
-const tooltipValueWidth = computed(() => {
-  const width = groups.value.reduce((width, group) => {
-    if (metric.value === 'cumulative') {
-      return Math.max(width, formatMoney(group.cumulative).length)
-    }
-    return group.values.reduce((maximum, value) => Math.max(maximum, formatValue(value).length), width)
-  }, 1)
-  return String(width + 1) + 'ch'
 })
 watch(() => props.buckets, clearSelection)
 
@@ -328,63 +322,11 @@ function describe(group: ChartGroup): string {
   pointer-events: none;
 }
 
-.chart-tooltip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 8px 24px;
-  padding: 10px 12px;
-  border: 1px solid rgba(var(--v-theme-on-surface), .14);
-  border-radius: 8px;
-  background: rgb(var(--v-theme-surface));
-  color: rgb(var(--v-theme-on-surface));
-  pointer-events: none;
-  font-size: .75rem;
+.analytics-chart-tooltip {
+  inline-size: min(100%, 24rem);
 }
 
-.chart-tooltip.is-inactive {
+.analytics-chart-tooltip.is-inactive {
   visibility: hidden;
-}
-
-.chart-tooltip-time {
-  flex: 0 0 9ch;
-  color: rgba(var(--v-theme-on-surface), .65);
-}
-
-.chart-tooltip dl {
-  display: flex;
-  flex: 1 1 320px;
-  min-width: 0;
-  flex-wrap: wrap;
-  gap: 8px 24px;
-}
-
-.chart-tooltip-row {
-  display: flex;
-  flex-wrap: wrap;
-  max-width: 100%;
-  align-items: center;
-  gap: 8px 12px;
-}
-
-.chart-tooltip-row dt {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.chart-tooltip-row i {
-  display: block;
-  width: 7px;
-  height: 7px;
-  border-radius: 2px;
-  flex-shrink: 0;
-}
-
-.chart-tooltip-value {
-  flex: 0 0 var(--chart-value-width);
-  margin: 0;
-  white-space: nowrap;
-  text-align: right;
 }
 </style>

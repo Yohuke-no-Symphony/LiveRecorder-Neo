@@ -91,20 +91,25 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ApiError } from '@/apis/APIBase'
 import { OperationsAnalyticsAPI } from '@/apis/OperationsAnalyticsAPI'
 import AnalyticsTable from '@/components/analytics/AnalyticsTable.vue'
 import AnalyticsUserIdentity from '@/components/analytics/AnalyticsUserIdentity.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
 import CardActions from '@/components/common/CardActions.vue'
 import type { OperationsAnalyticsRankBy, OperationsAnalyticsRankingItem, OperationsAnalyticsRankingPage,
-  OperationsAnalyticsRankingQuery, OperationsAnalyticsReport } from '@/models/operationsAnalytics'
+  OperationsAnalyticsRankingQuery, OperationsAnalyticsReport, OperationsAnalyticsValueInsights } from '@/models/operationsAnalytics'
 import { formatMoney, formatNumber } from '@/utilities/format'
 import OperationsDataTable from './OperationsDataTable.vue'
 import OperationsRoomBadge from './OperationsRoomBadge.vue'
 import { percent, type OperationsRoomIdentity } from './reportDisplay'
 
 const props = defineProps<{ report: OperationsAnalyticsReport; roomIdentity: (id: string) => OperationsRoomIdentity }>()
-defineEmits<{ user: [uid: string] }>()
+const emit = defineEmits<{
+  user: [uid: string]
+  'value-insights': [insights: OperationsAnalyticsValueInsights | null | undefined]
+  unavailable: []
+}>()
 const { t } = useI18n()
 const ranks: OperationsAnalyticsRankBy[] = ['Revenue', 'Interactions', 'Rooms', 'SuperChat', 'Gifts', 'Guard']
 const rankingOptions = computed(() => ranks.map(value => ({ title: t('operationsAnalytics.rankings.metrics.' + value), value })))
@@ -176,18 +181,32 @@ async function load(): Promise<void>
   const query = { ...filters.value, page: page.value }
   error.value = ''
   loading.value = true
+  if (!result.value) { emit('value-insights', undefined) }
   try
   {
     const data = await OperationsAnalyticsAPI.rankings(props.report.reportId, query, signal)
     if (!signal.aborted)
     {
+      if (!result.value || (data.valueInsights && !result.value.valueInsights))
+      {
+        emit('value-insights', data.valueInsights ?? null)
+      }
       result.value = data
       selectedMetric.value = query.rankBy
     }
   }
   catch (value)
   {
-    if (!signal.aborted) { error.value = value instanceof Error ? value.message : t('operationsAnalytics.loadFailed') }
+    if (!signal.aborted)
+    {
+      if (value instanceof ApiError && [401, 403, 404].includes(value.status))
+      {
+        result.value = undefined
+        emit('unavailable')
+      }
+      if (!result.value) { emit('value-insights', null) }
+      error.value = value instanceof Error ? value.message : t('operationsAnalytics.loadFailed')
+    }
   }
   finally
   {
@@ -195,7 +214,11 @@ async function load(): Promise<void>
   }
 }
 
-watch([() => props.report.reportId, filters, page], () => void load(), { immediate: true })
+watch([() => props.report.reportId, filters, page], ([reportId], previous) =>
+{
+  if (reportId !== previous[0]) { result.value = undefined }
+  void load()
+}, { immediate: true })
 onScopeDispose(() => controller?.abort())
 </script>
 

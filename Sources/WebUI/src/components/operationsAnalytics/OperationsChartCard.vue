@@ -1,7 +1,8 @@
 <template>
   <ContentCard :title="title">
+    <template v-if="$slots.suffix" #suffix><slot name="suffix"/></template>
     <EChartSurface v-if="rows.length && option" :option="option" :height="height"
-                   :label="t('operationsAnalytics.chartOf', { name: title })"
+                   :label="t('operationsAnalytics.chartOf', { name: title })" :sankey-focus="sankeyFocus"
                    @width-change="emit('width-change', $event)" @category-zoom="emit('category-zoom', $event)"/>
     <details v-if="rows.length" class="operations-data" @toggle="opened = ($event.target as HTMLDetailsElement).open">
       <summary>{{ t('operationsAnalytics.table') }}</summary>
@@ -19,6 +20,7 @@ import { HeatmapChart, SankeyChart } from 'echarts/charts'
 import { LegendComponent, VisualMapContinuousComponent } from 'echarts/components'
 import ContentCard from '@/components/common/ContentCard.vue'
 import EChartSurface from '@/components/analytics/EChartSurface.vue'
+import type { SankeyFocusResolver } from '@/components/analytics/sankeyFocus'
 import OperationsDataTable from './OperationsDataTable.vue'
 import type { DataRow } from './reportDisplay'
 
@@ -33,6 +35,7 @@ withDefaults(defineProps<{
   rows: readonly DataRow[]
   height?: number
   textColumns?: readonly number[]
+  sankeyFocus?: SankeyFocusResolver
 }>(), { height: 280, textColumns: () => [] })
 </script>
 

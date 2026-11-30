@@ -77,6 +77,15 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         var previousUser = (await lookup.Content.ReadFromJsonAsync<OperationsAnalyticsUserDetail>())!;
         Assert.Equal("42", previousUser.Uid);
         Assert.Null(previousUser.UserName);
+        var rankingPath = path + "/users?snapshot=true&minRevenue=1000";
+        var ranking = (await owner.Client.GetFromJsonAsync<OperationsAnalyticsRankingPage>(rankingPath))!;
+        Assert.Empty(ranking.Items);
+        var insights = Assert.IsType<OperationsAnalyticsValueInsights>(ranking.ValueInsights);
+        Assert.Equal(new OperationsAnalyticsPayingRoomFlow(1, 1, 1), Assert.Single(insights.InteractionToPayingRooms));
+        Assert.Equal(7, insights.PaymentMethods.Length);
+        Assert.Equal(new[] { "SuperChat", "Gift" }, Assert.Single(insights.PaymentMethods, combination => combination.Users == 1).Methods);
+        using var deniedRanking = await fixture.Admin.Client.GetAsync(rankingPath);
+        Assert.Equal(HttpStatusCode.NotFound, deniedRanking.StatusCode);
         using var aiStatus = await owner.SendAsync(HttpMethod.Post, path + "/ai/status", new { });
         Assert.Equal(HttpStatusCode.Conflict, aiStatus.StatusCode);
         using var staleGenerate = await owner.SendAsync(HttpMethod.Post, path + "/ai", new { });
@@ -129,15 +138,23 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         await using (var file = File.Create(path))
         {
             using var archive = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true);
+            var metrics = new OperationsAnalyticsMetrics
+            {
+                InteractionUsers = 1, PayingUsers = 1, ObservedAmount = 35, SuperChatAmount = 30, GiftAmount = 5
+            };
             await WriteEntryAsync(archive, "summary.json", new OperationsAnalyticsReport
             {
-                ReportId = job.Id, Fingerprint = job.Fingerprint, Query = job.ReportQuery!, TimeZone = "UTC", CombinationCount = 1
+                ReportId = job.Id, Fingerprint = job.Fingerprint, Query = job.ReportQuery!, TimeZone = "UTC", CombinationCount = 1,
+                Totals = metrics
             });
             await WriteEntryAsync(archive, "combinations/1.json",
-                new[] { new OperationsAnalyticsCombination { RoomIds = ["123"], Users = 1 } });
+                new[] { new OperationsAnalyticsCombination { RoomIds = ["123"], Users = 1, ObservedAmount = metrics.ObservedAmount } });
             await WriteEntryAsync(archive, "users/2a.json", new[]
             {
-                new OperationsAnalyticsUserArtifact { Detail = new OperationsAnalyticsUserDetail { Uid = "42" } }
+                new OperationsAnalyticsUserArtifact
+                {
+                    Detail = new() { Uid = "42", Metrics = metrics, Rooms = [new() { RoomId = "123", Metrics = metrics }] }
+                }
             });
         }
         var bytes = await File.ReadAllBytesAsync(path);

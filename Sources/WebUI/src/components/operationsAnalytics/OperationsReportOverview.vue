@@ -20,6 +20,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { EChartsCoreOption } from 'echarts/core'
+import { analyticsChartTooltip } from '@/components/analytics/analyticsChartTooltip'
 import type { OperationsAnalyticsMetrics, OperationsAnalyticsReport } from '@/models/operationsAnalytics'
 import { formatMoney, formatNumber } from '@/utilities/format'
 import ContentCard from '@/components/common/ContentCard.vue'
@@ -33,7 +34,7 @@ import { formatShare, reportChartGrid, reportingDate, reportingDayScale, useRepo
 type Series = { name: string; key: keyof OperationsAnalyticsMetrics }
 const props = defineProps<{ report: OperationsAnalyticsReport; roomIdentity: (id: string) => OperationsRoomIdentity }>()
 const { t, locale } = useI18n()
-const { palette, axes, colors, legend } = useReportChartStyle()
+const { palette, axes, legend } = useReportChartStyle()
 const dateTitle = computed(() => t('operationsAnalytics.date'))
 const userTitle = computed(() => t('views.analytics.interactionUsers'))
 const payingTitle = computed(() => t('views.analytics.payingUsers'))
@@ -117,9 +118,19 @@ function trendChart(series: Series[], money: boolean): EChartsCoreOption
     useUTC: true, animation: false, color: palette.value,
     legend: legend.value,
     grid: reportChartGrid(),
-    tooltip: { trigger: 'axis', renderMode: 'richText', confine: true,
-      backgroundColor: colors.value.surface, borderColor: colors.value['surface-variant'],
-      textStyle: { color: colors.value['on-surface'] }, valueFormatter: (value: number) => format(value) },
+    tooltip: analyticsChartTooltip<{ dataIndex: number; seriesIndex: number }[]>(events =>
+    {
+      const day = days[events[0]?.dataIndex ?? -1]
+      if (!day) { return }
+      return {
+        title: reportingDate(day.date, locale.value),
+        rows: events.flatMap(({ seriesIndex }) =>
+        {
+          const metric = series[seriesIndex]
+          return metric ? [{ label: metric.name, value: format(day.metrics[metric.key]), color: palette.value[seriesIndex] }] : []
+        }),
+      }
+    }, { trigger: 'axis' }),
     xAxis: {
       ...axisLabels, ...dayAxis, axisLabel: { ...axisLabels.axisLabel, ...dayAxis.axisLabel },
     },

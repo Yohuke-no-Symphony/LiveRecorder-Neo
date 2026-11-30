@@ -31,6 +31,33 @@ export function onlineLineData(intervals: OnlineInterval[]): (number | null)[][]
   return points
 }
 
+export function onlineCountAt(intervals: readonly OnlineInterval[], offsetMs: number): number | undefined
+{
+  const interval = lastStarted(intervals, offsetMs, value => value.fromMs)
+  return interval && offsetMs < interval.toMs && Number.isFinite(interval.count) && interval.count >= 0
+    ? interval.count : undefined
+}
+
+export function relationshipBucketAt(buckets: readonly AnalyticsBucket[], offsetMs: number): AnalyticsBucket | undefined
+{
+  const bucket = lastStarted(buckets, offsetMs, value => value.offsetMs)
+  return bucket && offsetMs < bucket.offsetMs + bucket.durationMs ? bucket : undefined
+}
+
+function lastStarted<T>(items: readonly T[], offsetMs: number, start: (item: T) => number): T | undefined
+{
+  if (!Number.isFinite(offsetMs)) { return undefined }
+  let lower = 0
+  let upper = items.length
+  while (lower < upper)
+  {
+    const middle = Math.floor((lower + upper) / 2)
+    if (start(items[middle]!) <= offsetMs) { lower = middle + 1 }
+    else { upper = middle }
+  }
+  return items[lower - 1]
+}
+
 export function relationshipPoints(buckets: AnalyticsBucket[], metric: RelationshipMetric, range: AnalyticsRange): number[][]
 {
   return buckets.filter(bucket => bucket.offsetMs >= range.fromMs && bucket.offsetMs + 60000 <= range.toMs

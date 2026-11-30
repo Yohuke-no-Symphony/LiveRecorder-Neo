@@ -15,9 +15,16 @@ import {
   MarkLineComponent
 } from 'echarts/components'
 import {CanvasRenderer} from 'echarts/renderers'
+import {bindSankeyFocus, type SankeyFocusResolver} from './sankeyFocus'
 
 use([LineChart, BarChart, ScatterChart, GridComponent, TooltipComponent, AxisPointerComponent, DataZoomComponent, MarkAreaComponent, MarkLineComponent, CanvasRenderer])
-const props = withDefaults(defineProps<{ option: EChartsCoreOption; label: string; height?: number }>(), {height: 540})
+const props = withDefaults(defineProps<{
+  option: EChartsCoreOption
+  label: string
+  height?: number
+  sankeyFocus?: SankeyFocusResolver
+  pointerTooltip?: boolean
+}>(), {height: 540})
 const emit = defineEmits<{
   zoom: [fromMs: number, toMs: number]
   point: [offsetMs: number]
@@ -28,6 +35,8 @@ const surface = ref<HTMLDivElement>()
 let chart: EChartsType | undefined
 let resizeObserver: ResizeObserver | undefined
 let themeObserver: MutationObserver | undefined
+let resetSankeyFocus: (() => void) | undefined
+let pointerPixel: [number, number] | undefined
 
 function render(): void {
   if (!chart || !surface.value) {
@@ -35,11 +44,41 @@ function render(): void {
   }
   const foreground = getComputedStyle(surface.value).getPropertyValue('--v-theme-on-surface').trim()
   const textColor = foreground ? `rgb(${foreground})` : '#8292a2'
+  resetSankeyFocus?.()
   chart.setOption({...props.option, textStyle: {color: textColor}, backgroundColor: 'transparent'}, {notMerge: true})
+  if (pointerPixel) { refreshPointerTooltip() }
+}
+
+function gridTimeAtPixel(pixel: [number, number]): number | undefined {
+  if (!chart || !Array.isArray(props.option.xAxis)) {
+    return undefined
+  }
+  for (let index = 0; index < props.option.xAxis.length; index++) {
+    if (chart.containPixel({gridIndex: index}, pixel)) {
+      const offset = Number(chart.convertFromPixel({xAxisIndex: index}, pixel[0]))
+      return Number.isFinite(offset) ? offset : undefined
+    }
+  }
+  return undefined
+}
+
+function refreshPointerTooltip(): void {
+  if (!chart) { return }
+  const pixel = pointerPixel
+  const offsetMs = pixel ? gridTimeAtPixel(pixel) : undefined
+  if (!pixel || offsetMs === undefined) {
+    chart.dispatchAction({type: 'updateAxisPointer', currTrigger: 'leave'})
+    return
+  }
+  const [x, y] = pixel
+  // Axis tooltips cache the nearest samples. This panel uses the continuous pointer time.
+  chart.dispatchAction({type: 'updateAxisPointer', currTrigger: 'mousemove', x, y})
+  chart.dispatchAction({type: 'showTip', x, y, tooltip: {formatterParams: {offsetMs}}})
 }
 
 onMounted(() => {
   chart = init(surface.value!, undefined, {renderer: 'canvas'})
+  if (props.sankeyFocus) { resetSankeyFocus = bindSankeyFocus(chart, () => props.sankeyFocus) }
   chart.on('datazoom', () => {
     const zoom = (chart!.getOption().dataZoom as {
       start?: number;
@@ -67,23 +106,13 @@ onMounted(() => {
     }
   })
   chart.getZr().on('click', event => {
-    if (!Array.isArray(props.option.xAxis)) {
-      return
-    }
-    const pixel = [event.offsetX, event.offsetY]
-    for (let index = 0; index < props.option.xAxis.length; index++) {
-      if (chart!.containPixel({gridIndex: index}, pixel)) {
-        const offset = Number(chart!.convertFromPixel({xAxisIndex: index}, event.offsetX))
-        if (Number.isFinite(offset)) {
-          emit('point', offset)
-        }
-        break
-      }
-    }
+    const offset = gridTimeAtPixel([event.offsetX, event.offsetY])
+    if (offset !== undefined) { emit('point', offset) }
   })
   resizeObserver = new ResizeObserver(() => {
     if (chart) {
       chart.resize()
+      if (pointerPixel) { refreshPointerTooltip() }
       emit('width-change', chart.getWidth())
     }
   })
@@ -94,6 +123,20 @@ onMounted(() => {
     attributeFilter: ['class', 'style']
   })
   render()
+  if (props.pointerTooltip) {
+    const zr = chart.getZr()
+    const move = (event: {offsetX: number; offsetY: number}) => {
+      pointerPixel = [event.offsetX, event.offsetY]
+      refreshPointerTooltip()
+    }
+    zr.on('mousemove', move)
+    zr.on('mousewheel', move)
+    zr.on('click', move)
+    zr.on('globalout', () => {
+      pointerPixel = undefined
+      refreshPointerTooltip()
+    })
+  }
 })
 watch(() => props.option, render)
 onScopeDispose(() => {

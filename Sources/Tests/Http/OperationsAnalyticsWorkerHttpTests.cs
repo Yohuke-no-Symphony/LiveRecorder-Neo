@@ -111,6 +111,10 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             Assert.Equal(1, rankedUser.Rank);
             Assert.Equal(2, rankedUser.RoomCount);
             Assert.Equal(2m, Assert.Single(ranking.Percentiles, value => value.Metric == "Interactions").P95);
+            var valueInsights = Assert.IsType<OperationsAnalyticsValueInsights>(ranking.ValueInsights);
+            Assert.Equal(new OperationsAnalyticsPayingRoomFlow(2, 0, 1), Assert.Single(valueInsights.InteractionToPayingRooms));
+            Assert.Equal(7, valueInsights.PaymentMethods.Length);
+            Assert.All(valueInsights.PaymentMethods, method => Assert.Equal(0, method.Users));
 
             await OperationsAudiencePreferencesHttpVerifier.VerifyAsync(fixture, ports.ControlPort, reportPath, timeout.Token);
 
@@ -125,6 +129,9 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             var historicalRanking = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsRankingPage>(
                 rankingPath + "&snapshot=true", timeout.Token))!;
             Assert.Equal("42", Assert.Single(historicalRanking.Items).Uid);
+            var historicalInsights = Assert.IsType<OperationsAnalyticsValueInsights>(historicalRanking.ValueInsights);
+            Assert.Equal(valueInsights.InteractionToPayingRooms, historicalInsights.InteractionToPayingRooms);
+            Assert.All(historicalInsights.PaymentMethods, method => Assert.Equal(0, method.Users));
         }
         finally
         {

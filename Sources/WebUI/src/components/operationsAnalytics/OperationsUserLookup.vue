@@ -35,6 +35,7 @@
 import { computed, onScopeDispose, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { EChartsCoreOption } from 'echarts/core'
+import { analyticsChartTooltip } from '@/components/analytics/analyticsChartTooltip'
 import { ApiError } from '@/apis/APIBase'
 import { OperationsAnalyticsAPI } from '@/apis/OperationsAnalyticsAPI'
 import type { OperationsAnalyticsReport, OperationsAnalyticsUserDetail } from '@/models/operationsAnalytics'
@@ -87,7 +88,13 @@ const hourRows = computed(() => hours.value.map((count, hour) => [hourLabel(hour
 const hourChart = computed<EChartsCoreOption>(() => ({
   animation: false, color: [palette.value[0]],
   grid: { left: 8, right: 8, top: 12, bottom: 8, outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
-  tooltip: { trigger: 'axis', renderMode: 'richText', valueFormatter: (value: number) => formatNumber(value) },
+  tooltip: analyticsChartTooltip<{ dataIndex: number }[]>(events =>
+  {
+    const hour = events[0]?.dataIndex ?? -1
+    const count = hours.value[hour]
+    if (count === undefined) { return }
+    return { title: hourLabel(hour), rows: [{ label: t('operationsAnalytics.interactionCount'), value: formatNumber(count), color: palette.value[0] }] }
+  }, { trigger: 'axis' }),
   xAxis: { ...axes.value, type: 'category', data: hours.value.map((_, hour) => hourLabel(hour)) },
   yAxis: { ...axes.value, type: 'value', minInterval: 1 },
   series: [{ type: 'bar', name: hourHeaders.value[1], barMaxWidth: 32, data: hours.value }],

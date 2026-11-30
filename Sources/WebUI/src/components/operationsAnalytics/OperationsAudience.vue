@@ -18,6 +18,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { EChartsCoreOption } from 'echarts/core'
+import { analyticsChartTooltip } from '@/components/analytics/analyticsChartTooltip'
 import type { OperationsAnalyticsDistribution, OperationsAnalyticsReport } from '@/models/operationsAnalytics'
 import { formatNumber } from '@/utilities/format'
 import ContentCard from '@/components/common/ContentCard.vue'
@@ -25,7 +26,8 @@ import OperationsChartCard from './OperationsChartCard.vue'
 import OperationsDataTable from './OperationsDataTable.vue'
 import OperationsRoomCombinations from './OperationsRoomCombinations.vue'
 import OperationsSummaryCards from './OperationsSummaryCards.vue'
-import { chartRoomBadges, formatShare, percent, roomOverlapCells, share, useReportChartStyle, type OperationsRoomIdentity } from './reportDisplay'
+import { chartRoomBadges, chartRoomTooltipTitle, formatShare, percent, roomOverlapCells, share, useReportChartStyle,
+  type OperationsRoomIdentity } from './reportDisplay'
 
 const props = defineProps<{ report: OperationsAnalyticsReport; roomIdentity: (id: string) => OperationsRoomIdentity }>()
 defineEmits<{ stale: [] }>()
@@ -55,18 +57,20 @@ const overlapChart = computed<EChartsCoreOption>(() =>
   return {
     animation: false,
     grid: { left: 8, right: zoom ? 35 : 8, top: 8, bottom: zoom ? 67 : 39, outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
-    tooltip: {
-      renderMode: 'richText', confine: true, textStyle: { rich: badges.rich },
-      formatter: (event: { dataIndex: number }) =>
-      {
-        const cell = cells[event.dataIndex]
-        return cell ? [
-          badges.format(cell.roomId, 20) + ' → ' + badges.format(cell.otherRoomId, 20),
-          t('operationsAnalytics.overlapUsers') + ' ' + formatNumber(cell.users),
-          t('operationsAnalytics.rowShare') + ' ' + formatShare(cell.users, cell.rowUsers),
-        ].join('\n') : ''
-      },
-    },
+    tooltip: analyticsChartTooltip<{ dataIndex: number }>(event =>
+    {
+      const cell = cells[event.dataIndex]
+      if (!cell) { return }
+      return {
+        title: [chartRoomTooltipTitle(props.roomIdentity(cell.roomId)), { text: '→' },
+          chartRoomTooltipTitle(props.roomIdentity(cell.otherRoomId))],
+        rows: [
+          { label: t('operationsAnalytics.overlapUsers'), value: formatNumber(cell.users) },
+          { label: t('operationsAnalytics.rowUsers'), value: formatNumber(cell.rowUsers) },
+          { label: t('operationsAnalytics.rowShare'), value: formatShare(cell.users, cell.rowUsers) },
+        ],
+      }
+    }),
     xAxis: { ...axes.value, type: 'category', data: ids, axisLabel: { ...axisLabel, rotate: ids.length > 3 ? 25 : 0 } },
     yAxis: { ...axes.value, type: 'category', inverse: true, data: ids, axisLabel },
     dataZoom: zoom ? [
@@ -111,7 +115,18 @@ function distribution(key: string, countKey: string, bins: OperationsAnalyticsDi
   const option: EChartsCoreOption = {
     animation: false, color: [color],
     grid: { left: 8, right: 8, top: 15, bottom: 8, outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
-    tooltip: { trigger: 'axis', renderMode: 'richText', valueFormatter: (value: number) => percent(value) },
+    tooltip: analyticsChartTooltip<{ dataIndex: number }[]>(events =>
+    {
+      const bin = numbers[events[0]?.dataIndex ?? -1]
+      if (!bin) { return }
+      return {
+        title: `${t('operationsAnalytics.' + countKey)} ${formatNumber(bin.count)}`,
+        rows: [
+          { label: t('operationsAnalytics.users'), value: formatNumber(bin.users), color },
+          { label: t('operationsAnalytics.totalShare'), value: formatShare(bin.users, total.value) },
+        ],
+      }
+    }, { trigger: 'axis' }),
     xAxis: { ...axes.value, type: 'category', data: numbers.map(bin => formatNumber(bin.count)) },
     yAxis: {
       ...axes.value, type: 'value', min: 0, max: 1, interval: .25,

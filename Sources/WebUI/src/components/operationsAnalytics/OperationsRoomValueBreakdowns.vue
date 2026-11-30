@@ -7,11 +7,12 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { EChartsCoreOption } from 'echarts/core'
+import { analyticsChartTooltip } from '@/components/analytics/analyticsChartTooltip'
 import type { OperationsAnalyticsCohort, OperationsAnalyticsReport } from '@/models/operationsAnalytics'
 import { formatMoney } from '@/utilities/format'
 import OperationsChartCard from './OperationsChartCard.vue'
 import { buildOperationsInsights } from './operationsInsights'
-import { chartRoomBadges, formatShare, percent, reportChartGrid, share, useReportChartStyle,
+import { chartRoomBadges, chartRoomTooltipTitle, formatShare, percent, reportChartGrid, share, useReportChartStyle,
   type DataRow, type OperationsRoomIdentity } from './reportDisplay'
 
 interface BreakdownGroup
@@ -64,7 +65,6 @@ function breakdown(title: string, labels: string[], groups: BreakdownGroup[]): B
   const view = { title, headers: [t('operationsAnalytics.room'), totalLabel, ...labels], rows, height: Math.max(164, 88 + visible * 35) }
   if (!visible) { return view }
 
-  const activeByRoom = new Map(active.map(group => [group.roomId, group]))
   const paletteColors = colors.value
   const badges = chartRoomBadges(active.map(group => [group.roomId, props.roomIdentity(group.roomId)]),
     paletteColors['on-surface']!, paletteColors['surface-variant']!)
@@ -73,19 +73,19 @@ function breakdown(title: string, labels: string[], groups: BreakdownGroup[]): B
     option: {
       animation: false, color: palette.value, legend: legend.value,
       grid: { ...reportChartGrid(12), left: 126, right: zoom ? 28 : 12 },
-      tooltip: {
-        trigger: 'axis', renderMode: 'richText', confine: true,
-        backgroundColor: paletteColors.surface, borderColor: paletteColors['surface-variant'],
-        textStyle: { color: paletteColors['on-surface'], rich: badges.rich },
-        formatter: (events: { axisValue: string }[]) =>
-        {
-          const group = activeByRoom.get(events[0]?.axisValue ?? '')
-          if (!group) { return '' }
-
-          return [badges.format(group.roomId, 24), `${totalLabel} ${formatMoney(group.total)}`,
-            ...group.values.map((value, index) => `${labels[index]} ${withShare(value, group.total)}`)].join('\n')
-        },
-      },
+      tooltip: analyticsChartTooltip<{ dataIndex: number; seriesIndex: number }>(event =>
+      {
+        const group = active[event.dataIndex]
+        if (!group) { return }
+        return {
+          title: [chartRoomTooltipTitle(props.roomIdentity(group.roomId))],
+          rows: [
+            { label: totalLabel, value: formatMoney(group.total) },
+            ...labels.map((label, index) => ({ label, value: formatMoney(group.values[index]!),
+              share: formatShare(group.values[index]!, group.total), color: palette.value[index], emphasized: index === event.seriesIndex })),
+          ],
+        }
+      }, { trigger: 'item' }),
       xAxis: { ...axes.value, type: 'value', min: 0, max: 1, interval: .25,
         axisLabel: { ...axes.value.axisLabel, formatter: percent, hideOverlap: true } },
       yAxis: { ...axes.value, type: 'category', inverse: true, data: active.map(group => group.roomId),
@@ -95,6 +95,7 @@ function breakdown(title: string, labels: string[], groups: BreakdownGroup[]): B
         startValue: 0, endValue: visible - 1, maxValueSpan: visible - 1, zoomLock: true,
         showDataShadow: false, showDetail: false, brushSelect: false }] : undefined,
       series: labels.map((name, index) => ({ name, type: 'bar', stack: 'total', barMaxWidth: 20,
+        emphasis: { focus: 'self', blurScope: 'coordinateSystem' },
         data: active.map(group => share(group.values[index]!, group.total) ?? 0) })),
     },
   }

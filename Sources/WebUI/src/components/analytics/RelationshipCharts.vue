@@ -9,7 +9,7 @@
         </div>
       </template>
     </CardHeader>
-    <EChartSurface :option="timelineOption" :label="t('replay.timeline')" :height="500" @zoom="selectRange"
+    <EChartSurface :option="timelineOption" :label="t('replay.timeline')" :height="500" pointer-tooltip @zoom="selectRange"
                    @point="selectPoint"/>
     <div class="scatter-heading">
       <div class="d-flex align-center ga-2">
@@ -38,8 +38,9 @@ import type {Analytics} from '@/models/media'
 import type {AnalyticsRange} from '@/models/analyticsRange'
 import {formatDuration, formatMoney, formatNumber} from '@/utilities/format'
 import CardHeader from '@/components/common/CardHeader.vue'
+import {analyticsChartTooltip, type AnalyticsChartTooltipContent} from './analyticsChartTooltip'
 import EChartSurface from './EChartSurface.vue'
-import {clampAnalyticsRange, onlineLineData, relationshipPoints, type RelationshipMetric} from './relationshipData'
+import {clampAnalyticsRange, onlineCountAt, onlineLineData, relationshipBucketAt, relationshipPoints, type RelationshipMetric} from './relationshipData'
 
 const props = defineProps<{
   report: Analytics;
@@ -63,11 +64,12 @@ const scMetricOptions = computed(() => ['superChatCount', 'superChatAmount'].map
 })))
 const scatterMetricOptions = computed(() => [{value: 'danmuCount', title: t('replay.danmu')}, ...scMetricOptions.value])
 const points = computed(() => relationshipPoints(props.report.buckets, scatterMetric.value, effectiveRange.value))
+const colors = {online: '#54b9b0', danmu: '#9e96dd', superChat: '#d7a36a'}
 const chartBounds = {left: 70, right: 48, outerBoundsMode: 'none'}
 const axis = (gridIndex: number) => ({
   type: 'value', gridIndex, min: 0, max: Math.max(1, props.durationMs), boundaryGap: [0, 0], containShape: false,
   axisLabel: {formatter: (value: number) => formatDuration(value), color: '#8a98a7', hideOverlap: true},
-  axisPointer: {label: {formatter: ({value}: { value: number }) => formatDuration(value)}},
+  axisPointer: {show: true, snap: false, label: {formatter: ({value}: { value: number }) => formatDuration(value)}},
   splitLine: {show: false},
 })
 const timelineOption = computed<EChartsCoreOption>(() => ({
@@ -77,13 +79,8 @@ const timelineOption = computed<EChartsCoreOption>(() => ({
     top: 355,
     height: 105
   }],
-  tooltip: {
-    trigger: 'axis',
-    renderMode: 'richText',
-    axisPointer: {type: 'line'},
-    valueFormatter: (value: unknown) => value == null ? t('replay.noData') : formatNumber(Number(value), {maximumFractionDigits: 2})
-  },
-  axisPointer: {link: [{xAxisIndex: [0, 1, 2]}]},
+  tooltip: analyticsChartTooltip(timelineTooltip, {trigger: 'item', triggerOn: 'none'}),
+  axisPointer: {link: [{xAxisIndex: [0, 1, 2]}], triggerOn: 'none', triggerTooltip: false},
   xAxis: [axis(0), axis(1), axis(2)],
   yAxis: [t('replay.online'), t('replay.danmu'), metricLabel(scMetric.value)].map((name, gridIndex) => ({
     type: 'value',
@@ -112,8 +109,8 @@ const timelineOption = computed<EChartsCoreOption>(() => ({
       showSymbol: false,
       connectNulls: false,
       data: onlineLineData(props.report.online?.intervals ?? []),
-      lineStyle: {color: '#54b9b0', width: 2},
-      itemStyle: {color: '#54b9b0'},
+      lineStyle: {color: colors.online, width: 2},
+      itemStyle: {color: colors.online},
       markLine: {
         silent: true,
         symbol: 'none',
@@ -134,7 +131,7 @@ const timelineOption = computed<EChartsCoreOption>(() => ({
       xAxisIndex: 1,
       yAxisIndex: 1,
       data: props.report.buckets.map(bucket => [bucket.offsetMs, bucket.danmuCount]),
-      itemStyle: {color: '#9e96dd'},
+      itemStyle: {color: colors.danmu},
       barMaxWidth: 12
     },
     {
@@ -143,7 +140,7 @@ const timelineOption = computed<EChartsCoreOption>(() => ({
       xAxisIndex: 2,
       yAxisIndex: 2,
       data: props.report.buckets.map(bucket => [bucket.offsetMs, bucket[scMetric.value] ?? 0]),
-      itemStyle: {color: '#d7a36a'},
+      itemStyle: {color: colors.superChat},
       barMaxWidth: 12
     },
   ],
@@ -168,17 +165,12 @@ const scatterOption = computed<EChartsCoreOption>(() => ({
     axisLabel: {color: '#8a98a7'},
     splitLine: {lineStyle: {color: '#8090a020'}}
   },
-  tooltip: {
-    renderMode: 'richText',
-    formatter: (params: {
-      value: number[]
-    }) => `${formatDuration(params.value[2] ?? 0)}\n${t('replay.online')}: ${formatNumber(params.value[0] ?? 0, {maximumFractionDigits: 1})}\n${metricLabel(scatterMetric.value)}: ${scatterMetric.value === 'superChatAmount' ? formatMoney(params.value[1] ?? 0) : formatNumber(params.value[1] ?? 0)}`
-  },
+  tooltip: analyticsChartTooltip(scatterTooltip, {trigger: 'item'}),
   series: [{
     type: 'scatter',
     data: points.value.map(value => ({
       value,
-      itemStyle: {color: Math.floor(selectedPoint.value / 60000) === Math.floor(value[2]! / 60000) ? '#d7a36a' : '#54b9b0'}
+      itemStyle: {color: Math.floor(selectedPoint.value / 60000) === Math.floor(value[2]! / 60000) ? colors.superChat : colors.online}
     })),
     symbolSize: 9,
     itemStyle: {opacity: 0.75}
@@ -188,6 +180,36 @@ const scatterOption = computed<EChartsCoreOption>(() => ({
 watch(() => props.sessionId, () => {
   selectedPoint.value = 0
 })
+
+function timelineTooltip({offsetMs}: {offsetMs?: number}): AnalyticsChartTooltipContent | undefined {
+  if (typeof offsetMs !== 'number' || !Number.isFinite(offsetMs)) { return undefined }
+  const online = onlineCountAt(props.report.online?.intervals ?? [], offsetMs)
+  const bucket = relationshipBucketAt(props.report.buckets, offsetMs)
+  return {
+    title: formatDuration(offsetMs),
+    rows: [
+      {label: t('replay.online'), value: formatTooltipValue(online), color: colors.online},
+      {label: t('replay.danmu'), value: formatTooltipValue(bucket?.danmuCount), color: colors.danmu},
+      {label: metricLabel(scMetric.value), value: formatTooltipValue(bucket?.[scMetric.value], scMetric.value === 'superChatAmount'), color: colors.superChat},
+    ],
+  }
+}
+
+function scatterTooltip({value}: { value: readonly number[] }): AnalyticsChartTooltipContent {
+  return {
+    title: formatDuration(value[2] ?? 0),
+    rows: [
+      {label: t('replay.online'), value: formatTooltipValue(value[0], false, 1), color: colors.online},
+      {label: metricLabel(scatterMetric.value), value: formatTooltipValue(value[1], scatterMetric.value === 'superChatAmount'),
+        color: scatterMetric.value === 'danmuCount' ? colors.danmu : colors.superChat},
+    ],
+  }
+}
+
+function formatTooltipValue(value: number | undefined, monetary = false, maximumFractionDigits = 2): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) { return '—' }
+  return monetary ? formatMoney(value) : formatNumber(value, {maximumFractionDigits})
+}
 
 function setScMetric(value: unknown): void {
   if (value === 'superChatCount' || value === 'superChatAmount') {

@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h, ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createVuetify } from 'vuetify'
+import { ApiError } from '../src/apis/APIBase'
 import { useOperationsAi } from '../src/composables/useOperationsAi'
 import { useOperationsAnalytics } from '../src/composables/useOperationsAnalytics'
 import { roomOverlapCells } from '../src/components/operationsAnalytics/reportDisplay'
@@ -16,7 +17,9 @@ import OperationsDataTable from '../src/components/operationsAnalytics/Operation
 import OperationsHistoryList from '../src/components/operationsAnalytics/OperationsHistoryList.vue'
 import OperationsRoomCombinations from '../src/components/operationsAnalytics/OperationsRoomCombinations.vue'
 import OperationsUserRankings from '../src/components/operationsAnalytics/OperationsUserRankings.vue'
-import type { OperationsAnalyticsHistoryItem, OperationsAnalyticsMetrics, OperationsAnalyticsReport, OperationsAnalyticsReportStatus } from '../src/models/operationsAnalytics'
+import OperationsValueFlow from '../src/components/operationsAnalytics/OperationsValueFlow.vue'
+import type { OperationsAnalyticsHistoryItem, OperationsAnalyticsMetrics, OperationsAnalyticsRankingPage, OperationsAnalyticsReport,
+  OperationsAnalyticsReportStatus, OperationsAnalyticsValueInsights } from '../src/models/operationsAnalytics'
 import type { OperationsAiStatus } from '../src/models/operationsAi'
 import type { AiAnalysisJob } from '../src/models/aiAnalysis'
 import { PERMISSIONS } from '../src/models/auth'
@@ -179,6 +182,58 @@ describe('运营分析报表', () =>
     expect(wrapper.findAll('input[data-calendar-input]').map(field => (field.element as HTMLInputElement).value)).toEqual([scope.startDate, scope.endDate])
   })
 
+  it('用同一次历史排行请求加载报表价值统计，排行筛选与撤权分别更新视图', async () =>
+  {
+    const rankingRequest = deferred<OperationsAnalyticsRankingPage>()
+    const insights: OperationsAnalyticsValueInsights = {
+      interactionToPayingRooms: [{ interactionRooms: 2, payingRooms: 1, users: 3 }, { interactionRooms: 1, payingRooms: 0, users: 12 }],
+      paymentMethods: [{ methods: ['SuperChat'], users: 3 }],
+    }
+    const rankingsPage: OperationsAnalyticsRankingPage = { items: [], page: 1, pageSize: 50, total: 0, percentiles: [], valueInsights: insights }
+    api.rankings.mockReturnValueOnce(rankingRequest.promise)
+    api.rooms.mockResolvedValue({ rooms: historyItem.rooms, timeZone: 'Asia/Shanghai',
+      defaultStartDate: scope.startDate, defaultEndDate: scope.endDate })
+    api.get.mockResolvedValueOnce({ ...status('previous', 'Completed'), status: 'Stale', rooms: historyItem.rooms, query: scope })
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/operations-analytics', component: container }] })
+    await router.push('/operations-analytics?report=previous')
+    const textField = defineComponent({ props: ['modelValue'], emits: ['update:modelValue'],
+      setup: (props, { emit }) => () => h('input', { value: props.modelValue,
+        onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value) }) })
+    const wrapper = mount(OperationsAnalyticsView, { global: { plugins: [i18n, router], stubs: {
+      ...viewStubs, AnalyticsContents: true, OperationsReportOverview: true, OperationsAudience: true, OperationsValueFlow: true,
+      OperationsPreferencesPanel: true, VAutocomplete: true, VSelect: true, VTextField: textField, VCardText: container,
+      VFooter: true, VPagination: true,
+    } } })
+    mounted.push(wrapper)
+    await flushPromises()
+
+    const valueFlow = wrapper.getComponent(OperationsValueFlow)
+    expect(valueFlow.props('valueInsightsLoading')).toBe(true)
+    expect(api.rankings).toHaveBeenCalledExactlyOnceWith('previous', { rankBy: 'Revenue', page: 1 }, expect.any(AbortSignal))
+
+    rankingRequest.resolve(rankingsPage)
+    await flushPromises()
+    expect(valueFlow.props('valueInsightsLoading')).toBe(false)
+    expect(valueFlow.props('valueInsights')).toBe(insights)
+
+    api.rankings.mockResolvedValueOnce({ ...rankingsPage, valueInsights: structuredClone(insights) })
+    const rankingForm = wrapper.get('#operations-users form')
+    await rankingForm.get('input[min="1"]').setValue('1')
+    await rankingForm.trigger('submit')
+    await flushPromises()
+    expect(api.rankings).toHaveBeenLastCalledWith('previous', expect.objectContaining({ maxRank: 1 }), expect.any(AbortSignal))
+    expect(valueFlow.props('valueInsights')).toBe(insights)
+
+    const denied = new ApiError(403, '查看权限已撤销')
+    api.rankings.mockRejectedValueOnce(denied)
+    api.get.mockRejectedValueOnce(denied)
+    await rankingForm.trigger('submit')
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('#operations-value-flow').exists()).toBe(false)
+    expect(wrapper.text()).toContain('查看权限已撤销')
+  })
+
   it('目录、排行和 AI 共用底部用户查询面板，关闭后保留查询与焦点', async () =>
   {
     const uid = '9223372036854775807'
@@ -323,6 +378,7 @@ describe('运营分析报表', () =>
       global: { plugins: [i18n], stubs: { ...viewStubs, VSelect: true, VTextField: true, VTable: container, EventAvatar: true } } })
     mounted.push(wrapper)
     await flushPromises()
+    expect(wrapper.emitted('value-insights')).toEqual([[undefined], [null]])
     expect(wrapper.getComponent(AnalyticsTable).props()).toMatchObject({ density: 'comfortable', fixedHeader: true })
     const identity = wrapper.getComponent(AnalyticsUserIdentity)
     expect(identity.props()).toMatchObject({ userId: uid, userName: '月光听众', showUid: false })

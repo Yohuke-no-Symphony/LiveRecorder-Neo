@@ -43,11 +43,13 @@
       </section>
       <section id="operations-value-flow" class="operations-section" tabindex="-1"
                :aria-label="t('operationsAnalytics.sections.valueFlow')">
-        <OperationsValueFlow :report="report" :room-identity="roomIdentity"/>
+        <OperationsValueFlow :report="report" :room-identity="roomIdentity" :value-insights="valueInsights"
+                             :value-insights-loading="valueInsights === undefined"/>
       </section>
       <section id="operations-users" class="operations-section" tabindex="-1"
                :aria-label="t('operationsAnalytics.sections.users')">
-        <OperationsUserRankings :report="report" :room-identity="roomIdentity" @user="openLookup"/>
+        <OperationsUserRankings :report="report" :room-identity="roomIdentity" @user="openLookup"
+                                @value-insights="valueInsights = $event" @unavailable="refresh"/>
       </section>
       <section id="operations-preferences" class="operations-section" tabindex="-1"
                :aria-label="t('operationsPreferences.title')">
@@ -73,7 +75,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { OperationsAnalyticsAPI } from '@/apis/OperationsAnalyticsAPI'
 import { useOperationsAnalytics } from '@/composables/useOperationsAnalytics'
 import type { AnalyticsSection } from '@/models/analyticsSection'
-import type { OperationsAnalyticsQuery, OperationsAnalyticsRoom, OperationsAnalyticsRooms, OperationsAnalyticsUserDetail } from '@/models/operationsAnalytics'
+import type { OperationsAnalyticsQuery, OperationsAnalyticsRoom, OperationsAnalyticsRooms, OperationsAnalyticsUserDetail,
+  OperationsAnalyticsValueInsights } from '@/models/operationsAnalytics'
 import AnalyticsContents from '@/components/analytics/AnalyticsContents.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import OperationsArchiveCoverage from '@/components/operationsAnalytics/OperationsArchiveCoverage.vue'
@@ -98,6 +101,7 @@ const roomIds = ref<string[]>([])
 const startDate = ref('')
 const endDate = ref('')
 const submittedScope = shallowRef<OperationsAnalyticsQuery>()
+const valueInsights = shallowRef<OperationsAnalyticsValueInsights | null>()
 const lookupUser = shallowRef<OperationsAnalyticsUserDetail>()
 const lookupUid = ref('')
 const lookupOpen = ref(false)
@@ -160,6 +164,7 @@ watch(status, current =>
 })
 watch(() => report.value?.reportId, () =>
 {
+  valueInsights.value = undefined
   lookupUser.value = undefined
   lookupUid.value = ''
   lookupOpen.value = false

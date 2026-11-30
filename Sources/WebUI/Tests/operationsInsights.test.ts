@@ -107,4 +107,24 @@ describe('运营洞察', () =>
       ['2026/11/17', '0', '0', '—']])
     wrapper.unmount()
   })
+
+  it('堆叠图按当前悬停分段突出金额与该房占比', () =>
+  {
+    i18n.global.locale.value = 'zh-CN'
+    const wrapper = mount(OperationsRoomValueBreakdowns, {
+      props: { report: report(), roomIdentity: id => ({ name: `主播 ${id}` }) },
+      global: { plugins: [i18n, createVuetify()], stubs: { OperationsChartCard: true } },
+    })
+    const chart = wrapper.getComponent(OperationsChartCard)
+    const tooltip = chart.props('option')?.tooltip as { trigger: string;
+      formatter: (event: { dataIndex: number; seriesIndex: number }) => HTMLElement }
+    expect(tooltip.trigger).toBe('item')
+    const content = tooltip.formatter({ dataIndex: 0, seriesIndex: 1 })
+    expect(content.querySelector('.analytics-chart-tooltip__title')?.textContent).toContain('主播 1')
+    const segment = content.querySelector('.analytics-chart-tooltip__row.is-emphasized')
+    expect(segment?.querySelector('dt')?.textContent).toBe('礼物')
+    expect(segment?.querySelector('.analytics-chart-tooltip__value')?.textContent).toBe('¥40.00')
+    expect(segment?.querySelector('.analytics-chart-tooltip__share')?.textContent).toBe('30.8%')
+    wrapper.unmount()
+  })
 })

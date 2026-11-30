@@ -236,6 +236,25 @@ export interface OperationsAnalyticsPercentiles
   p30: number | null
 }
 
+export interface OperationsAnalyticsRoomPaymentFlow
+{
+  interactionRooms: number
+  payingRooms: number
+  users: number
+}
+
+export interface OperationsAnalyticsPaymentMethodCombination
+{
+  methods: OperationsAnalyticsRevenueKind[]
+  users: number
+}
+
+export interface OperationsAnalyticsValueInsights
+{
+  interactionToPayingRooms: OperationsAnalyticsRoomPaymentFlow[]
+  paymentMethods: OperationsAnalyticsPaymentMethodCombination[]
+}
+
 export interface OperationsAnalyticsRankingPage
 {
   items: OperationsAnalyticsRankingItem[]
@@ -243,4 +262,5 @@ export interface OperationsAnalyticsRankingPage
   pageSize: number
   total: number
   percentiles: OperationsAnalyticsPercentiles[]
+  valueInsights?: OperationsAnalyticsValueInsights | null
 }
