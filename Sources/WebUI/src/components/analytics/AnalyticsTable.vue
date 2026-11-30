@@ -1,7 +1,7 @@
 <template>
-  <div class="analytics-table" :class="{ 'analytics-table-sticky': fixedHeader }" :style="{ maxHeight }"
+  <div class="analytics-table" :style="{ maxHeight }"
        role="region" :aria-label="label" tabindex="0">
-    <v-table :density="density" :aria-label="label">
+    <v-table :density="density" :fixed-header="fixedHeader" :aria-label="label">
       <slot/>
     </v-table>
   </div>
@@ -47,10 +47,9 @@ withDefaults(defineProps<{
   text-align: start;
 }
 
-.analytics-table-sticky :deep(thead th) {
-  position: sticky;
-  inset-block-start: 0;
-  z-index: 1;
+.analytics-table :deep(.v-table--fixed-header thead) {
   background: rgb(var(--v-theme-surface));
+  /* Cover fractional pixels where the fixed header meets the scroll edge. */
+  box-shadow: 0 -1px 0 rgb(var(--v-theme-surface));
 }
 </style>
