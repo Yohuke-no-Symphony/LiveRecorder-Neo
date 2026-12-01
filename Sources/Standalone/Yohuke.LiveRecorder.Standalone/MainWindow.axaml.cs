@@ -299,7 +299,6 @@ internal partial class MainWindow : Window
         NavigationBar.IsVisible = true;
         StatusBar.IsVisible = true;
         SettingsButton.IsVisible = true;
-        BrandText.Classes.Add("optional-title");
         UpdateShellState(status);
         UpdateNavigation();
         ShowNotice(null);
@@ -365,7 +364,6 @@ internal partial class MainWindow : Window
     {
         StatusBar.IsVisible = false;
         SettingsButton.IsVisible = false;
-        BrandText.Classes.Remove("optional-title");
         NavigationBar.IsVisible = false;
         RequestedThemeVariant = ThemeVariant.Default;
         if (browser is { } previous)
