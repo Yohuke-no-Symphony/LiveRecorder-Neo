@@ -371,7 +371,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             Capabilities = new() { AnalyticsExecutionVersion = OperationsAnalyticsAssignment.EXECUTION_VERSION }
         })).AnalyticsAssignments);
 
-    private static async Task<OperationsAnalyticsReportStatus> WaitForReportAsync(HttpBrowser browser, string path, ConcurrentQueue<string> logs,
+    internal static async Task<OperationsAnalyticsReportStatus> WaitForReportAsync(HttpBrowser browser, string path, ConcurrentQueue<string> logs,
         CancellationToken cancellationToken)
     {
         while (true)

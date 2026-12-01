@@ -381,7 +381,7 @@ public sealed class AiExecutionWriteRaceTests
         var heartbeat = await fixture.Scheduler.HeartbeatAsync(worker.Id, new()
         {
             AppliedConfigurationRevision = worker.ConfigurationRevision,
-            Capabilities = new() { AiExecutionVersion = 1 },
+            Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION },
             Telemetry = new() { FreeBytes = long.MaxValue }
         }, cancellationToken);
         var assignment = Assert.Single(heartbeat.AiAssignments);

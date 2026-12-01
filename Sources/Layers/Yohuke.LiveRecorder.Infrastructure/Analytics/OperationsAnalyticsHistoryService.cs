@@ -130,6 +130,7 @@ public sealed class OperationsAnalyticsHistoryService
                 {
                     Directory.Delete(directory, recursive: true);
                 }
+                await new AiAudienceToolReceiptStore(context).DeleteAsync(id, cancellationToken);
                 await AiJobs.DeleteOneAsync(linked & Builders<AiAnalysisJob>.Filter.Eq(value => value.Id, id), cancellationToken);
             }
             indexes.DeleteReport(job);

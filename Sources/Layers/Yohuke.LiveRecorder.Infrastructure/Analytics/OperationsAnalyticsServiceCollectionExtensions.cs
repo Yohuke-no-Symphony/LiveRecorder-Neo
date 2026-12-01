@@ -16,6 +16,7 @@ public static class OperationsAnalyticsServiceCollectionExtensions
     {
         services.AddSingleton<OperationsAnalyticsArchiveCatalog>();
         services.AddSingleton<OperationsAudienceArchiveReader>();
+        services.AddSingleton<OperationsAudienceSessionInspection>();
         services.AddSingleton<OperationsAnalyticsIndexStore>();
         services.AddSingleton<OperationsAnalyticsUserNames>();
         services.AddSingleton<OperationsAnalyticsPresetService>();
@@ -52,7 +53,8 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<OperationsAnalyticsAiEvidenceBuilder>(),
             provider.GetRequiredService<OperationsAudienceArchiveReader>(),
             provider.GetRequiredService<TimeProvider>(),
-            provider.GetService<TaskEventLogStore>()));
+            provider.GetService<TaskEventLogStore>(),
+            provider.GetRequiredService<OperationsAudienceSessionInspection>()));
         services.AddSingleton(provider => new OperationsAnalyticsExecutionService(
             provider.GetRequiredService<IMongoContext>(),
             provider.GetRequiredService<IAppPaths>(),

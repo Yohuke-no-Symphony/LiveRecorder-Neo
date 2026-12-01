@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using MongoDB.Driver;
+using Yohuke.LiveRecorder.AI.Contracts;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
 using Xunit;
@@ -151,7 +152,8 @@ public sealed class AiAnalysisWorkerTests
         var heartbeat = new WorkerHeartbeat
         {
             AppliedConfigurationRevision = worker.ConfigurationRevision,
-            Capabilities = new() { AiExecutionVersion = 1 }, Telemetry = new() { FreeBytes = long.MaxValue }
+            Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION },
+            Telemetry = new() { FreeBytes = long.MaxValue }
         };
         var assignment = Assert.Single((await fixture.Scheduler.HeartbeatAsync(worker.Id, heartbeat, CancellationToken.None)).AiAssignments);
         var specification = await fixture.Execution.GetExecutionAsync(worker.Id, assignment.JobId, assignment.Attempt,

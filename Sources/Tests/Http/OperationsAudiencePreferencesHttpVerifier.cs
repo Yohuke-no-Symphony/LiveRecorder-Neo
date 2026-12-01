@@ -4,10 +4,12 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
+using MongoDB.Bson;
 using MongoDB.Driver;
 using Xunit;
 using Yohuke.LiveRecorder.AI.Contracts;
 using Yohuke.LiveRecorder.AI.Worker;
+using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.AI;
 using Yohuke.LiveRecorder.Application.Tasks;
@@ -90,6 +92,13 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             Telemetry = new() { FreeBytes = long.MaxValue }
         }, cancellationToken);
         Assert.Empty(sectionOnlyState.AiAssignments);
+        var archiveOnlyState = await coordinator.HeartbeatAsync(legacy.Id, new()
+        {
+            AppliedConfigurationRevision = legacy.ConfigurationRevision,
+            Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.ARCHIVE_EXECUTION_VERSION },
+            Telemetry = new() { FreeBytes = long.MaxValue }
+        }, cancellationToken);
+        Assert.Empty(archiveOnlyState.AiAssignments);
 
         var requests = new ConcurrentQueue<JsonObject>();
         var logs = new ConcurrentQueue<string>();
@@ -97,7 +106,6 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var truncateRoom = 0;
         var invalidReference = 0;
-        var preferArchive = 0;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var otherLifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         var runtime = await StartWorkerAsync(fixture, port, node, secret, settings, logs, RespondAsync, lifetime.Token);
@@ -112,7 +120,13 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             var result = await WaitAsync(fixture.Admin, basePath, group.Id, "Completed", logs, cancellationToken);
             Assert.NotNull(result.Result);
             Assert.Equal(new[] { "Room", "Time", "Monetary", "Topic" }, result.Result.Findings.Select(item => item.Category));
-            Assert.Equal(new[] { "d1", "m2", "m3", "m4" }, result.Evidence!.Select(item => item.Id).Order(StringComparer.Ordinal));
+            var groupTopic = Assert.Single(result.Result.Findings, finding => finding.Category == "Topic");
+            Assert.Equal(2, groupTopic.EvidenceIds.Length);
+            var groupEvidence = result.Evidence!;
+            Assert.Equal(5, groupEvidence.Count);
+            Assert.Contains(groupEvidence, item => groupTopic.EvidenceIds.Contains(item.Id) && item.Kind == "Danmu");
+            Assert.Contains(groupEvidence, item => groupTopic.EvidenceIds.Contains(item.Id) && item.Kind == "Metrics" &&
+                item.Text.Contains("\"danmuCount\":1", StringComparison.Ordinal));
             Assert.Single(result.Result.Limitations);
             Assert.Equal(requests.Count * 17, result.Job!.PromptTokens);
             Assert.Equal(2048 + (requests.Count - 1) * 9, result.Job.CompletionTokens);
@@ -133,16 +147,21 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             Assert.Equal(4, parts.Length);
             Assert.Equal(2, parts.Select(item => item.WorkerId).Distinct().Count());
             Assert.All(parts, item => Assert.Equal(group.Id, item.AudienceParentId));
+            var completedPartIds = parts.Select(part => part.Id).ToArray();
+            var receipts = fixture.Context.Collection<BsonDocument>("ai_audience_tool_receipts");
+            var completedReceipts = Builders<BsonDocument>.Filter.In("JobId", completedPartIds);
+            while (await receipts.Find(completedReceipts).AnyAsync(cancellationToken))
+            {
+                await Task.Delay(50, cancellationToken);
+            }
             using var genericList = await fixture.Admin.Client.GetAsync("/api/ai/jobs", cancellationToken);
             Assert.Equal(HttpStatusCode.OK, genericList.StatusCode);
             Assert.DoesNotContain(group.Id, await genericList.Content.ReadAsStringAsync(cancellationToken), StringComparison.Ordinal);
 
             await StopWorkerAsync(otherLifetime, otherRuntime);
-            Volatile.Write(ref preferArchive, 1);
             var personal = await QueueAsync(fixture.Admin, basePath, "42", false);
             Assert.NotEqual(group.Id, personal.Id);
             var personalResult = await WaitAsync(fixture.Admin, basePath, personal.Id, "Completed", logs, cancellationToken);
-            Volatile.Write(ref preferArchive, 0);
             var topic = Assert.Single(personalResult.Result!.Findings, finding => finding.Category == "Topic");
             var rawId = Assert.Single(topic.EvidenceIds);
             Assert.StartsWith("a", rawId, StringComparison.Ordinal);
@@ -193,9 +212,17 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             }
         }
 
-        var resumed = await QueueAsync(fixture.Admin, basePath, null, true);
-        await VerifyLeaseRecoveryAsync(fixture, coordinator, jobs, resumed.Id, node, otherNode, cancellationToken);
-        var interrupted = await WaitAsync(fixture.Admin, basePath, resumed.Id, "Interrupted", logs, cancellationToken);
+        var permissions = new[] { PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS, PermissionIds.GENERATE_ANALYTICS };
+        await SetSessionMetricsPermissionAsync(false);
+        var report = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsReportStatus>(reportPath, cancellationToken))!.Report!;
+        using var requestedReport = await reader.SendAsync(HttpMethod.Post, "/api/operations-analytics/reports", report.Query);
+        Assert.Equal(HttpStatusCode.Accepted, requestedReport.StatusCode);
+        var ownedReport = (await requestedReport.Content.ReadFromJsonAsync<OperationsAnalyticsReportStatus>(cancellationToken))!;
+        var ownedPath = "/api/operations-analytics/reports/" + ownedReport.Id;
+        await OperationsAnalyticsWorkerHttpTests.WaitForReportAsync(reader, ownedPath, logs, cancellationToken);
+        var resumed = await QueueAsync(reader, ownedPath + "/ai", null, false);
+        await VerifyLeaseRecoveryAsync(fixture, coordinator, jobs, resumed.Id, node, otherNode, SetSessionMetricsPermissionAsync, cancellationToken);
+        var interrupted = await WaitAsync(reader, ownedPath + "/ai", resumed.Id, "Interrupted", logs, cancellationToken);
         Assert.Equal("AI_REQUEST_UNKNOWN", interrupted.Job!.ErrorCode);
         Assert.Null(interrupted.Result);
         var analysisLogs = await ReadAnalysisLogsAsync(resumed.Id);
@@ -215,6 +242,13 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         Assert.Equal(HttpStatusCode.NoContent, cancelled.StatusCode);
         await WaitAsync(fixture.Admin, basePath, queued.Id, "Cancelled", logs, cancellationToken);
 
+        async Task SetSessionMetricsPermissionAsync(bool granted)
+        {
+            string[] allowed = granted ? [.. permissions, PermissionIds.VIEW_ANALYTICS] : permissions;
+            using var response = await fixture.Admin.SendAsync(HttpMethod.Put, "/api/admin/users/" + member.Id + "/permissions", allowed);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
         async Task<TranscodeWorkerLogPage> ReadAnalysisLogsAsync(string rootId) =>
             (await fixture.Admin.Client.GetFromJsonAsync<TranscodeWorkerLogPage>(
                 "/api/admin/worker-tasks/ai/" + rootId + "/logs?stage=Analyzing&attempt=0", cancellationToken))!;
@@ -231,13 +265,13 @@ internal static class OperationsAudiencePreferencesHttpVerifier
                 await release.Task.WaitAsync(token);
                 return Respond("submit_audience_finding", "{\"summary\":\"incomplete", "length", 2048);
             }
-            return RespondToSection(payload, Volatile.Read(ref invalidReference) != 0, Volatile.Read(ref preferArchive) != 0);
+            return RespondToSection(payload, Volatile.Read(ref invalidReference) != 0);
         }
     }
 
     private static async Task VerifyLeaseRecoveryAsync(HttpServerFixture fixture, TranscodingCoordinator coordinator,
         IMongoCollection<AiAnalysisJob> jobs, string rootId, TranscodeWorker first, TranscodeWorker second,
-        CancellationToken cancellationToken)
+        Func<bool, Task> setSessionMetricsPermission, CancellationToken cancellationToken)
     {
         await WaitForPartsAsync(jobs, rootId, items => items.Length == 4, cancellationToken);
         var execution = fixture.App.Services.GetRequiredService<AiJobExecutionService>();
@@ -247,6 +281,18 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         var memory = new AiAnalysisMemory { JobId = state.JobId, SessionId = state.SessionId };
         Assert.Equal("Room", specification.AudienceInput?.Section);
         var source = specification.AudienceInput!.ArchiveSources![0];
+        var metricsQuery = new AiSessionInspectionQuery { Kind = AiSessionInspectionQuery.METRICS, SourceId = source.Id };
+        var forbidden = await InspectAsync(metricsQuery);
+        Assert.Equal(AiSessionInspectionPage.METRICS_FORBIDDEN, forbidden.Error);
+        await setSessionMetricsPermission(true);
+        var metrics = await InspectAsync(metricsQuery);
+        Assert.Null(metrics.Error);
+        Assert.Equal(1, Assert.Single(metrics.Buckets).DanmuCount);
+        var repeatedMetrics = await InspectAsync(metricsQuery);
+        Assert.Equal(metrics.Evidence, repeatedMetrics.Evidence);
+        Assert.NotNull(repeatedMetrics.Evidence);
+        await setSessionMetricsPermission(false);
+        Assert.Equal(AiSessionInspectionPage.METRICS_FORBIDDEN, (await InspectAsync(metricsQuery)).Error);
         var query = new AiAudienceArchiveQuery
         {
             SourceId = source.Id, Kind = "Danmu", FromMs = source.FromMs, ToMs = source.ToMs, Limit = 1
@@ -256,6 +302,20 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         Assert.Equal("REQUEST_INVALID", outside.Error);
         var page = await execution.ReadAudienceArchiveAsync(first.Id, assignment.JobId, assignment.Attempt, assignment.LeaseToken, query, cancellationToken);
         var fetched = Assert.Single(page.Items);
+        for (var index = 0; index < 25; index++)
+        {
+            var emptyPage = await execution.ReadAudienceArchiveAsync(first.Id, assignment.JobId, assignment.Attempt, assignment.LeaseToken,
+                query with { Search = "unused search " + index }, cancellationToken);
+            Assert.Null(emptyPage.Error);
+            Assert.Empty(emptyPage.Items);
+        }
+        Assert.Empty((await jobs.Find(item => item.Id == assignment.JobId).SingleAsync(cancellationToken)).AudienceArchiveReads);
+        var receipts = fixture.Context.Collection<BsonDocument>("ai_audience_tool_receipts");
+        Assert.Equal(27, await receipts.CountDocumentsAsync(Builders<BsonDocument>.Filter.Eq("JobId", assignment.JobId),
+            cancellationToken: cancellationToken));
+        var forgedCursor = await execution.ReadAudienceArchiveAsync(first.Id, assignment.JobId, assignment.Attempt, assignment.LeaseToken,
+            query with { Cursor = 500 }, cancellationToken);
+        Assert.Equal("REQUEST_INVALID", forgedCursor.Error);
         var replayed = await execution.ReadAudienceArchiveAsync(first.Id, assignment.JobId, assignment.Attempt, assignment.LeaseToken, query, cancellationToken);
         Assert.Equal(page.Items.ToArray(), replayed.Items.ToArray());
         Assert.Equal(page.NextCursor, replayed.NextCursor);
@@ -287,6 +347,9 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         Assert.Equal(assignment.JobId, reassigned.JobId);
         Assert.Equal(assignment.Attempt + 1, reassigned.Attempt);
         var retained = await execution.GetExecutionAsync(second.Id, reassigned.JobId, reassigned.Attempt, reassigned.LeaseToken, cancellationToken);
+        var recoveredPage = await execution.ReadAudienceArchiveAsync(second.Id, reassigned.JobId, reassigned.Attempt, reassigned.LeaseToken,
+            query, cancellationToken);
+        Assert.Equal(fetched, Assert.Single(recoveredPage.Items));
         Assert.Equal(1, retained.Execution.ModelRequests);
         Assert.Equal(9, retained.Execution.CompletionTokens);
         Assert.Equal(memory.InitialPromptJson, retained.Memory?.InitialPromptJson);
@@ -327,12 +390,15 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         var unknown = await RecoverAsync(first.Id, moved, "unknown-response-recovery-lease", 1, known: false);
         Assert.Equal("Interrupted", unknown.State);
 
+        Task<AiSessionInspectionPage> InspectAsync(AiSessionInspectionQuery inspection) => execution.ReadSessionInspectionAsync(first.Id,
+            assignment.JobId, assignment.Attempt, assignment.LeaseToken, inspection, cancellationToken);
+
         async Task<AiAssignment> ClaimAsync(TranscodeWorker worker)
         {
             var heartbeat = await coordinator.HeartbeatAsync(worker.Id, new()
             {
                 AppliedConfigurationRevision = worker.ConfigurationRevision,
-                Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.ARCHIVE_EXECUTION_VERSION },
+                Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION },
                 Telemetry = new() { FreeBytes = long.MaxValue }
             }, cancellationToken);
             return Assert.Single(heartbeat.AiAssignments);
@@ -426,36 +492,49 @@ internal static class OperationsAudiencePreferencesHttpVerifier
 
     private static JsonNode SectionPrompt(JsonObject request) => JsonNode.Parse((string)request["messages"]![1]!["content"]!)!;
 
-    private static HttpResponseMessage RespondToSection(JsonObject request, bool invalidReference, bool preferArchive)
+    private static HttpResponseMessage RespondToSection(JsonObject request, bool invalidReference)
     {
         var messages = request["messages"]!.AsArray();
+        var prompt = SectionPrompt(request);
+        var section = (string)prompt["section"]!;
         var assistant = messages.LastOrDefault(message => (string?)message?["role"] == "assistant");
         if (assistant is null)
         {
             return Respond("read_audience_evidence", "{}");
         }
-        var prompt = SectionPrompt(request);
-        var section = (string)prompt["section"]!;
         var tool = (string)assistant["tool_calls"]![0]!["function"]!["name"]!;
         var result = JsonNode.Parse((string)messages[^1]!["content"]!)!;
         if (tool == "read_audience_evidence" && result["nextCursor"] is { } cursor)
         {
             return Respond("read_audience_evidence", new JsonObject { ["cursor"] = cursor.DeepClone() }.ToJsonString());
         }
-        if (preferArchive && section == "Topic" && tool == "read_audience_evidence")
+        if (tool == "read_audience_evidence" && section == "Topic")
         {
-            var item = result["items"]!.AsArray().First(item => (string?)item?["kind"] == "Danmu")!;
-            var offset = (double)item["offsetMs"]!;
-            return Respond("read_audience_archive", JsonSerializer.Serialize(new
+            return Respond("find_hotspots", "{\"limit\":1}");
+        }
+        if (tool == "find_hotspots")
+        {
+            var window = Assert.Single(result["windows"]!.AsArray())!;
+            if ((string?)prompt["scope"] == "Group")
             {
-                sourceId = (string)item["sourceId"]!, kind = "Danmu", fromMs = Math.Max(0, offset - 1),
-                toMs = offset + 1, search = "喜欢直播配乐", limit = 1
-            }));
+                return Respond("get_session_metrics", JsonSerializer.Serialize(new
+                {
+                    sourceId = (string)window["sourceId"]!, fromMs = (double)window["fromMs"]!, toMs = (double)window["toMs"]!
+                }));
+            }
+            return ReadArchive(window);
+        }
+        if (tool == "get_session_metrics")
+        {
+            return ReadArchive(result);
         }
         if (tool == "read_audience_archive")
         {
             var id = (string)Assert.Single(result["items"]!.AsArray())!["id"]!;
-            return Respond("submit_audience_finding", JsonSerializer.Serialize(new { summary = "该用户讨论了配乐。", evidenceIds = new[] { id } }));
+            var metrics = messages.Where(message => (string?)message?["role"] == "tool")
+                .Select(message => JsonNode.Parse((string)message!["content"]!)!).FirstOrDefault(page => page["buckets"] is JsonArray { Count: > 0 });
+            string[] ids = metrics?["evidenceId"] is { } metricsId ? [id, (string)metricsId!] : [id];
+            return Respond("submit_audience_finding", JsonSerializer.Serialize(new { summary = "该时段讨论了配乐。", evidenceIds = ids }));
         }
         if (tool == "read_audience_evidence" || invalidReference && section == "Room")
         {
@@ -464,7 +543,6 @@ internal static class OperationsAudiencePreferencesHttpVerifier
                 "Room" => invalidReference ? "unknown" : "m2",
                 "Time" => "m3",
                 "Monetary" => "m4",
-                "Topic" => "d1",
                 _ => throw new InvalidOperationException(section)
             };
             return Respond("submit_audience_finding", JsonSerializer.Serialize(new
@@ -475,6 +553,12 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         return Respond("finish_audience_section", JsonSerializer.Serialize(new
         {
             overview = section + " 证据概览。", limitations = new[] { "仅描述当前报告范围。" }
+        }));
+
+        static HttpResponseMessage ReadArchive(JsonNode window) => Respond("read_audience_archive", JsonSerializer.Serialize(new
+        {
+            sourceId = (string)window["sourceId"]!, kind = "Danmu", fromMs = (double)window["fromMs"]!,
+            toMs = (double)window["toMs"]!, limit = 1
         }));
     }
 

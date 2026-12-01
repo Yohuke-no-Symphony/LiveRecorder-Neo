@@ -143,7 +143,7 @@ internal sealed class AiAnalysisTools(IAiEvidenceReader reader)
         {
             Tool = tool, FromMs = from, ToMs = to, Kind = kind, Cursor = cursor, NextCursor = nextCursor,
             Truncated = nextCursor is not null
-        });
+        }, preserveIssuedCursor: true);
         if (page.Length > 0)
         {
             RememberContextRead(memory, tool, from, to, kind, null, cursor, limit);

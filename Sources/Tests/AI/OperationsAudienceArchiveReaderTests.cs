@@ -29,6 +29,7 @@ public sealed class OperationsAudienceArchiveReaderTests
             Event("Danmu", 1100, "00042", "   原始正文  ❤ "),
             Event("Danmu", 1200, "43", "其他用户"),
             Event("Danmu", 1300, "99", "T: 原始同传"),
+            Event("Danmu", 1350, "00042", "T: 本人同传"),
             Event("SuperChat", 1400, "43", "他人的 SC", 205m),
             Event("SuperChat", 1500, "00042", "重复文字的 SC", 30.25m),
             Event("SuperChat", 1600, "42", "重复文字的 SC", 50m),
@@ -59,12 +60,20 @@ public sealed class OperationsAudienceArchiveReaderTests
         Assert.Equal("   原始正文  ❤ ", danmu.Text);
         Assert.Null(danmu.Amount);
         Assert.Equal("T: 原始同传", Assert.Single((await ReadAsync(query with { Kind = "Translation" })).Items).Text);
+        var personalTranslation = await archiveReader.ReadAsync(input, source, query with { Kind = "Translation" },
+            "report-owner", "42", "zh-CN", timeout.Token, restrictSubject: true);
+        Assert.Equal("T: 本人同传", Assert.Single(personalTranslation.Items).Text);
+        Assert.Null(personalTranslation.NextCursor);
+        Assert.True(await archiveReader.IsRevisionCurrentAsync(input, source, "report-owner", "Translation", personalTranslation.Revision,
+            timeout.Token));
         Assert.Equal(nameof(MessageCode.REQUEST_INVALID), (await ReadAsync(query with { FromMs = 999 })).Error);
         Assert.Equal(nameof(MessageCode.REQUEST_INVALID), (await ReadAsync(query with { SourceId = "another-source" })).Error);
 
         var path = Path.Combine(fixture.Workspace.Paths.RecordsDirectory, session.DirectoryPath, "弹幕", "事件.jsonl");
         await File.AppendAllTextAsync(path, "\n", timeout.Token);
         Assert.Equal(nameof(MessageCode.AI_SOURCE_UNAVAILABLE), (await ReadAsync(query)).Error);
+        Assert.False(await archiveReader.IsRevisionCurrentAsync(input, source, "report-owner", "Translation", personalTranslation.Revision,
+            timeout.Token));
 
         Task<AiAudienceArchivePage> ReadAsync(AiAudienceArchiveQuery request) =>
             archiveReader.ReadAsync(input, source, request, "report-owner", "42", "zh-CN", timeout.Token);
@@ -97,6 +106,10 @@ public sealed class OperationsAudienceArchiveReaderTests
         var source = Assert.Single(await archiveReader.DescribeAsync(input, Aliases(), timeout.Token));
         var query = new AiAudienceArchiveQuery { SourceId = source.Id, Kind = "LiveMarker", FromMs = 1000, ToMs = 2500, Limit = 1 };
 
+        var personalMarker = await archiveReader.ReadAsync(input, source, query, "report-owner", "42", "zh-CN", timeout.Token,
+            restrictSubject: true);
+        Assert.Equal(nameof(MessageCode.REQUEST_INVALID), personalMarker.Error);
+        Assert.Empty(personalMarker.Items);
         var first = await ReadAsync(query);
         Assert.Null(first.Error);
         var marker = Assert.Single(first.Items);
@@ -107,6 +120,7 @@ public sealed class OperationsAudienceArchiveReaderTests
         Assert.Equal(2200, Assert.Single(next.Items).OffsetMs);
         Assert.Equal(first.Revision, next.Revision);
         Assert.Null(next.NextCursor);
+        Assert.True(await archiveReader.IsRevisionCurrentAsync(input, source, "report-owner", query.Kind, first.Revision, timeout.Token));
         var samples = await archiveReader.SampleAsync(input, [source], "report-owner", "42", timeout.Token);
         Assert.Equal(marker, Assert.Single(samples, item => item.Kind == "LiveMarker"));
 
@@ -114,6 +128,8 @@ public sealed class OperationsAudienceArchiveReaderTests
         var aligned = await ReadAsync(query);
         Assert.NotEqual(first.Revision, aligned.Revision);
         Assert.Equal(1400, Assert.Single(aligned.Items).OffsetMs);
+        Assert.False(await archiveReader.IsRevisionCurrentAsync(input, source, "report-owner", query.Kind, first.Revision, timeout.Token));
+        Assert.True(await archiveReader.IsRevisionCurrentAsync(input, source, "report-owner", query.Kind, aligned.Revision, timeout.Token));
 
         Task<AiAudienceArchivePage> ReadAsync(AiAudienceArchiveQuery request) =>
             archiveReader.ReadAsync(input, source, request, "report-owner", "42", "zh-CN", timeout.Token);

@@ -15,8 +15,8 @@ export interface OperationsAnalyticsParameters
   continuousGapMinutes: number
   revisitDays: number
   payingRoomCountLimit: number
-  groupDanmuSampleLimit: number
-  userDanmuSampleLimit: number
+  groupDanmuSampleLimit?: number
+  userDanmuSampleLimit?: number
   initialRanking: OperationsAnalyticsRankingQuery
 }
 

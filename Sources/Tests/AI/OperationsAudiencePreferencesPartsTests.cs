@@ -47,6 +47,27 @@ public sealed class OperationsAudiencePreferencesPartsTests
     }
 
     [Fact]
+    public void PlansOneInspectionTopicSectionWithoutPreloadedComments()
+    {
+        var input = new AiAudiencePreferencesInput
+        {
+            Evidence = [new() { Id = "m1", Kind = "Metrics" }],
+            ArchiveSources = [new() { Id = "source1" }],
+            InspectionEnabled = true
+        };
+
+        var parts = OperationsAudiencePreferencesParts.Plan(input);
+
+        Assert.Equal(new[] { "Room", "Time", "Monetary", "Topic" }, parts.Select(part => part.Section));
+        Assert.All(parts, part =>
+        {
+            Assert.True(part.InspectionEnabled);
+            Assert.Equal("m1", Assert.Single(part.Evidence).Id);
+            Assert.Equal(input.ArchiveSources, part.ArchiveSources);
+        });
+    }
+
+    [Fact]
     public void DeduplicatesFindingsAndKeepsTheGlobalEvidence()
     {
         var input = new AiAudiencePreferencesInput

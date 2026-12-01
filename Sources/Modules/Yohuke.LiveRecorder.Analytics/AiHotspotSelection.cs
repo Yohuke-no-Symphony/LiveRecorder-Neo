@@ -13,6 +13,10 @@ public static class AiHotspotSelection
         double fromMs, double toMs, bool baseline, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (fromMs >= toMs)
+        {
+            return [];
+        }
         var speaking = buckets.Where(bucket => bucket.DanmuCount > 0 && bucket.DurationMs > 0 &&
             bucket.OffsetMs < toMs && bucket.OffsetMs + bucket.DurationMs > fromMs);
         if (baseline)

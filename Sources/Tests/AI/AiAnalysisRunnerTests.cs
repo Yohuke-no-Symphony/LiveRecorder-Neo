@@ -8,6 +8,112 @@ namespace Yohuke.LiveRecorder.AI.Tests;
 public sealed class AiAnalysisRunnerTests
 {
     [Fact]
+    public async Task InspectionUsesScopedMetricsCursorsAndReadsHotspotTextBeforeCitingIt()
+    {
+        var job = Job();
+        job.InspectionEnabled = true;
+        job.Snapshot.DurationMs = 360000;
+        job.Snapshot.Buckets =
+        [
+            new() { OffsetMs = 0, DurationMs = 60000, DanmuCount = 100, DanmuUsers = 1, OnlineCoverageRate = 0, ObservedAmount = 30 },
+            new() { OffsetMs = 120000, DurationMs = 60000, DanmuCount = 15, DanmuUsers = 12 },
+            new() { OffsetMs = 300000, DurationMs = 60000, DanmuCount = 3, DanmuUsers = 3 }
+        ];
+        var reader = new AiTestEvidenceReader();
+        reader.Evidence.Add(new() { Id = "0:2", OffsetMs = 121000, Kind = "Danmu", Text = "想听这首歌的现场版" });
+        var client = new AiTestChatClient((call, messages) =>
+        {
+            if (call == 1)
+            {
+                Assert.Contains("find_hotspots", messages[0]!["content"]!.GetValue<string>());
+                return Tool("get_metrics", """{"fromMs":0,"toMs":360000,"limit":1}""");
+            }
+            var response = JsonNode.Parse(messages.Last()!["content"]!.GetValue<string>())!;
+            switch (call)
+            {
+                case 2:
+                    var first = Assert.Single(response["buckets"]!.AsArray());
+                    Assert.Equal(0d, first!["onlineCoverageRate"]!.GetValue<double>());
+                    Assert.Null(first["onlineAverage"]);
+                    Assert.Equal(30m, first["observedAmount"]!.GetValue<decimal>());
+                    Assert.Equal("1", response["nextCursor"]!.GetValue<string>());
+                    return Tool("get_metrics", """{"fromMs":60000,"toMs":360000,"limit":1,"cursor":"1"}""");
+                case 3:
+                    Assert.Equal("cursor", response["field"]!.GetValue<string>());
+                    return Tool("get_metrics", """{"fromMs":0,"toMs":360000,"limit":1,"cursor":"1"}""");
+                case 4:
+                    var second = Assert.Single(response["buckets"]!.AsArray());
+                    Assert.Equal(120000d, second!["offsetMs"]!.GetValue<double>());
+                    Assert.Equal("2", response["nextCursor"]!.GetValue<string>());
+                    return Tool("find_hotspots", """{"limit":1}""");
+                case 5:
+                    var hotspot = Assert.Single(response["windows"]!.AsArray());
+                    Assert.Equal(60000d, hotspot!["fromMs"]!.GetValue<double>());
+                    Assert.Equal(240000d, hotspot["toMs"]!.GetValue<double>());
+                    Assert.Equal(12, hotspot["danmuUsers"]!.GetValue<int>());
+                    return Tool("find_hotspots", """{"baseline":true}""");
+                case 6:
+                    var typical = Assert.Single(response["windows"]!.AsArray());
+                    Assert.Equal(0d, typical!["fromMs"]!.GetValue<double>());
+                    return Tool("get_messages", """{"fromMs":60000,"toMs":240000,"kind":"Danmu"}""");
+                default:
+                    Assert.Equal("想听这首歌的现场版", Assert.Single(response["items"]!.AsArray())!["text"]!.GetValue<string>());
+                    return Tool("submit_analysis", """
+                        {"overview":"观众讨论歌曲的现场版。","complete":true,"reviewedEvidenceIds":["0:1"],"topics":[{"id":"song","title":"期待歌曲现场版","summary":"有观众想听这首歌的现场版。","observations":"","startMs":120000,"endMs":180000,"evidenceIds":["0:2"]}]}
+                        """);
+            }
+        });
+
+        await new AiAnalysisRunner(client, reader).RunAsync(job, "", new AiTestCheckpoint(), CancellationToken.None);
+
+        Assert.Equal("Completed", job.State);
+        Assert.Equal(7, client.Calls);
+        Assert.Contains("find_hotspots", client.ToolNames);
+        Assert.Equal("0:2", Assert.Single(Assert.Single(job.Result.Topics).Evidence).Id);
+    }
+
+    [Fact]
+    public async Task InspectionKeepsIssuedCursorsAfterPageSizeChangesAndCheckpointReload()
+    {
+        var job = Job();
+        job.InspectionEnabled = true;
+        job.Snapshot.DurationMs = 180000;
+        job.Snapshot.Buckets = Enumerable.Range(0, 3)
+            .Select(index => new AiMetricBucket { OffsetMs = index * 60000, DurationMs = 60000, TranslationCount = 1 }).ToList();
+        var checkpoint = new AiTestCheckpoint();
+        var reader = new AiTestEvidenceReader();
+        var initial = new AiTestChatClient((call, _) => call switch
+        {
+            1 => Tool("get_metrics", """{"fromMs":0,"toMs":180000,"limit":1}"""),
+            2 => Tool("get_metrics", """{"fromMs":0,"toMs":180000,"limit":2}"""),
+            _ => new() { Message = new JsonObject { ["role"] = "assistant", ["content"] = "暂停" } }
+        });
+        await new AiAnalysisRunner(initial, reader).RunAsync(job, "", checkpoint, CancellationToken.None);
+        Assert.Equal("AI_FUNCTION_CALL_REQUIRED", job.ErrorCode);
+
+        var restored = checkpoint.Saved.Last();
+        var resumed = new AiTestChatClient((call, messages) =>
+        {
+            if (call == 1)
+            {
+                return Tool("get_analysis_state", """{"kind":"Reads","limit":4}""");
+            }
+            var response = JsonNode.Parse(messages.Last()!["content"]!.GetValue<string>())!;
+            if (call == 2)
+            {
+                Assert.Equal(new[] { "1", "2" }, response["reads"]!.AsArray().Select(item => item!["nextCursor"]!.GetValue<string>()));
+                return Tool("get_metrics", """{"fromMs":0,"toMs":180000,"limit":2,"cursor":"1"}""");
+            }
+            Assert.Equal(new[] { 60000d, 120000d }, response["buckets"]!.AsArray().Select(item => item!["offsetMs"]!.GetValue<double>()));
+            return Submit(true);
+        });
+        await new AiAnalysisRunner(resumed, reader).RunAsync(restored, "", checkpoint, CancellationToken.None);
+
+        Assert.Equal("Completed", restored.State);
+        Assert.Equal(3, resumed.Calls);
+    }
+
+    [Fact]
     public async Task ConfiguredModelRequestLimitStopsAfterOneRequest()
     {
         var job = Job();

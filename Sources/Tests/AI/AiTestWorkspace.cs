@@ -49,14 +49,17 @@ internal sealed class AiTestWorkspace : IDisposable
         })));
     }
 
-    internal Task<AiAnalysisSnapshot> PrepareAsync(SessionDetail detail, CancellationToken cancellationToken = default)
+    internal Task<AiAnalysisSnapshot> PrepareAsync(SessionDetail detail, CancellationToken cancellationToken = default, bool inspectionEnabled = false)
     {
         var input = new AiInputManifestFactory(Paths, Data).Create(detail, Settings, out var paths);
         var sources = input.Sources.Select((source, index) => new
         {
             source.Id, Path = Path.Combine(Paths.RecordsDirectory, paths[index])
         }).ToDictionary(source => source.Id, source => source.Path);
-        return BuildSnapshotAsync(new() { JobId = Guid.NewGuid().ToString("N"), SessionId = detail.Session.Id }, input, sources, cancellationToken);
+        return BuildSnapshotAsync(new()
+        {
+            JobId = Guid.NewGuid().ToString("N"), SessionId = detail.Session.Id, InspectionEnabled = inspectionEnabled
+        }, input, sources, cancellationToken);
     }
 
     internal async Task<AiAnalysisSnapshot> BuildSnapshotAsync(AiExecutionState execution, AiInputManifest input,

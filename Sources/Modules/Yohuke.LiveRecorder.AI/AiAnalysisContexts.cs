@@ -220,10 +220,11 @@ internal sealed class AiAnalysisContexts(IAiEvidenceReader reader)
         }
     }
 
-    internal static void RecordRead(AiAnalysisMemory memory, AiAnalysisRead read)
+    internal static void RecordRead(AiAnalysisMemory memory, AiAnalysisRead read, bool preserveIssuedCursor = false)
     {
         var index = memory.Reads.FindIndex(item => item.Tool == read.Tool && item.FromMs == read.FromMs && item.ToMs == read.ToMs &&
-            item.Kind == read.Kind && item.Query == read.Query && item.Cursor == read.Cursor);
+            item.Kind == read.Kind && item.Query == read.Query && item.Cursor == read.Cursor &&
+            (!preserveIssuedCursor || item.NextCursor == read.NextCursor));
         if (index < 0)
         {
             memory.Reads.Add(read);

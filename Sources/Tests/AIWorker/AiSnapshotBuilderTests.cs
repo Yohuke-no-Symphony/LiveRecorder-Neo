@@ -9,8 +9,10 @@ public sealed class AiSnapshotBuilderTests : IDisposable
 {
     private readonly string directory = Path.Combine(Path.GetTempPath(), "ai-snapshot-" + Guid.NewGuid().ToString("N"));
 
-    [Fact]
-    public async Task ProjectsFixedSourcesAndDeduplicatesEvidenceWithoutChangingStatistics()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProjectsFixedSourcesAndDeduplicatesEvidenceWithoutChangingStatistics(bool inspectionEnabled)
     {
         Directory.CreateDirectory(directory);
         var events = new RecordedEventEnvelope[]
@@ -18,7 +20,7 @@ public sealed class AiSnapshotBuilderTests : IDisposable
             new() { Sequence = 1, EventId = "outside", OffsetMs = 0, Text = "outside" },
             new() { Sequence = 2, EventId = "translation", OffsetMs = 1000, Text = "EN: hello" },
             new() { Sequence = 3, EventId = "translation", OffsetMs = 2000, Text = "duplicate" },
-            new() { Sequence = 4, EventId = "sc", Kind = "SuperChat", OffsetMs = 3000, Text = "question", Amount = 30, TransactionId = "sc" },
+            new() { Sequence = 4, EventId = "sc", Kind = "SuperChat", OffsetMs = 3000, Text = "question", Amount = 30, TransactionId = "sc", UserId = "44" },
             new() { Sequence = 5, EventId = "end", OffsetMs = 4000, Text = "excluded" }
         };
         var path = Path.Combine(directory, "raw.jsonl");
@@ -29,7 +31,7 @@ public sealed class AiSnapshotBuilderTests : IDisposable
             Sources = [new() { Id = "first", StartOffsetMs = 10000, FromMs = 1000, ToMs = 4000, Length = new FileInfo(path).Length }]
         };
 
-        var snapshot = await new AiSnapshotBuilder().BuildAsync(new() { SessionId = "session" }, manifest,
+        var snapshot = await new AiSnapshotBuilder().BuildAsync(new() { SessionId = "session", InspectionEnabled = inspectionEnabled }, manifest,
             new Dictionary<string, string> { ["first"] = path }, directory);
         var evidence = await new AiFileEvidenceReader(directory).ReadAsync(snapshot, 0, snapshot.DurationMs, null, null, null, 40, default);
 
@@ -39,8 +41,11 @@ public sealed class AiSnapshotBuilderTests : IDisposable
         Assert.Equal("fixed", snapshot.SourceFingerprint);
         Assert.Equal(3000, snapshot.RecordedDurationMs);
         Assert.Equal(2, Assert.Single(snapshot.Segments).EvidenceCount);
-        Assert.Equal(30, Assert.Single(snapshot.Buckets).SuperChatAmount);
-        Assert.Equal(1, Assert.Single(snapshot.Buckets).TranslationCount);
+        var metrics = Assert.Single(snapshot.Buckets);
+        Assert.Equal(30, metrics.SuperChatAmount);
+        Assert.Equal(1, metrics.TranslationCount);
+        Assert.Equal(inspectionEnabled ? 30m : null, metrics.ObservedAmount);
+        Assert.Equal(inspectionEnabled ? 1 : null, metrics.PayingUsers);
     }
 
     [Fact]

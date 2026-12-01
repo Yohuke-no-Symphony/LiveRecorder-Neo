@@ -10,10 +10,11 @@ internal static class OperationsAudiencePreferencesParts
     internal static AiAudiencePreferencesInput[] Plan(AiAudiencePreferencesInput input)
     {
         var scope = input.Evidence.Where(evidence => evidence.Id == "m1").ToArray();
-        var topics = input.Evidence.Where(evidence => evidence.Kind == "Danmu" ||
+        var topics = input.InspectionEnabled ? [input with { Section = "Topic", Evidence = scope }] :
+            input.Evidence.Where(evidence => evidence.Kind == "Danmu" ||
                 input.ArchiveSources is not null && AiAudienceArchiveQuery.IsSupportedKind(evidence.Kind))
-            .Chunk(TOPIC_SAMPLE_LIMIT)
-            .Select(samples => input with { Section = "Topic", Evidence = [.. scope, .. samples] }).ToArray();
+                .Chunk(TOPIC_SAMPLE_LIMIT)
+                .Select(samples => input with { Section = "Topic", Evidence = [.. scope, .. samples] }).ToArray();
         if (topics.Length == 0 && input.ArchiveSources is { Count: > 0 })
         {
             topics = [input with { Section = "Topic", Evidence = scope }];
@@ -67,7 +68,7 @@ internal static class OperationsAudiencePreferencesParts
             .OrderBy(item => item.Part).ThenBy(item => item.Index)
             .Select(item => item.Finding).ToArray();
         var limitations = parts.SelectMany(part => part.Limitations).Select(limitation => limitation.Trim());
-        if (!input.Evidence.Any(evidence => AiAudiencePreferencesValidation.IsAudienceComment(evidence.Kind)))
+        if (!input.InspectionEnabled && !input.Evidence.Any(evidence => AiAudiencePreferencesValidation.IsAudienceComment(evidence.Kind)))
         {
             limitations = limitations.Prepend(input.ArchiveSources is null ? NoDanmuLimitation(input.Language) : NoAudienceComments(input.Language));
         }

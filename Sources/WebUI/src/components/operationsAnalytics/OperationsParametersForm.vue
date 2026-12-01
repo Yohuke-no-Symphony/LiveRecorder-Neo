@@ -39,7 +39,7 @@ import OperationsRankingFields from './OperationsRankingFields.vue'
 const props = defineProps<{ rooms: OperationsAnalyticsRoom[]; disabled?: boolean }>()
 const parameters = defineModel<OperationsAnalyticsParameters>({ required: true })
 const basicKeys = ['crossRoomWindowMinutes', 'continuousGapMinutes', 'revisitDays'] as const
-const advancedKeys = ['payingRoomCountLimit', 'groupDanmuSampleLimit', 'userDanmuSampleLimit'] as const
+const advancedKeys = ['payingRoomCountLimit'] as const
 type NumberKey = (typeof basicKeys | typeof advancedKeys)[number]
 const { t } = useI18n()
 const roomOptions = computed(() => props.rooms.map(room => ({ id: room.id, room, title: room.name })))

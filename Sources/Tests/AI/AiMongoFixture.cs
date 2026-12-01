@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.DataProtection;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using Yohuke.LiveRecorder.AI.Contracts;
 using Yohuke.LiveRecorder.Application.AI;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.AI;
@@ -73,7 +74,7 @@ internal sealed class AiMongoFixture : IAsyncDisposable
             {
                 TempDirectory = Workspace.Paths.DataDirectory, MinimumFreeBytes = 0, MaxConcurrentEncodes = 1
             },
-            Capabilities = new() { AiExecutionVersion = 1 }
+            Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION }
         }, cancellationToken);
         return await Workers.RequireAsync(created.Worker.Id, cancellationToken);
     }

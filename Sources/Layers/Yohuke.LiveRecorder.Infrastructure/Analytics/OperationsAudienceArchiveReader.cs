@@ -40,13 +40,15 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
     }
 
     internal async Task<AiAudienceArchivePage> ReadAsync(OperationsAnalyticsReportInput input, AiAudienceArchiveSource source,
-        AiAudienceArchiveQuery query, string ownerId, string? uid, string language, CancellationToken cancellationToken)
+        AiAudienceArchiveQuery query, string ownerId, string? uid, string language, CancellationToken cancellationToken,
+        bool restrictSubject = false)
     {
         if (query.SourceId != source.Id || !AiAudienceArchiveQuery.IsSupportedKind(query.Kind) || query.Cursor is < 0 ||
             query.Limit is < 1 or > AiAudienceArchiveQuery.MAXIMUM_PAGE_SIZE ||
             query.Search is { Length: > AiAudienceArchiveQuery.MAXIMUM_SEARCH_LENGTH } ||
             !double.IsFinite(query.FromMs) || !double.IsFinite(query.ToMs) || query.FromMs < source.FromMs ||
-            query.ToMs > source.ToMs || query.ToMs <= query.FromMs || query.ToMs - query.FromMs > AiAudienceArchiveQuery.MAXIMUM_WINDOW_MS)
+            query.ToMs > source.ToMs || query.ToMs <= query.FromMs || query.ToMs - query.FromMs > AiAudienceArchiveQuery.MAXIMUM_WINDOW_MS ||
+            restrictSubject && uid is not null && query.Kind == "LiveMarker")
         {
             return Error(MessageCode.REQUEST_INVALID);
         }
@@ -58,9 +60,25 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
         {
             return Error(MessageCode.AI_SOURCE_UNAVAILABLE);
         }
-        var page = await ReadVerifiedAsync(archive, source, query, ownerId, uid, zone, cancellationToken);
+        var page = await ReadVerifiedAsync(archive, source, query, ownerId, uid, zone, cancellationToken, restrictSubject);
         return page.Error is null && await FindAsync(input, source, range, cancellationToken) is null
             ? Error(MessageCode.AI_SOURCE_UNAVAILABLE) : page;
+    }
+
+    internal async Task<bool> IsRevisionCurrentAsync(OperationsAnalyticsReportInput input, AiAudienceArchiveSource source,
+        string ownerId, string kind, string? revision, CancellationToken cancellationToken)
+    {
+        var archive = await FindAsync(input, source, OperationsAnalyticsCalendar.RangeUtc(input), cancellationToken);
+        if (archive is null)
+        {
+            return false;
+        }
+        if (kind == "LiveMarker")
+        {
+            var files = await liveMarkers.ListAsync(archive.Input.SessionId, new LiveMarkerActor(ownerId, "", false), cancellationToken);
+            return MarkerRevision(archive.Input.Fingerprint, files.Files) == revision;
+        }
+        return archive.Input.Fingerprint == revision;
     }
 
     internal async Task<IReadOnlyList<AiAudienceEvidence>> SampleAsync(OperationsAnalyticsReportInput input,
@@ -92,7 +110,7 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
         return samples;
     }
 
-    private async Task<OperationsAnalyticsArchive?> FindAsync(OperationsAnalyticsReportInput input, AiAudienceArchiveSource source,
+    internal async Task<OperationsAnalyticsArchive?> FindAsync(OperationsAnalyticsReportInput input, AiAudienceArchiveSource source,
         (DateTime FromUtc, DateTime ToUtc) range, CancellationToken cancellationToken)
     {
         var fixedSource = input.Sources.FirstOrDefault(candidate => candidate.Id == source.Id);
@@ -104,7 +122,7 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
         return archive is not null && DescribeSource(input, fixedSource, archive, source.Room, range) == source ? archive : null;
     }
 
-    private static AiAudienceArchiveSource? DescribeSource(OperationsAnalyticsReportInput input, OperationsAnalyticsReportSource fixedSource,
+    internal static AiAudienceArchiveSource? DescribeSource(OperationsAnalyticsReportInput input, OperationsAnalyticsReportSource fixedSource,
         OperationsAnalyticsArchive archive, string room, (DateTime FromUtc, DateTime ToUtc) range)
     {
         if (!int.TryParse(fixedSource.Id, NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
@@ -120,13 +138,14 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
     }
 
     private async Task<AiAudienceArchivePage> ReadVerifiedAsync(OperationsAnalyticsArchive archive, AiAudienceArchiveSource source,
-        AiAudienceArchiveQuery query, string ownerId, string? uid, TimeZoneInfo zone, CancellationToken cancellationToken)
+        AiAudienceArchiveQuery query, string ownerId, string? uid, TimeZoneInfo zone, CancellationToken cancellationToken,
+        bool restrictSubject = false)
     {
         try
         {
             return query.Kind == "LiveMarker"
                 ? await ReadMarkersAsync(archive.Input, source, query, ownerId, zone, cancellationToken)
-                : await ReadEventsAsync(archive, source, query, uid, zone, cancellationToken);
+                : await ReadEventsAsync(archive, source, query, uid, zone, cancellationToken, restrictSubject);
         }
         catch (RegexMatchTimeoutException)
         {
@@ -143,11 +162,11 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
     }
 
     private async Task<AiAudienceArchivePage> ReadEventsAsync(OperationsAnalyticsArchive archive, AiAudienceArchiveSource source,
-        AiAudienceArchiveQuery query, string? uid, TimeZoneInfo zone, CancellationToken cancellationToken)
+        AiAudienceArchiveQuery query, string? uid, TimeZoneInfo zone, CancellationToken cancellationToken, bool restrictSubject)
     {
         var recordedKind = query.Kind == "SuperChat" ? "SuperChat" : "Danmu";
         var translations = recordedKind == "Danmu" ? TranslationDanmuPattern.Create(archive.Input.TranslationPattern) : null;
-        var subject = query.Kind == "Translation" ? null : uid;
+        var subject = query.Kind == "Translation" && !restrictSubject ? null : uid;
         var page = new OperationsAudienceArchivePageBuilder(query, archive.Input.Fingerprint);
         foreach (var slice in archive.Input.Sources.Where(slice => slice.IsAvailable))
         {

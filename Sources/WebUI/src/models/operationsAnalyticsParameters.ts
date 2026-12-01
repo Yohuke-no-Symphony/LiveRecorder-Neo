@@ -9,8 +9,6 @@ export const operationsAnalyticsLimits = {
   continuousGapMinutes: positiveInteger,
   revisitDays: positiveInteger,
   payingRoomCountLimit: positiveInteger,
-  groupDanmuSampleLimit: { min: 0, max: 96 },
-  userDanmuSampleLimit: { min: 0, max: 24 },
 } as const
 
 export function defaultOperationsAnalyticsParameters(dayStart = 360): OperationsAnalyticsParameters
@@ -21,8 +19,6 @@ export function defaultOperationsAnalyticsParameters(dayStart = 360): Operations
     continuousGapMinutes: 30,
     revisitDays: 7,
     payingRoomCountLimit: 4,
-    groupDanmuSampleLimit: 96,
-    userDanmuSampleLimit: 24,
     initialRanking: { rankBy: 'Revenue', page: 1 },
   }
 }

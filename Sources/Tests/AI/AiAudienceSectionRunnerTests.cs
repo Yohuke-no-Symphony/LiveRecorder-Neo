@@ -159,6 +159,8 @@ public sealed class AiAudienceSectionRunnerTests
         Assert.Equal("Completed", job.State);
         Assert.Contains("list_audience_archives", client.ToolNames);
         Assert.Contains("read_audience_archive", client.ToolNames);
+        Assert.DoesNotContain("find_hotspots", client.ToolNames);
+        Assert.DoesNotContain("get_session_metrics", client.ToolNames);
         Assert.Equal(new[] { comment.Id, translation.Id }, Assert.Single(job.Result.AudiencePreferences!.Findings).EvidenceIds);
         Assert.Equal(7, job.ToolCalls);
         Assert.Equal(4, checkpoint.Memories[^1].AudienceSection!.EvidenceReadCount);
@@ -214,6 +216,170 @@ public sealed class AiAudienceSectionRunnerTests
         Assert.Equal(new[] { 4, 2, 2, 2, 2 }, queries.Select(query => query.Limit));
         Assert.Equal(0, job.Context.ProgressRecoveries);
         Assert.Equal(comment, Assert.Single(checkpoint.Memories[^1].AudienceSection!.ArchiveEvidence!));
+    }
+
+    [Fact]
+    public async Task InspectsHotspotsAndMetricsThenContinuesPastTwentyFourArchivePages()
+    {
+        var job = CreateJob();
+        var checkpoint = new AiTestCheckpoint();
+        var archiveQueries = new List<AiAudienceArchiveQuery>();
+        var inspectionQueries = new List<AiSessionInspectionQuery>();
+        var comment = ArchiveEvidence("a123456789012345678901234", "Danmu", "source1", "讨论晚间活动");
+        var metrics = new AiAudienceEvidence
+        {
+            Id = "m2", Kind = "Metrics", SourceId = "source1", OffsetMs = 1000, Label = "场次时段", Text = "该时段有 12 位用户发言"
+        };
+        var client = new AiTestChatClient((request, messages) =>
+        {
+            switch (request)
+            {
+                case 1:
+                    return UseTool("read_audience_evidence", "{}");
+                case 2:
+                    return UseTool("find_hotspots", "{}");
+                case 3:
+                    Assert.Equal(12, ToolResponse(messages)["windows"]![0]!["danmuUsers"]!.GetValue<int>());
+                    return UseTool("find_hotspots", """{"sourceId":"source1","baseline":true}""");
+                case 4:
+                    Assert.Equal(2, ToolResponse(messages)["windows"]![0]!["danmuUsers"]!.GetValue<int>());
+                    return UseTool("get_session_metrics", """{"sourceId":"source1","fromMs":1000,"toMs":5000}""");
+                case 5:
+                    Assert.Equal(metrics.Id, ToolResponse(messages)["evidenceId"]!.GetValue<string>());
+                    Assert.Null(ToolResponse(messages)["evidence"]);
+                    return ReadArchive("source1", "Danmu", limit: 40);
+                case 30:
+                    Assert.Equal(comment.Text, ToolResponse(messages)["items"]![0]!["text"]!.GetValue<string>());
+                    return SubmitTopic(comment.Id, metrics.Id);
+                case 31:
+                    return UseTool("finish_audience_section", """{"overview":"讨论集中在晚间活动。","limitations":[]}""");
+                default:
+                    var response = ToolResponse(messages);
+                    Assert.Empty(response["items"]!.AsArray());
+                    return ReadArchive("source1", "Danmu", response["nextCursor"]!.GetValue<int>(), limit: 40);
+            }
+        });
+
+        await new AiAudiencePreferencesRunner(client).RunAsync(job, CreateArchiveInput() with { InspectionEnabled = true },
+            "", checkpoint, default, (query, _) =>
+            {
+                archiveQueries.Add(query);
+                var read = archiveQueries.Count;
+                return Task.FromResult(read < 25
+                    ? new AiAudienceArchivePage { NextCursor = read, Revision = "fixed" }
+                    : new AiAudienceArchivePage { Items = [comment], Revision = "fixed" });
+            },
+            (query, _) =>
+            {
+                inspectionQueries.Add(query);
+                return Task.FromResult(query.Kind == AiSessionInspectionQuery.METRICS
+                    ? new AiSessionInspectionPage
+                    {
+                        SourceId = "source1", FromMs = 1000, ToMs = 5000, Revision = "fixed", Evidence = metrics,
+                        Buckets = [new() { OffsetMs = 1000, DurationMs = 4000, DanmuCount = 24 }]
+                    }
+                    : new AiSessionInspectionPage
+                    {
+                        SourceId = query.SourceId, Revision = "fixed", SourceCount = 1, AvailableSourceCount = 1,
+                        Windows = query.Baseline ? [new("source1", 5000, 8000, 6000, 2, 3)] : [new("source1", 1000, 5000, 2000, 12, 24)]
+                    });
+            });
+
+        Assert.Equal("Completed", job.State);
+        Assert.Equal(0, job.Context.ProgressRecoveries);
+        Assert.Equal(25, archiveQueries.Count);
+        Assert.All(archiveQueries, query => Assert.Equal(40, query.Limit));
+        Assert.Equal(new[] { "Hotspots", "Hotspots", "Metrics" }, inspectionQueries.Select(query => query.Kind));
+        Assert.Equal(new[] { comment.Id, metrics.Id }, Assert.Single(job.Result.AudiencePreferences!.Findings).EvidenceIds);
+        var section = checkpoint.Memories[^1].AudienceSection!;
+        Assert.Equal(new[] { metrics with { Text = "" }, comment with { Text = "" } }, section.ArchiveEvidence);
+        Assert.All(section.ArchiveReads!, read => Assert.Empty(read.Page.Items));
+        Assert.All(section.InspectionReads!, read => Assert.Null(read.Evidence));
+    }
+
+    [Fact]
+    public async Task ReadingTwoDeliveredArchivePagesTogetherDoesNotAdvanceProgress()
+    {
+        var job = CreateJob();
+        var checkpoint = new AiTestCheckpoint();
+        var client = new AiTestChatClient((request, _) =>
+        {
+            switch (request)
+            {
+                case 1:
+                    return UseTool("read_audience_evidence", "{}");
+                case 2:
+                    return ReadArchive("source1", "Danmu", limit: 1);
+                case 3:
+                    return ReadArchive("source1", "Danmu", cursor: 1, limit: 1);
+                case 4:
+                    return ReadArchive("source1", "Danmu", limit: 2);
+                case 5:
+                    Assert.Equal(1, checkpoint.Memories[^1].NoProgressRounds);
+                    return UseTool("finish_audience_section", """{"overview":"本时段未发现话题。","limitations":["已读窗口无弹幕。"]}""");
+                default:
+                    throw new InvalidOperationException("Unexpected model request.");
+            }
+        });
+
+        await new AiAudiencePreferencesRunner(client).RunAsync(job, CreateArchiveInput() with { InspectionEnabled = true },
+            "", checkpoint, default, (query, _) => Task.FromResult(new AiAudienceArchivePage
+            {
+                NextCursor = (query.Cursor ?? 0) + query.Limit, Revision = "fixed"
+            }));
+
+        Assert.Equal("Completed", job.State);
+        Assert.Equal(3, checkpoint.Memories[^1].AudienceSection!.ArchiveReads!.Count);
+    }
+
+    [Fact]
+    public async Task ShortensAnUndeliveredMetricsPageWhenItsConversationIsTooLarge()
+    {
+        var job = CreateJob();
+        var input = CreateArchiveInput() with { InspectionEnabled = true, Section = "Time" };
+        var checkpoint = new AiTestCheckpoint();
+        var limits = new List<int?>();
+        var metrics = new AiAudienceEvidence { Id = "m2", Kind = "Metrics", SourceId = "source1", OffsetMs = 0, Text = "统计证据" };
+        var client = new AiTestChatClient((request, messages) =>
+        {
+            switch (request)
+            {
+                case 1:
+                    return UseTool("read_audience_evidence", "{}");
+                case 2:
+                case 6:
+                    return UseTool("get_session_metrics", """{"sourceId":"source1","limit":12}""");
+                case 3:
+                case 4:
+                    throw new AiProviderException("AI_CONTEXT_LENGTH_EXCEEDED");
+                case 5:
+                    Assert.Equal(6, Handoff(messages)["sessionInspection"]!["retryQuery"]!["limit"]!.GetValue<int>());
+                    Assert.Null(checkpoint.Memories[^1].AudienceSection!.ArchiveEvidence);
+                    return SubmitTopic(metrics.Id);
+                case 7:
+                    Assert.Equal(metrics.Id, ToolResponse(messages)["evidenceId"]!.GetValue<string>());
+                    return SubmitTopic(metrics.Id);
+                case 8:
+                    return UseTool("finish_audience_section", """{"overview":"已核对时段统计。","limitations":[]}""");
+                default:
+                    throw new InvalidOperationException("Unexpected model request.");
+            }
+        });
+
+        await new AiAudiencePreferencesRunner(client).RunAsync(job, input, "", checkpoint, default, inspectionReader: (query, _) =>
+        {
+            limits.Add(query.Limit);
+            return Task.FromResult(new AiSessionInspectionPage
+            {
+                SourceId = "source1", FromMs = 0, ToMs = 60_000, Revision = "stable", Evidence = metrics,
+                Buckets = [new() { OffsetMs = 0, DurationMs = 60_000, DanmuCount = 10 }]
+            });
+        });
+
+        Assert.Equal("Completed", job.State);
+        Assert.Equal(new int?[] { 12, 6 }, limits);
+        Assert.Equal(metrics.Id, Assert.Single(Assert.Single(job.Result.AudiencePreferences!.Findings).EvidenceIds));
+        Assert.Null(checkpoint.Memories[^1].AudienceSection!.PendingInspectionRead);
     }
 
     [Fact]

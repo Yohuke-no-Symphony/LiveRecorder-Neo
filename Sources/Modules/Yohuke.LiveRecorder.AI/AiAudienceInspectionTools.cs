@@ -10,14 +10,13 @@ internal sealed class AiAudienceInspectionTools(AiAudiencePreferencesInput input
 {
     internal const string FIND_HOTSPOTS = "find_hotspots";
     internal const string GET_SESSION_METRICS = "get_session_metrics";
-    internal const int DEFAULT_PAGE_SIZE = 12;
 
     internal static void AppendDefinitions(JsonArray definitions)
     {
         definitions.Add(JsonNode.Parse($$$$"""
             {"type":"function","function":{"name":"{{{{FIND_HOTSPOTS}}}}","description":"Find archived discussion windows ranked by unique ordinary chatters and message counts. Set baseline to true for comparison windows. Omit sourceId to consider the report's full scope. Reuse nextCursor with the same filters.",
-              "parameters":{"type":"object","properties":{"sourceId":{"type":"string","maxLength":32},"fromMs":{"type":"number"},
-                "toMs":{"type":"number"},"baseline":{"type":"boolean"},"cursor":{"type":"integer","minimum":0},
+              "parameters":{"type":"object","properties":{"sourceId":{"type":"string","maxLength":32},
+                "baseline":{"type":"boolean"},"cursor":{"type":"integer","minimum":0},
                 "limit":{"type":"integer","minimum":1,"maximum":{{{{AiSessionInspectionQuery.MAXIMUM_PAGE_SIZE}}}}}},"additionalProperties":false}}}
             """));
         definitions.Add(JsonNode.Parse($$$$"""
@@ -65,8 +64,9 @@ internal sealed class AiAudienceInspectionTools(AiAudiencePreferencesInput input
             {
                 Evidence = page.Evidence is null ? null : AiAudienceSectionTools.Metadata(page.Evidence)
             };
-            advanced = state.InspectionReads?.Any(read => read.Error is null && SameScope(read.Query, query) &&
-                read.Revision == page.Revision && AiAudienceSectionTools.Covers(read.Query.Cursor, read.NextCursor, query.Cursor, page.NextCursor)) != true;
+            var ranges = state.InspectionReads?.Where(read => read.Error is null && SameScope(read.Query, query) &&
+                read.Revision == page.Revision).Select(read => (read.Query.Cursor, read.NextCursor));
+            advanced = !AiAudienceSectionTools.Covers(ranges, query.Cursor, page.NextCursor);
         }
         state.InspectionRetryQuery = null;
         return (JsonSerializer.SerializeToNode(new
@@ -106,15 +106,15 @@ internal sealed class AiAudienceInspectionTools(AiAudiencePreferencesInput input
     private AiSessionInspectionQuery ParseQuery(string name, JsonObject arguments)
     {
         var hotspots = name == FIND_HOTSPOTS;
-        if (arguments.Any(argument => argument.Key is not ("sourceId" or "fromMs" or "toMs" or "cursor" or "limit") &&
-                (argument.Key != "baseline" || !hotspots)))
+        if (arguments.Any(argument => argument.Key is not ("sourceId" or "cursor" or "limit") &&
+                (hotspots ? argument.Key != "baseline" : argument.Key is not ("fromMs" or "toMs"))))
         {
             throw new AiToolValidationException("function.arguments", "Use only the supplied fields for this tool.");
         }
         var sourceId = hotspots && arguments["sourceId"] is null ? null :
             AiAudienceSectionTools.ReadText(arguments["sourceId"], "sourceId", AiAudiencePreferencesValidation.MAX_EVIDENCE_ID_LENGTH);
-        var source = sourceId is null ? null : input.ArchiveSources!.FirstOrDefault(item => item.Id == sourceId)
-            ?? throw new AiToolValidationException("sourceId", "Choose a source listed for this report.");
+        var source = sourceId is null ? null : (input.ArchiveSources!.FirstOrDefault(item => item.Id == sourceId)
+            ?? throw new AiToolValidationException("sourceId", "Choose a source listed for this report."));
         var from = ReadOffset(arguments["fromMs"], "fromMs");
         var to = ReadOffset(arguments["toMs"], "toMs");
         if ((from.HasValue || to.HasValue) && (source is null || !from.HasValue || !to.HasValue ||
@@ -129,7 +129,7 @@ internal sealed class AiAudienceInspectionTools(AiAudiencePreferencesInput input
         }
         var cursor = AiAudienceSectionTools.ReadOptionalInteger(arguments["cursor"], "cursor", 0, int.MaxValue);
         var limit = AiAudienceSectionTools.ReadOptionalInteger(arguments["limit"], "limit", 1, AiSessionInspectionQuery.MAXIMUM_PAGE_SIZE)
-            ?? DEFAULT_PAGE_SIZE;
+            ?? AiSessionInspectionQuery.DEFAULT_PAGE_SIZE;
         var query = new AiSessionInspectionQuery
         {
             Kind = hotspots ? AiSessionInspectionQuery.HOTSPOTS : AiSessionInspectionQuery.METRICS,
@@ -137,22 +137,23 @@ internal sealed class AiAudienceInspectionTools(AiAudiencePreferencesInput input
         };
         if (state.InspectionRetryQuery is { } retry && SameScope(retry, query) && retry.Cursor == query.Cursor)
         {
-            query = query with { Limit = Math.Min(limit, retry.Limit ?? DEFAULT_PAGE_SIZE) };
+            query = query with { Limit = Math.Min(limit, retry.Limit ?? AiSessionInspectionQuery.DEFAULT_PAGE_SIZE) };
         }
         return query;
     }
 
     private bool IsValidPage(AiSessionInspectionQuery query, AiSessionInspectionPage page)
     {
-        if (page.NextCursor is { } next && next <= (query.Cursor ?? 0) || query.SourceId is not null && page.SourceId != query.SourceId ||
-            page.Windows.Count + page.Buckets.Count > (query.Limit ?? DEFAULT_PAGE_SIZE))
+        if (page.NextCursor is { } next && next <= (query.Cursor ?? 0) || page.SourceId != query.SourceId || string.IsNullOrEmpty(page.Revision) ||
+            page.Windows.Count + page.Buckets.Count > (query.Limit ?? AiSessionInspectionQuery.DEFAULT_PAGE_SIZE))
         {
             return false;
         }
         if (page.Evidence is { } item)
         {
             var metadata = AiAudienceSectionTools.Metadata(item);
-            if (item.Kind != "Metrics" || string.IsNullOrWhiteSpace(item.Id) || item.Id.Length > AiAudiencePreferencesValidation.MAX_EVIDENCE_ID_LENGTH ||
+            if (item.Kind != "Metrics" || item.SourceId != page.SourceId || item.OffsetMs != page.FromMs ||
+                string.IsNullOrWhiteSpace(item.Id) || item.Id.Length > AiAudiencePreferencesValidation.MAX_EVIDENCE_ID_LENGTH ||
                 input.Evidence.Any(existing => existing.Id == item.Id) ||
                 state.ArchiveEvidence?.Any(existing => existing.Id == item.Id && existing != metadata) == true)
             {
@@ -161,10 +162,13 @@ internal sealed class AiAudienceInspectionTools(AiAudiencePreferencesInput input
         }
         if (query.Kind == AiSessionInspectionQuery.HOTSPOTS)
         {
-            return page.Buckets.Count == 0 && page.Windows.All(window => IsWithinSource(query, window.SourceId, window.FromMs, window.ToMs));
+            return page.FromMs is null && page.ToMs is null && page.Buckets.Count == 0 &&
+                page.Windows.All(window => window.PeakMs >= window.FromMs && window.PeakMs < window.ToMs &&
+                    IsWithinSource(query, window.SourceId, window.FromMs, window.ToMs));
         }
-        return page.Windows.Count == 0 && page.Buckets.All(bucket => IsWithinSource(query, query.SourceId!, bucket.OffsetMs,
-            bucket.OffsetMs + bucket.DurationMs));
+        return page.Windows.Count == 0 && page.FromMs is { } from && page.ToMs is { } to &&
+            IsWithinSource(query, query.SourceId!, from, to) &&
+            page.Buckets.All(bucket => bucket.OffsetMs >= from && bucket.DurationMs > 0 && bucket.OffsetMs + bucket.DurationMs <= to);
     }
 
     private bool IsWithinSource(AiSessionInspectionQuery query, string sourceId, double from, double to)

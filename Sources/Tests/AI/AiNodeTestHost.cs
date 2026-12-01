@@ -31,7 +31,8 @@ internal sealed class AiNodeTestHost(AiMongoFixture fixture, IAiAnalysisRunner r
                 var heartbeat = new WorkerHeartbeat
                 {
                     AppliedConfigurationRevision = worker.ConfigurationRevision,
-                    Capabilities = new() { AiExecutionVersion = 1 }, Telemetry = new() { FreeBytes = long.MaxValue }
+                    Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION },
+                    Telemetry = new() { FreeBytes = long.MaxValue }
                 };
                 if (assignment is not null)
                 {

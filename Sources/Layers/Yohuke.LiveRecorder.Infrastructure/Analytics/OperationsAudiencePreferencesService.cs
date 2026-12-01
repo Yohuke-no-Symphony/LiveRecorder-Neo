@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.AI.Contracts;
+using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.AI;
 using Yohuke.LiveRecorder.Application.Localization;
@@ -24,12 +25,13 @@ public sealed class OperationsAudiencePreferencesService
     private readonly OperationsAnalyticsReportService reports;
     private readonly OperationsAnalyticsAiEvidenceBuilder evidenceBuilder;
     private readonly OperationsAudienceArchiveReader archiveReader;
+    private readonly OperationsAudienceSessionInspection? sessionInspection;
     private readonly TimeProvider timeProvider;
     private readonly OperationsAudiencePreferencesCoordinator coordinator;
 
     internal OperationsAudiencePreferencesService(IMongoContext context, IAppPaths paths, ISettingsStore settingsStore,
         OperationsAnalyticsReportService reports, OperationsAnalyticsAiEvidenceBuilder evidenceBuilder, OperationsAudienceArchiveReader archiveReader,
-        TimeProvider timeProvider, TaskEventLogStore? events)
+        TimeProvider timeProvider, TaskEventLogStore? events, OperationsAudienceSessionInspection? sessionInspection = null)
     {
         this.context = context;
         this.paths = paths;
@@ -37,6 +39,7 @@ public sealed class OperationsAudiencePreferencesService
         this.reports = reports;
         this.evidenceBuilder = evidenceBuilder;
         this.archiveReader = archiveReader;
+        this.sessionInspection = sessionInspection;
         this.timeProvider = timeProvider;
         coordinator = new(context, paths, settingsStore, reports, timeProvider, events);
     }
@@ -85,7 +88,7 @@ public sealed class OperationsAudiencePreferencesService
         }
         var locale = language is "zh-CN" or "en-US" or "ja-JP" ? language : "zh-CN";
         var identity = AiArchiveDataSource.Identity(report.Fingerprint, settings,
-            AiJobPurposes.AUDIENCE_PREFERENCES + ":Archive:" + locale + ":" + reportJob.IndexSha256);
+            AiJobPurposes.AUDIENCE_PREFERENCES + ":SessionInspection:" + locale + ":" + reportJob.IndexSha256);
         if (!force && await Jobs.Find(Owned(reportId, ownerId) & Builders<AiAnalysisJob>.Filter.Where(value =>
                 value.AudienceUid == subject && value.Identity == identity && value.State == "Completed"))
                 .SortByDescending(value => value.CreatedAtUtc).FirstOrDefaultAsync(cancellationToken) is { } saved)
@@ -95,7 +98,7 @@ public sealed class OperationsAudiencePreferencesService
 
         var preparationStartedAt = timeProvider.GetUtcNow().UtcDateTime;
         var preparationStarted = timeProvider.GetTimestamp();
-        var evidence = await evidenceBuilder.BuildAsync(reportJob, report, subject, locale, cancellationToken);
+        var evidence = await evidenceBuilder.BuildAsync(reportJob, report, subject, locale, cancellationToken, inspectionEnabled: true);
         await reports.RequireVersionAsync(reportId, ownerId, report.Fingerprint, cancellationToken, reportJob.IndexSha256);
         var preparationFinishedAt = timeProvider.GetUtcNow().UtcDateTime;
         var preparationElapsed = timeProvider.GetElapsedTime(preparationStarted);
@@ -105,6 +108,7 @@ public sealed class OperationsAudiencePreferencesService
         {
             OwnerId = ownerId, OwnerName = ownerName,
             OperationsReportId = reportId, AudienceUid = subject, AudienceInput = evidence,
+            InspectionEnabled = evidence.InspectionEnabled,
             AudienceCoordinator = true, AudienceReportArtifactSha256 = reportJob.IndexSha256,
             Purpose = AiJobPurposes.AUDIENCE_PREFERENCES, ActiveKey = activeKey, Identity = identity,
             Provenance = TaskProvenance.User(ownerId, ownerName), Settings = configuration,
@@ -149,14 +153,57 @@ public sealed class OperationsAudiencePreferencesService
     internal async Task<AiAudienceArchivePage> ReadArchiveAsync(AiAnalysisJob job, AiAudienceArchiveSource source,
         AiAudienceArchiveQuery query, CancellationToken cancellationToken)
     {
+        var input = await ReadFixedReportInputAsync(job, cancellationToken);
+        return input is null ? new() { Error = "AI_SOURCE_UNAVAILABLE" }
+            : await archiveReader.ReadAsync(input, source, query, job.OwnerId, job.AudienceUid, job.AudienceInput!.Language,
+                cancellationToken, restrictSubject: job.InspectionEnabled);
+    }
+
+    internal async Task<bool> IsArchiveRevisionCurrentAsync(AiAnalysisJob job, AiAudienceArchiveSource source, string kind,
+        string revision, CancellationToken cancellationToken)
+    {
+        var input = await ReadFixedReportInputAsync(job, cancellationToken);
+        return input is not null && await archiveReader.IsRevisionCurrentAsync(input, source, job.OwnerId, kind, revision, cancellationToken);
+    }
+
+    internal async Task<AiSessionInspectionPage> InspectSessionAsync(AiAnalysisJob job, AiSessionInspectionQuery query,
+        CancellationToken cancellationToken)
+    {
+        var input = await ReadFixedReportInputAsync(job, cancellationToken);
+        if (input is null || sessionInspection is null || job.AudienceParentId is not { } parentId ||
+            job.AudienceInput?.ArchiveSources is not { } sources)
+        {
+            return new() { Error = "AI_SOURCE_UNAVAILABLE" };
+        }
+        var canViewAnalytics = query.Kind == AiSessionInspectionQuery.METRICS &&
+            await CanViewSessionAnalyticsAsync(job.OwnerId, cancellationToken);
+        return await sessionInspection.ReadAsync(parentId, input, sources, job.AudienceUid, query, canViewAnalytics, cancellationToken);
+    }
+
+    internal async Task<bool> IsHotspotRevisionCurrentAsync(AiAnalysisJob job, string revision, CancellationToken cancellationToken)
+    {
+        var input = await ReadFixedReportInputAsync(job, cancellationToken);
+        return input is not null && sessionInspection is not null && job.AudienceParentId is { } parentId &&
+            job.AudienceInput?.ArchiveSources is { } sources &&
+            await sessionInspection.IsCurrentHotspotRevisionAsync(parentId, input, sources, job.AudienceUid, revision, cancellationToken);
+    }
+
+    internal async Task<bool> CanViewSessionAnalyticsAsync(string ownerId, CancellationToken cancellationToken)
+    {
+        var account = await context.Collection<UserAccount>("users").Find(user => user.Id == ownerId && user.Status == "Active")
+            .FirstOrDefaultAsync(cancellationToken);
+        return account is not null && (account.Role == "Admin" || account.Permissions.Contains(PermissionIds.VIEW_ANALYTICS));
+    }
+
+    private async Task<OperationsAnalyticsReportInput?> ReadFixedReportInputAsync(AiAnalysisJob job, CancellationToken cancellationToken)
+    {
         var report = await reports.RequireOwnedAsync(job.OperationsReportId!, job.OwnerId, cancellationToken);
         if (report.State != "Completed" || report.Fingerprint != job.Snapshot.SourceFingerprint ||
             report.IndexSha256 != job.AudienceReportArtifactSha256)
         {
-            return new() { Error = "AI_SOURCE_UNAVAILABLE" };
+            return null;
         }
-        var input = await reports.ReadInputAsync(report, cancellationToken);
-        return await archiveReader.ReadAsync(input, source, query, job.OwnerId, job.AudienceUid, job.AudienceInput!.Language, cancellationToken);
+        return await reports.ReadInputAsync(report, cancellationToken);
     }
 
     internal Task ReconcileAsync(CancellationToken cancellationToken) => coordinator.ReconcileAsync(cancellationToken);
@@ -170,7 +217,7 @@ public sealed class OperationsAudiencePreferencesService
         var settings = (await settingsStore.GetAsync(cancellationToken)).Ai;
         var seenAfter = timeProvider.GetUtcNow().UtcDateTime.AddSeconds(-30);
         var executionVersion = job is { State: "Queued" or "Running" }
-            ? AiJobExecutionService.AudienceExecutionVersion(job) : AiAudiencePreferencesInput.ARCHIVE_EXECUTION_VERSION;
+            ? AiJobExecutionService.AudienceExecutionVersion(job) : AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION;
         var available = await context.Collection<TranscodeWorker>("transcodeWorkers").Find(worker => worker.Kind == "AI" && worker.Enabled &&
             worker.Capabilities.AiExecutionVersion >= executionVersion && worker.LastSeenAtUtc >= seenAfter && worker.ConfigurationError == null &&
             worker.AppliedConfigurationRevision == worker.ConfigurationRevision && worker.Configuration.TempDirectory != "").AnyAsync(cancellationToken);

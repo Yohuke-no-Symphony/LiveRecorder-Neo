@@ -29,6 +29,8 @@ public sealed class AiNodeExecutionTests
         var nodeOne = await RegisterAsync(workers, fixture);
         var nodeTwo = await RegisterAsync(workers, fixture);
 
+        var legacy = Heartbeat(nodeOne) with { Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.ARCHIVE_EXECUTION_VERSION } };
+        Assert.Empty((await scheduler.HeartbeatAsync(nodeOne.Id, legacy, CancellationToken.None)).AiAssignments);
         var first = await scheduler.HeartbeatAsync(nodeOne.Id, Heartbeat(nodeOne), CancellationToken.None);
         var other = await scheduler.HeartbeatAsync(nodeTwo.Id, Heartbeat(nodeTwo), CancellationToken.None);
 
@@ -102,7 +104,8 @@ public sealed class AiNodeExecutionTests
     private static WorkerHeartbeat Heartbeat(TranscodeWorker worker) => new()
     {
         AppliedConfigurationRevision = worker.ConfigurationRevision,
-        Capabilities = new() { AiExecutionVersion = 1 }, Telemetry = new() { FreeBytes = long.MaxValue }
+        Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION },
+        Telemetry = new() { FreeBytes = long.MaxValue }
     };
 
     /// <summary>全局可并行而节点保持单任务，下调全局上限不撤销既有任务。</summary>
@@ -277,7 +280,7 @@ public sealed class AiNodeExecutionTests
         {
             WorkerId = created.Worker.Id, Secret = created.Secret, Kind = "AI", ExpectedConfigurationRevision = created.Worker.ConfigurationRevision,
             InitialConfiguration = new() { TempDirectory = fixture.Workspace.Paths.DataDirectory, MinimumFreeBytes = 0, MaxConcurrentEncodes = 1 },
-            Capabilities = new() { AiExecutionVersion = 1 }
+            Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION }
         }, CancellationToken.None);
         return await workers.RequireAsync(created.Worker.Id, CancellationToken.None);
     }

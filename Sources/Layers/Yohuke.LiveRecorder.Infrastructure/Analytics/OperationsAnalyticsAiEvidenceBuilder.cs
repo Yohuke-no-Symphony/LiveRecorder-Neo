@@ -16,7 +16,7 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
     private const int ACTIVITY_SAMPLES_PER_KIND = 3;
 
     internal async Task<AiAudiencePreferencesInput> BuildAsync(OperationsAnalyticsJob job, OperationsAnalyticsReport report,
-        string? uid, string language, CancellationToken cancellationToken)
+        string? uid, string language, CancellationToken cancellationToken, bool inspectionEnabled = false)
     {
         var ownerId = job.OwnerId ?? throw new InfrastructureException(MessageCode.OPERATIONS_ANALYTICS_REPORT_NOT_FOUND, 404);
         var input = await reports.ReadInputAsync(job, cancellationToken);
@@ -30,7 +30,7 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
         {
             combinations = await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsCombination[]>(path,
                 "combinations/1.json", cancellationToken) ?? [];
-            references = await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsEvidenceReference[]>(path,
+            references = inspectionEnabled ? [] : await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsEvidenceReference[]>(path,
                 "evidence.json", cancellationToken) ?? [];
             activitySamples = report.ActivityInsights is null ? []
                 : await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsActivitySample[]>(path,
@@ -41,7 +41,7 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
             var artifact = await reports.ReadUserAsync(job, uid, cancellationToken)
                 ?? throw new InfrastructureException(MessageCode.OPERATIONS_ANALYTICS_REPORT_NOT_FOUND, 404);
             user = artifact.Detail;
-            references = artifact.Evidence;
+            references = inspectionEnabled ? [] : artifact.Evidence;
             activitySamples = user.Activity is null ? [] : artifact.ActivitySamples;
         }
 
@@ -50,34 +50,36 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
         var byId = sources.ToDictionary(source => source.Id, StringComparer.Ordinal);
         var bySession = input.Sources.Where(source => byId.ContainsKey(source.Id))
             .ToDictionary(source => source.SessionId, source => byId[source.Id], StringComparer.Ordinal);
-        var sampleLimit = SampleLimit(input.Query.Parameters, user is not null);
-        var ordinary = references.Take(sampleLimit).ToArray();
+        var ordinary = inspectionEnabled ? [] : references.Take(SampleLimit(input.Query.Parameters, user is not null)).ToArray();
         var activity = activitySamples.Where(sample => IsActivitySample(sample, user?.Uid))
             .GroupBy(sample => sample.Kind, StringComparer.Ordinal)
             .SelectMany(group => group.Take(ACTIVITY_SAMPLES_PER_KIND)).ToArray();
         var texts = await ReadTextsAsync(input, ordinary.Concat(activity.SelectMany(sample => new[] { sample.First, sample.Last })),
             user?.Uid, bySession, zone, cancellationToken);
         var verifiedActivity = activity.Where(sample => texts.ContainsKey(sample.First) && texts.ContainsKey(sample.Last)).ToArray();
-        var supplemental = await archiveReader.SampleAsync(input, sources, ownerId, user?.Uid, cancellationToken);
         var evidence = OperationsAnalyticsAiEvidenceMetrics.Build(report, user, combinations, aliases, language, verifiedActivity, bySession);
-        AddDanmuEvidence(evidence, ordinary, texts, bySession, zone,
-            user is null ? GROUP_SAMPLE_CHARACTER_LIMIT : USER_SAMPLE_CHARACTER_LIMIT);
-        foreach (var kind in supplemental.GroupBy(item => item.Kind, StringComparer.Ordinal))
+        if (!inspectionEnabled)
         {
-            var remaining = user is null ? GROUP_SAMPLE_CHARACTER_LIMIT : USER_SAMPLE_CHARACTER_LIMIT;
-            foreach (var item in kind)
+            var supplemental = await archiveReader.SampleAsync(input, sources, ownerId, user?.Uid, cancellationToken);
+            var characterLimit = user is null ? GROUP_SAMPLE_CHARACTER_LIMIT : USER_SAMPLE_CHARACTER_LIMIT;
+            AddDanmuEvidence(evidence, ordinary, texts, bySession, zone, characterLimit);
+            foreach (var kind in supplemental.GroupBy(item => item.Kind, StringComparer.Ordinal))
             {
-                if (item.Text.Length <= remaining)
+                var remaining = characterLimit;
+                foreach (var item in kind)
                 {
-                    evidence.Add(item);
-                    remaining -= item.Text.Length;
+                    if (item.Text.Length <= remaining)
+                    {
+                        evidence.Add(item);
+                        remaining -= item.Text.Length;
+                    }
                 }
             }
         }
         return new()
         {
             Scope = user is null ? "Group" : "User", Language = language, Evidence = evidence,
-            UsesOriginalDanmu = true, ArchiveSources = sources
+            UsesOriginalDanmu = true, ArchiveSources = sources, InspectionEnabled = inspectionEnabled
         };
     }
 

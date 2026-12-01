@@ -79,7 +79,7 @@ internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, A
     internal async Task<JsonNode> ExecuteAsync(string name, JsonObject arguments, CancellationToken cancellationToken)
     {
         AdvancedPage = false;
-        if (inspection is not null && name is AiAudienceInspectionTools.FIND_HOTSPOTS or AiAudienceInspectionTools.GET_SESSION_METRICS)
+        if (inspection is not null && name is (AiAudienceInspectionTools.FIND_HOTSPOTS or AiAudienceInspectionTools.GET_SESSION_METRICS))
         {
             var (response, advanced) = await inspection.ReadAsync(name, arguments, cancellationToken);
             AdvancedPage = advanced;
@@ -185,9 +185,9 @@ internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, A
         {
             var delivered = input.InspectionEnabled ? page with { Items = page.Items.Select(Metadata).ToArray() } : page;
             state.PendingArchiveRead = new(query, delivered);
-            AdvancedPage = !input.InspectionEnabled || state.ArchiveReads?.Any(read =>
-                read.Page.Error is null && SameWindow(read.Query, query) && read.Page.Revision == page.Revision &&
-                Covers(read.Query.Cursor, read.Page.NextCursor, query.Cursor, page.NextCursor)) != true;
+            var ranges = state.ArchiveReads?.Where(read => read.Page.Error is null && SameWindow(read.Query, query) &&
+                read.Page.Revision == page.Revision).Select(read => (read.Query.Cursor, read.Page.NextCursor));
+            AdvancedPage = !input.InspectionEnabled || !Covers(ranges, query.Cursor, page.NextCursor);
         }
         state.ArchiveRetryQuery = null;
         return ArchiveResponse(page.Items, page.NextCursor);
@@ -239,7 +239,8 @@ internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, A
 
     private bool IsValidPage(AiAudienceArchiveQuery query, AiAudienceArchivePage page)
     {
-        if (page.Items.Count > query.Limit || page.NextCursor is { } next && next <= (query.Cursor ?? 0))
+        if (page.Items.Count > query.Limit || page.NextCursor is { } next && next <= (query.Cursor ?? 0) ||
+            input.InspectionEnabled && string.IsNullOrEmpty(page.Revision))
         {
             return false;
         }
@@ -254,8 +255,27 @@ internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, A
 
     internal static AiAudienceEvidence Metadata(AiAudienceEvidence evidence) => evidence with { Text = "" };
 
-    internal static bool Covers(int? from, int? to, int? otherFrom, int? otherTo) =>
-        (from ?? 0) <= (otherFrom ?? 0) && (to is null || otherTo is not null && to >= otherTo);
+    internal static bool Covers(IEnumerable<(int? Cursor, int? NextCursor)>? ranges, int? cursor, int? nextCursor)
+    {
+        var coveredThrough = cursor ?? 0;
+        foreach (var range in (ranges ?? []).OrderBy(range => range.Cursor ?? 0))
+        {
+            if ((range.Cursor ?? 0) > coveredThrough)
+            {
+                return false;
+            }
+            if (range.NextCursor is null)
+            {
+                return true;
+            }
+            coveredThrough = Math.Max(coveredThrough, range.NextCursor.Value);
+            if (nextCursor <= coveredThrough)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private static bool SameWindow(AiAudienceArchiveQuery left, AiAudienceArchiveQuery right) =>
         left.SourceId == right.SourceId && left.Kind == right.Kind && left.FromMs == right.FromMs && left.ToMs == right.ToMs && left.Search == right.Search;
