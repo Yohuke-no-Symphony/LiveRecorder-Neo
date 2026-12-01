@@ -25,6 +25,7 @@ import OperationsUserRankings from '../src/components/operationsAnalytics/Operat
 import OperationsValueFlow from '../src/components/operationsAnalytics/OperationsValueFlow.vue'
 import type { OperationsAnalyticsHistoryItem, OperationsAnalyticsMetrics, OperationsAnalyticsRankingPage, OperationsAnalyticsReport,
   OperationsAnalyticsReportStatus, OperationsAnalyticsValueInsights } from '../src/models/operationsAnalytics'
+import { defaultOperationsAnalyticsParameters } from '../src/models/operationsAnalyticsParameters'
 import type { OperationsAiStatus } from '../src/models/operationsAi'
 import type { AiAnalysisJob } from '../src/models/aiAnalysis'
 import { PERMISSIONS } from '../src/models/auth'
@@ -32,7 +33,7 @@ import { i18n } from '../src/plugins/i18n'
 import { useAuthStore } from '../src/stores/auth'
 
 const api = vi.hoisted(() => ({ rooms: vi.fn(), create: vi.fn(), get: vi.fn(), combinations: vi.fn(), lookup: vi.fn(),
-  history: vi.fn(), remove: vi.fn(), rankings: vi.fn() }))
+  history: vi.fn(), remove: vi.fn(), rankings: vi.fn(), presets: vi.fn(), savePreset: vi.fn(), removePreset: vi.fn() }))
 const ai = vi.hoisted(() => ({ status: vi.fn(), job: vi.fn(), generate: vi.fn(), cancel: vi.fn() }))
 vi.mock('../src/apis/OperationsAnalyticsAPI', () => ({ OperationsAnalyticsAPI: api }))
 vi.mock('../src/apis/OperationsAiAPI', () => ({ OperationsAiAPI: ai }))
@@ -51,16 +52,32 @@ const dateInput = defineComponent({
     onInput: (event: Event) => emit('update:modelValue', new Date((event.target as HTMLInputElement).value + 'T00:00:00')) }),
 })
 const rooms = defineComponent({
-  props: ['modelValue', 'items', 'label'],
+  props: ['modelValue', 'items', 'label', 'multiple', 'itemValue', 'itemTitle'],
   emits: ['update:modelValue'],
   setup: (props, { emit, slots }) => () => h('div', [slots['prepend-item']?.(), h('select', {
-    multiple: true, 'aria-label': props.label, onChange: (event: Event) => emit('update:modelValue',
-      [...(event.target as HTMLSelectElement).selectedOptions].map(option => option.value)),
-  }, props.items.map((room: { id: string; name: string }) => h('option', { value: room.id, selected: props.modelValue.includes(room.id) }, room.name)))]),
+    multiple: props.multiple !== undefined, 'aria-label': props.label, onChange: (event: Event) =>
+    {
+      const field = event.target as HTMLSelectElement
+      emit('update:modelValue', props.multiple !== undefined ? [...field.selectedOptions].map(option => option.value) : field.value)
+    },
+  }, props.items.map((item: Record<string, string>) =>
+  {
+    const value = item[props.itemValue ?? 'value']
+    const selected = Array.isArray(props.modelValue) ? props.modelValue.includes(value) : props.modelValue === value
+    return h('option', { value, selected }, item[props.itemTitle ?? 'title'])
+  }))]),
+})
+const textInput = defineComponent({
+  props: ['modelValue', 'label', 'type'], emits: ['update:modelValue'],
+  setup: (props, { emit }) => () => h('input', {
+    value: props.modelValue, 'aria-label': props.label, type: props.type,
+    onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value),
+  }),
 })
 const container = defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) })
 const button = defineComponent({
-  props: ['disabled', 'loading'], setup: (props, { slots }) => () => h('button', { disabled: props.disabled || props.loading }, slots.default?.()),
+  props: ['disabled', 'loading', 'type'],
+  setup: (props, { slots }) => () => h('button', { type: props.type ?? 'button', disabled: props.disabled || props.loading }, slots.default?.()),
 })
 const roomAction = defineComponent({ props: ['title'], setup: props => () => h('button', { type: 'button' }, props.title) })
 const noHistory = { items: [], page: 1, pageSize: 20, total: 0 }
@@ -69,11 +86,6 @@ const historyItem: OperationsAnalyticsHistoryItem = {
     { id: '1', name: '月光电台', avatarUrl: '/api/streamers/moon/avatar', streamerId: '10' },
   ], timeZone: 'Asia/Shanghai', createdAtUtc: '2026-11-30T01:00:00Z', status: 'Completed', canDelete: true,
 }
-const viewStubs = {
-  VAutocomplete: rooms, VDateInput: dateInput, VListItem: roomAction, VBtn: button, VCard: container, VAlert: container,
-  VProgressLinear: true, VIcon: true, VDivider: true, VChip: container, UserAvatar: true, ConfirmDialog: true,
-}
-const stageStubs = { ...viewStubs, VProgressCircular: true, VTooltip: { template: '<slot name="activator" :props="{}" />' } }
 const preferencesDialog = defineComponent({
   props: { modelValue: Boolean },
   emits: ['update:modelValue'],
@@ -82,6 +94,13 @@ const preferencesDialog = defineComponent({
     props.modelValue ? h('div', { role: 'dialog' }, slots.default?.()) : null,
   ],
 })
+const viewStubs = {
+  VAutocomplete: rooms, VSelect: rooms, VTextField: textInput, VDialog: preferencesDialog, VCardText: container,
+  VDateInput: dateInput, VListItem: roomAction, VBtn: button, VCard: container, VAlert: container,
+  VProgressLinear: true, VIcon: true, VDivider: true, VChip: container, VCheckboxBtn: true, VFooter: true,
+  UserAvatar: true, ConfirmDialog: true,
+}
+const stageStubs = { ...viewStubs, VProgressCircular: true, VTooltip: { template: '<slot name="activator" :props="{}" />' } }
 const preferencesStubs = { ...stageStubs, VTabs: container, VTab: button, VDialog: preferencesDialog, VCardText: container }
 
 function report(id: string, roomIds = scope.roomIds): OperationsAnalyticsReport
@@ -130,6 +149,7 @@ beforeEach(() =>
   vi.resetAllMocks()
   i18n.global.locale.value = 'zh-CN'
   api.history.mockResolvedValue(noHistory)
+  api.presets.mockResolvedValue({ items: [] })
 })
 
 afterEach(() =>
@@ -169,12 +189,14 @@ describe('运营分析报表', () =>
     expect(wrapper.get('v-progress-linear-stub').attributes('model-value')).toBe('60')
   })
 
-  it('使用默认日期和 Vuetify 日期字段，支持全选、清空并提交报表', async () =>
+  it('打开生成弹窗后使用站点默认值，支持全选、清空并提交报表', async () =>
   {
     const catalog = Array.from({ length: 7 }, (_, index) => ({ id: String(index + 1), name: '主播 ' + index, streamerId: '10' }))
+    const parameters = { ...defaultOperationsAnalyticsParameters(270), crossRoomWindowMinutes: 8 }
     api.rooms.mockResolvedValue({
       rooms: catalog,
       timeZone: 'Asia/Shanghai', defaultStartDate: scope.startDate, defaultEndDate: scope.endDate,
+      defaults: { recentDays: 7, parameters },
     })
     api.create.mockResolvedValue(status('new-report', 'WaitingForWorker'))
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/operations-analytics', component: container }] })
@@ -182,18 +204,23 @@ describe('运营分析报表', () =>
     const wrapper = mount(OperationsAnalyticsView, { global: { plugins: [i18n, router], stubs: viewStubs } })
     mounted.push(wrapper)
     await flushPromises()
+    expect(wrapper.find('input[data-calendar-input]').exists()).toBe(false)
+    await wrapper.get('.page-actions button').trigger('click')
+    await flushPromises()
     expect(wrapper.findAll('input[data-calendar-input]').map(field => (field.element as HTMLInputElement).value)).toEqual([scope.startDate, scope.endDate])
     expect(wrapper.get('button[type="submit"]').attributes()).toHaveProperty('disabled')
+    expect(wrapper.get('button[type="submit"]').attributes('form')).toBe(wrapper.get('form').attributes('id'))
     const buttonsByText = (text: string) => wrapper.findAll('button').find(element => element.text() === text)!
     await buttonsByText('全选直播间').trigger('click')
-    expect((wrapper.get('select').element as HTMLSelectElement).selectedOptions).toHaveLength(7)
+    expect((wrapper.get('select[multiple]').element as HTMLSelectElement).selectedOptions).toHaveLength(7)
     await buttonsByText('清空选择').trigger('click')
-    expect((wrapper.get('select').element as HTMLSelectElement).selectedOptions).toHaveLength(0)
+    expect((wrapper.get('select[multiple]').element as HTMLSelectElement).selectedOptions).toHaveLength(0)
     await buttonsByText('全选直播间').trigger('click')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(api.create).toHaveBeenCalledWith({ ...scope, roomIds: catalog.map(room => room.id) }, expect.any(AbortSignal))
+    expect(api.create).toHaveBeenCalledWith({ ...scope, roomIds: catalog.map(room => room.id), parameters }, expect.any(AbortSignal))
     expect(router.currentRoute.value.query.report).toBe('new-report')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
     expect(wrapper.get('[data-report-state]').text()).toBe('等待分析 Worker')
     const missing = wrapper.findAll('dt').find(term => term.text() === '缺少归档')!
     expect(missing.element.nextElementSibling?.textContent).toBe('1')
@@ -222,7 +249,52 @@ describe('运营分析报表', () =>
       'operations-overview', 'operations-audience', 'operations-value-flow', 'operations-users', 'operations-preferences',
     ])
     expect(wrapper.get('[data-report-state]').text()).toContain('重新生成')
+    await wrapper.findAll('.page-actions button').find(item => item.text() === '重新生成报表')!.trigger('click')
+    await flushPromises()
     expect(wrapper.findAll('input[data-calendar-input]').map(field => (field.element as HTMLInputElement).value)).toEqual([scope.startDate, scope.endDate])
+    expect((wrapper.get('input[aria-label="运营日起点"]').element as HTMLInputElement).value).toBe('00:00')
+  })
+
+  it('保存和套用个人预设时保留日期，套用上次恢复已提交日期和参数', async () =>
+  {
+    const preset = { id: 'evening', name: '晚间', roomIds: ['1'], parameters: defaultOperationsAnalyticsParameters(450) }
+    const lastUsed = { roomIds: ['2'], startDate: '2026-11-10', endDate: '2026-11-12',
+      parameters: { ...defaultOperationsAnalyticsParameters(180), crossRoomWindowMinutes: 15 } }
+    api.presets.mockResolvedValue({ items: [preset], lastUsed })
+    api.rooms.mockResolvedValue({ rooms: historyItem.rooms.concat({ id: '2', name: '第二房间', streamerId: '11' }),
+      timeZone: 'Asia/Shanghai', defaultStartDate: scope.startDate, defaultEndDate: scope.endDate })
+    api.savePreset.mockImplementation(async value => ({ id: 'saved', ...value }))
+    api.create.mockRejectedValue(new Error('生成失败，请重试'))
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/operations-analytics', component: container }] })
+    await router.push('/operations-analytics')
+    const wrapper = mount(OperationsAnalyticsView, { global: { plugins: [i18n, router], stubs: viewStubs } })
+    mounted.push(wrapper)
+    await flushPromises()
+    await wrapper.get('.page-actions button').trigger('click')
+    await flushPromises()
+    const fieldValue = (label: string) => (wrapper.get('input[aria-label="' + label + '"]').element as HTMLInputElement).value
+    const click = (label: string) => wrapper.findAll('button').find(item => item.text() === label)!.trigger('click')
+    await wrapper.get('input[aria-label="开始日期"]').setValue('2026-11-26')
+    await wrapper.get('select[aria-label="个人预设"]').setValue(preset.id)
+    expect(fieldValue('开始日期')).toBe('2026-11-26')
+    expect(fieldValue('运营日起点')).toBe('07:30')
+    await click('套用上次')
+    expect(fieldValue('开始日期')).toBe(lastUsed.startDate)
+    expect(fieldValue('结束日期')).toBe(lastUsed.endDate)
+    expect(fieldValue('运营日起点')).toBe('03:00')
+    expect(fieldValue('短时跨房窗口（分钟）')).toBe('15')
+    await click('保存新预设')
+    await wrapper.get('input[aria-label="预设名称"]').setValue('夜班')
+    await wrapper.findAll('form').at(-1)!.trigger('submit')
+    await flushPromises()
+    expect(api.savePreset).toHaveBeenCalledExactlyOnceWith({
+      name: '夜班', roomIds: ['2'], parameters: lastUsed.parameters,
+    }, undefined, expect.any(AbortSignal))
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.create).toHaveBeenCalledExactlyOnceWith(lastUsed, expect.any(AbortSignal))
+    expect(wrapper.text()).toContain('生成失败，请重试')
+    expect(fieldValue('运营日起点')).toBe('03:00')
   })
 
   it('用同一次历史排行请求加载报表价值统计，排行筛选与撤权分别更新视图', async () =>

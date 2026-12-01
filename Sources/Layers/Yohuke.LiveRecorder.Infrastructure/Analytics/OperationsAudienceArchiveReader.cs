@@ -23,15 +23,15 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
     internal async Task<IReadOnlyList<AiAudienceArchiveSource>> DescribeAsync(OperationsAnalyticsReportInput input,
         IReadOnlyDictionary<string, string> aliases, CancellationToken cancellationToken)
     {
-        var current = (await archives.FindScopeAsync(input.Query, await settings.GetAsync(cancellationToken), cancellationToken))
+        var range = OperationsAnalyticsCalendar.RangeUtc(input);
+        var current = (await archives.FindScopeAsync(input.Query, await settings.GetAsync(cancellationToken), cancellationToken, range))
             .ToDictionary(archive => archive.Input.SessionId, StringComparer.Ordinal);
-        var zone = TimeZoneInfo.FindSystemTimeZoneById(input.TimeZone);
         var sources = new List<AiAudienceArchiveSource>();
         foreach (var fixedSource in input.Sources)
         {
             if (current.TryGetValue(fixedSource.SessionId, out var archive) &&
                 aliases.TryGetValue(archive.Input.RoomId.ToString(CultureInfo.InvariantCulture), out var room) &&
-                DescribeSource(input, fixedSource, archive, room, zone) is { } source)
+                DescribeSource(input, fixedSource, archive, room, range) is { } source)
             {
                 sources.Add(source);
             }
@@ -52,13 +52,14 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
         }
 
         var zone = TimeZoneInfo.FindSystemTimeZoneById(input.TimeZone);
-        var archive = await FindAsync(input, source, zone, cancellationToken);
+        var range = OperationsAnalyticsCalendar.RangeUtc(input);
+        var archive = await FindAsync(input, source, range, cancellationToken);
         if (archive is null)
         {
             return Error(MessageCode.AI_SOURCE_UNAVAILABLE);
         }
         var page = await ReadVerifiedAsync(archive, source, query, ownerId, uid, zone, cancellationToken);
-        return page.Error is null && await FindAsync(input, source, zone, cancellationToken) is null
+        return page.Error is null && await FindAsync(input, source, range, cancellationToken) is null
             ? Error(MessageCode.AI_SOURCE_UNAVAILABLE) : page;
     }
 
@@ -66,6 +67,7 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
         IReadOnlyList<AiAudienceArchiveSource> sources, string ownerId, string? uid, CancellationToken cancellationToken)
     {
         var zone = TimeZoneInfo.FindSystemTimeZoneById(input.TimeZone);
+        var range = OperationsAnalyticsCalendar.RangeUtc(input);
         var byRoom = sources.OrderBy(source => source.StartedAtUtc).ToLookup(source => source.Room, StringComparer.Ordinal);
         var roomGroups = byRoom.Select(group => group.ToArray()).ToArray();
         var selected = roomGroups.SelectMany(group => group.Select((source, index) => (Source: source, Index: index)))
@@ -73,7 +75,7 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
         var samples = new List<AiAudienceEvidence>();
         foreach (var source in selected)
         {
-            var archive = await FindAsync(input, source, zone, cancellationToken);
+            var archive = await FindAsync(input, source, range, cancellationToken);
             if (archive is null)
             {
                 continue;
@@ -91,7 +93,7 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
     }
 
     private async Task<OperationsAnalyticsArchive?> FindAsync(OperationsAnalyticsReportInput input, AiAudienceArchiveSource source,
-        TimeZoneInfo zone, CancellationToken cancellationToken)
+        (DateTime FromUtc, DateTime ToUtc) range, CancellationToken cancellationToken)
     {
         var fixedSource = input.Sources.FirstOrDefault(candidate => candidate.Id == source.Id);
         if (fixedSource is null)
@@ -99,11 +101,11 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
             return null;
         }
         var archive = await archives.FindAsync(fixedSource.SessionId, cancellationToken);
-        return archive is not null && DescribeSource(input, fixedSource, archive, source.Room, zone) == source ? archive : null;
+        return archive is not null && DescribeSource(input, fixedSource, archive, source.Room, range) == source ? archive : null;
     }
 
     private static AiAudienceArchiveSource? DescribeSource(OperationsAnalyticsReportInput input, OperationsAnalyticsReportSource fixedSource,
-        OperationsAnalyticsArchive archive, string room, TimeZoneInfo zone)
+        OperationsAnalyticsArchive archive, string room, (DateTime FromUtc, DateTime ToUtc) range)
     {
         if (!int.TryParse(fixedSource.Id, NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
             string.IsNullOrWhiteSpace(room) || fixedSource.Fingerprint != archive.Input.Fingerprint ||
@@ -112,10 +114,8 @@ internal sealed class OperationsAudienceArchiveReader(EventArchiveReader reader,
             return null;
         }
         var started = archive.Input.StartedAtUtc;
-        var from = OperationsAnalyticsArchiveCatalog.StartOfDateUtc(input.Query.StartDate, zone);
-        var to = OperationsAnalyticsArchiveCatalog.StartOfDateUtc(input.Query.EndDate.AddDays(1), zone);
-        var fromMs = Math.Max(0, (from - started).TotalMilliseconds);
-        var toMs = Math.Min(archive.Input.DurationMs, (to - started).TotalMilliseconds);
+        var fromMs = Math.Max(0, (range.FromUtc - started).TotalMilliseconds);
+        var toMs = Math.Min(archive.Input.DurationMs, (range.ToUtc - started).TotalMilliseconds);
         return fromMs < toMs ? new() { Id = fixedSource.Id, Room = room, StartedAtUtc = started, FromMs = fromMs, ToMs = toMs } : null;
     }
 

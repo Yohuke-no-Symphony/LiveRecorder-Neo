@@ -1,7 +1,8 @@
 <template>
   <div class="value-insights">
     <template v-if="insights">
-      <OperationsRoomPaymentFlow :flows="insights.interactionToPayingRooms" :interaction-users="report.totals.interactionUsers"/>
+      <OperationsRoomPaymentFlow :flows="insights.interactionToPayingRooms" :interaction-users="report.totals.interactionUsers"
+                                 :paying-room-count-limit="report.query.parameters?.payingRoomCountLimit ?? insights.payingRoomCountLimit"/>
       <OperationsChartCard :title="label('paymentMethods')" :option="paymentChart" :headers="paymentHeaders" :rows="paymentRows"
                            :height="340" @width-change="compactPaymentAxis = $event < 480"/>
     </template>

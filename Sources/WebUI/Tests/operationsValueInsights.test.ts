@@ -8,8 +8,10 @@ import { nextTick } from 'vue'
 import { createVuetify } from 'vuetify'
 import { describe, expect, it } from 'vitest'
 import OperationsChartCard from '../src/components/operationsAnalytics/OperationsChartCard.vue'
+import OperationsCohortPayments from '../src/components/operationsAnalytics/OperationsCohortPayments.vue'
 import OperationsValueInsights from '../src/components/operationsAnalytics/OperationsValueInsights.vue'
 import type { OperationsAnalyticsReport, OperationsAnalyticsValueInsights } from '../src/models/operationsAnalytics'
+import { defaultOperationsAnalyticsParameters } from '../src/models/operationsAnalyticsParameters'
 import { i18n } from '../src/plugins/i18n'
 
 use([SVGRenderer, BarChart, GridComponent, TooltipComponent])
@@ -56,6 +58,36 @@ function tooltipRows(option: object | undefined, params: unknown): string[][]
 
 describe('运营价值图表', () =>
 {
+  it('使用报表的付费房间分组阈值，并保留旧快照的分组显示', () =>
+  {
+    i18n.global.locale.value = 'zh-CN'
+    const parameters = { ...defaultOperationsAnalyticsParameters(), payingRoomCountLimit: 2 }
+    const wrapper = render({ report: { ...report, query: { ...report.query, parameters } },
+      insights: { ...insights, interactionToPayingRooms: [{ interactionRooms: 2, payingRooms: 1, users: 10 }] } })
+    try { expect(wrapper.getComponent(OperationsChartCard).props('rows')[0]).toEqual(['2+', '1', '10', '100%', '100%']) }
+    finally { wrapper.unmount() }
+  })
+
+  it('按全组人数计算付费率和人均流水，空组显示无值', () =>
+  {
+    i18n.global.locale.value = 'zh-CN'
+    const none = { payingUsers: 0, observedAmount: 0 }
+    const wrapper = mount(OperationsCohortPayments, {
+      props: { cohorts: [
+        { key: '0', users: 4, superChat: { payingUsers: 1, observedAmount: 80 }, gift: none, guard: none },
+        { key: '1', users: 0, superChat: none, gift: none, guard: none },
+      ] },
+      global: { plugins: [i18n, createVuetify()], stubs: { OperationsChartCard: true } },
+    })
+    try
+    {
+      const chart = wrapper.getComponent(OperationsChartCard)
+      expect(chart.props('rows')[0]).toEqual(['0 天', '4', 'SC', '1', '25%', '¥80.00', '¥20.00'])
+      expect(chart.props('rows')[3]).toEqual(['1 天', '0', 'SC', '0', '—', '¥0.00', '—'])
+    }
+    finally { wrapper.unmount() }
+  })
+
   it('人数流展示两种分母，点击目标节点只高亮贡献该分组的流', () =>
   {
     i18n.global.locale.value = 'zh-CN'

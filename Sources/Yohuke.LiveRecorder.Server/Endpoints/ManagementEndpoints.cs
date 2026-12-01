@@ -9,6 +9,7 @@ using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Domain.Localization;
 using Yohuke.LiveRecorder.Infrastructure.AI;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
 using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Tasks;
@@ -51,11 +52,17 @@ public static class ManagementEndpoints
                 request.PublicWebUrl = PublicWebUrlPolicy.Normalize(request.PublicWebUrl);
                 Validate(request);
                 var hasTaskLogRetention = body.EnumerateObject().Any(property => property.Name.Equals(nameof(ServerSettings.TaskLogRetentionDays), StringComparison.OrdinalIgnoreCase));
+                var hasOperationsDefaults = body.EnumerateObject().Any(property =>
+                    property.Name.Equals(nameof(ServerSettings.OperationsAnalyticsDefaults), StringComparison.OrdinalIgnoreCase));
                 var saved = await retentionSettings.UpdateAsync(previous =>
                 {
                     if (!hasTaskLogRetention)
                     {
                         request.TaskLogRetentionDays = previous.TaskLogRetentionDays;
+                    }
+                    if (!hasOperationsDefaults)
+                    {
+                        request.OperationsAnalyticsDefaults = previous.OperationsAnalyticsDefaults;
                     }
                     request.DefaultBilibiliAccountId = previous.DefaultBilibiliAccountId;
                     request.Ai = AiSettingsSecrets.Protect(request.Ai, previous.Ai, protector);
@@ -163,6 +170,7 @@ public static class ManagementEndpoints
             throw AiErrors.CreateException("AI_SETTINGS_INVALID");
         }
         AiAnalysisPolicy.Validate(settings.Ai);
+        settings.OperationsAnalyticsDefaults = OperationsAnalyticsParametersPolicy.NormalizeDefaults(settings.OperationsAnalyticsDefaults);
         TranslationDanmuPattern.Create(settings.TranslationDanmuPattern);
 
         if (settings.StreamDisconnectTimeoutMinutes is < 1 or > 1440)

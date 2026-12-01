@@ -5,4 +5,7 @@ public sealed record OperationsAnalyticsRoomsResponse(
     IReadOnlyList<OperationsAnalyticsRoom> Rooms,
     string TimeZone,
     DateOnly DefaultStartDate,
-    DateOnly DefaultEndDate);
+    DateOnly DefaultEndDate)
+{
+    public OperationsAnalyticsDefaults Defaults { get; init; } = new();
+}

@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Yohuke.LiveRecorder.Domain;
 
 namespace Yohuke.LiveRecorder.AI.Contracts;
@@ -8,6 +9,8 @@ public sealed record AiExecutionState
     public string JobId { get; set; } = "";
     public string SessionId { get; set; } = "";
     public string Purpose { get; set; } = AiJobPurposes.ANALYSIS;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool InspectionEnabled { get; set; }
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
     public AiExecutionSettings Settings { get; set; } = new();
     public AiAnalysisSnapshot Snapshot { get; set; } = new();

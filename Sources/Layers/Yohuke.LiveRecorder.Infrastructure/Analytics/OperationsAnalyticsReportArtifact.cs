@@ -46,6 +46,8 @@ internal static class OperationsAnalyticsReportArtifact
         report.SchemaVersion == OperationsAnalyticsReport.CURRENT_SCHEMA_VERSION && report.ReportId == input.ReportId &&
         report.Fingerprint == input.Fingerprint && report.TimeZone == input.TimeZone &&
         report.Query.StartDate == input.Query.StartDate && report.Query.EndDate == input.Query.EndDate &&
+        report.Query.Parameters == input.Query.Parameters && report.FromUtc == input.FromUtc && report.ToUtc == input.ToUtc &&
+        (input.Query.Parameters is null || report.ActivityInsights is not null) &&
         report.Query.RoomIds.SequenceEqual(input.Query.RoomIds, StringComparer.Ordinal) &&
         report.Coverage.IndexedSessions == input.Coverage.IndexedSessions && report.Coverage.SelectedSessions == input.Coverage.SelectedSessions &&
         report.Coverage.PendingSessions == input.Coverage.PendingSessions && report.Coverage.MissingSessions == input.Coverage.MissingSessions &&

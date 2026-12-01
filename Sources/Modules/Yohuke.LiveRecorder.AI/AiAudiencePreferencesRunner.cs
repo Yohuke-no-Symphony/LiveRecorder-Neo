@@ -38,11 +38,13 @@ public sealed class AiAudiencePreferencesRunner(IAiChatClient client, TimeProvid
     /// <summary>校验模型结果和证据引用后，保存完整报告及其用量。</summary>
     public async Task RunAsync(AiAnalysisJob job, AiAudiencePreferencesInput input, string apiKey,
         IAiRunCheckpoint checkpoint, CancellationToken cancellationToken,
-        Func<AiAudienceArchiveQuery, CancellationToken, Task<AiAudienceArchivePage>>? archiveReader = null)
+        Func<AiAudienceArchiveQuery, CancellationToken, Task<AiAudienceArchivePage>>? archiveReader = null,
+        Func<AiSessionInspectionQuery, CancellationToken, Task<AiSessionInspectionPage>>? inspectionReader = null)
     {
         if (input.Section is not null)
         {
-            await new AiAudienceSectionRunner(client, timeProvider).RunAsync(job, input, apiKey, checkpoint, cancellationToken, archiveReader);
+            await new AiAudienceSectionRunner(client, timeProvider).RunAsync(job, input, apiKey, checkpoint, cancellationToken,
+                archiveReader, inspectionReader);
             return;
         }
 

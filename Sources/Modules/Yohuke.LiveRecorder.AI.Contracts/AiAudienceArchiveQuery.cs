@@ -4,7 +4,8 @@ namespace Yohuke.LiveRecorder.AI.Contracts;
 public sealed record AiAudienceArchiveQuery
 {
     public const int MAXIMUM_WINDOW_MS = 30 * 60 * 1000;
-    public const int MAXIMUM_PAGE_SIZE = 8;
+    public const int LEGACY_MAXIMUM_PAGE_SIZE = 8;
+    public const int MAXIMUM_PAGE_SIZE = 40;
     public const int MAXIMUM_SEARCH_LENGTH = 80;
 
     public string SourceId { get; init; } = "";

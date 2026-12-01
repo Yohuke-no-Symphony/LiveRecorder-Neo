@@ -22,6 +22,17 @@ public static class OperationsAnalyticsEndpoints
         });
         api.MapGet("/rooms", async (OperationsAnalyticsReportService reports, CancellationToken ct) =>
             Results.Ok(await reports.RoomsAsync(ct)));
+        api.MapGet("/presets", async (HttpContext http, OperationsAnalyticsPresetService presets, CancellationToken ct) =>
+            Results.Ok(await presets.ReadAsync(UserId(http), ct)));
+        api.MapPost("/presets", async (OperationsAnalyticsPresetRequest request, HttpContext http, OperationsAnalyticsPresetService presets,
+            CancellationToken ct) => Results.Ok(await presets.CreateAsync(UserId(http), request, ct)));
+        api.MapPut("/presets/{id}", async (string id, OperationsAnalyticsPresetRequest request, HttpContext http,
+            OperationsAnalyticsPresetService presets, CancellationToken ct) => Results.Ok(await presets.UpdateAsync(UserId(http), id, request, ct)));
+        api.MapDelete("/presets/{id}", async (string id, HttpContext http, OperationsAnalyticsPresetService presets, CancellationToken ct) =>
+        {
+            await presets.DeleteAsync(UserId(http), id, ct);
+            return Results.NoContent();
+        });
         api.MapGet("/reports", async (int? page, HttpContext http, OperationsAnalyticsHistoryService history, CancellationToken ct) =>
             Results.Ok(await history.ListAsync(UserId(http), page ?? 1, ct)));
         api.MapPost("/reports", async (OperationsAnalyticsQuery query, HttpContext http, OperationsAnalyticsReportService reports, CancellationToken ct) =>

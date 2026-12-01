@@ -26,13 +26,17 @@ internal sealed class AiExecutionTransport : IAiExecutionTransport, IDisposable
     public Task<AiAudienceArchivePage> ReadAudienceArchiveAsync(AiAssignment assignment, AiAudienceArchiveQuery query, CancellationToken cancellationToken) =>
         PostAsync<AiAudienceArchiveQuery, AiAudienceArchivePage>(assignment, "audience-archive", query, cancellationToken);
 
+    public Task<AiSessionInspectionPage> ReadSessionInspectionAsync(AiAssignment assignment, AiSessionInspectionQuery query, CancellationToken cancellationToken) =>
+        PostAsync<AiSessionInspectionQuery, AiSessionInspectionPage>(assignment, "session-inspection", query, cancellationToken, waitForProjection: true);
+
     public Task<AiCheckpointAcknowledgement> CheckpointAsync(AiAssignment assignment, AiExecutionCheckpoint payload, CancellationToken cancellationToken) =>
         PostAsync<AiExecutionCheckpoint, AiCheckpointAcknowledgement>(assignment, "checkpoint", payload, cancellationToken);
 
     public Task<AiCheckpointAcknowledgement> CompleteAsync(AiAssignment assignment, AiExecutionResult payload, CancellationToken cancellationToken) =>
         PostAsync<AiExecutionResult, AiCheckpointAcknowledgement>(assignment, "complete", payload, cancellationToken);
 
-    private async Task<TResponse> PostAsync<TRequest, TResponse>(AiAssignment assignment, string endpoint, TRequest payload, CancellationToken cancellationToken)
+    private async Task<TResponse> PostAsync<TRequest, TResponse>(AiAssignment assignment, string endpoint, TRequest payload,
+        CancellationToken cancellationToken, bool waitForProjection = false)
         where TResponse : class
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, WorkerProtocol.JsonOptions);
@@ -40,7 +44,8 @@ internal sealed class AiExecutionTransport : IAiExecutionTransport, IDisposable
         using var request = client.CreateRequest(HttpMethod.Post, Lease(assignment), endpoint);
         request.Content = new AiJsonUploadContent(bytes, uploadThrottle, limit);
         var milliseconds = 30000d + (limit > 0 ? (double)bytes.Length / limit * 1000 : 0);
-        using var response = await client.SendHeadersAsync(request, cancellationToken, TimeSpan.FromMilliseconds(Math.Min(uint.MaxValue - 1, milliseconds)));
+        using var response = await client.SendHeadersAsync(request, cancellationToken,
+            waitForProjection ? Timeout.InfiniteTimeSpan : TimeSpan.FromMilliseconds(Math.Min(uint.MaxValue - 1, milliseconds)));
         await client.RequireSuccessAsync(request, response, cancellationToken);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));

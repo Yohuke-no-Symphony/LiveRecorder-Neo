@@ -129,6 +129,14 @@ public sealed class OperationsAnalyticsRankingTests
         Assert.Empty(paged.Items);
         Assert.Same(summary, filtered.ValueInsights);
         Assert.Same(summary, paged.ValueInsights);
+
+        var collapsed = new OperationsAnalyticsRankings(users, CancellationToken.None, payingRoomCountLimit: 2);
+        var custom = Assert.IsType<OperationsAnalyticsValueInsights>(collapsed.ReadPage(new(), CancellationToken.None).ValueInsights);
+        Assert.Equal(2, custom.PayingRoomCountLimit);
+        Assert.Equal(3, Assert.Single(custom.InteractionToPayingRooms, flow =>
+            flow.InteractionRooms == 2 && flow.PayingRooms == 2).Users);
+        Assert.Equal(summary.PaymentMethods.Select(method => (string.Join('+', method.Methods), method.Users)),
+            custom.PaymentMethods.Select(method => (string.Join('+', method.Methods), method.Users)));
     }
 
     [Theory]

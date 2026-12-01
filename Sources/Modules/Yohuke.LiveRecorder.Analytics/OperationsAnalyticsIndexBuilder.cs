@@ -8,9 +8,7 @@ namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 /// <summary>从固定事件来源生成无正文的场次索引，保留可重聚合的互动和流水统计。</summary>
 public sealed class OperationsAnalyticsIndexBuilder
 {
-    private const int HOURS_PER_DANMU_SAMPLE = 4;
-
-    /// <summary>沿用录播事件去重与裁切口径，并按精确事件时间投影到服务器本地日期。</summary>
+    /// <summary>沿用录播事件去重与裁切口径，将事件记录在精确的 UTC 分钟内。</summary>
     public async Task<OperationsAnalyticsIndex> BuildAsync(OperationsAnalyticsInput input,
         Func<OperationsAnalyticsSource, CancellationToken, IAsyncEnumerable<RecordedEventEnvelope>> readSource,
         CancellationToken cancellationToken = default)
@@ -22,7 +20,6 @@ public sealed class OperationsAnalyticsIndexBuilder
             throw new ArgumentOutOfRangeException(nameof(input));
         }
 
-        var zone = TimeZoneInfo.FindSystemTimeZoneById(input.TimeZone);
         var start = DateTime.SpecifyKind(input.StartedAtUtc, DateTimeKind.Utc);
         var sources = input.Sources.Where(source => IntersectsSession(source, input.DurationMs)).ToArray();
         var projectionSources = sources.Where(source => source.IsAvailable && source.Length > 0).Select(source => new AnalyticsProjectionSource
@@ -39,7 +36,7 @@ public sealed class OperationsAnalyticsIndexBuilder
             TranslationPattern = TranslationDanmuPattern.Create(input.TranslationPattern)
         }, cancellationToken);
 
-        var rows = new Dictionary<(DateOnly Date, string? UserId), OperationsAnalyticsIndexRow>();
+        var rows = new Dictionary<(DateTime Minute, string? UserId), OperationsAnalyticsIndexRow>();
         foreach (var interaction in accumulator.Interactions)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -48,28 +45,26 @@ public sealed class OperationsAnalyticsIndexBuilder
                 continue;
             }
             var occurred = start.AddMilliseconds(interaction.OffsetMs);
-            var local = TimeZoneInfo.ConvertTimeFromUtc(occurred, zone);
-            var row = GetRow(rows, local, interaction.UserId);
-            AddInteraction(row, interaction, occurred, local.Hour);
-            AddDanmuSample(row, interaction.DanmuSource, start, zone);
+            var row = GetRow(rows, occurred, interaction.UserId);
+            AddInteraction(row, interaction, occurred);
         }
         foreach (var money in accumulator.Money)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var occurred = start.AddMilliseconds(money.OffsetMs);
-            var row = GetRow(rows, TimeZoneInfo.ConvertTimeFromUtc(occurred, zone), money.UserId);
+            var row = GetRow(rows, occurred, money.UserId);
             AddMoney(row, money, occurred);
         }
         foreach (var purchase in AnalyticsAccumulator.GuardPurchases(accumulator.Money))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var occurred = start.AddMilliseconds(purchase.OffsetMs);
-            GetRow(rows, TimeZoneInfo.ConvertTimeFromUtc(occurred, zone), purchase.UserId).GuardQuantity += purchase.Quantity;
+            GetRow(rows, occurred, purchase.UserId).GuardQuantity += purchase.Quantity;
         }
 
         foreach (var row in rows.Values)
         {
-            row.DanmuSamples.Sort((left, right) => left.OccurredAtUtc.CompareTo(right.OccurredAtUtc));
+            row.DanmuFacts?.Sort((left, right) => left.OffsetTicks.CompareTo(right.OffsetTicks));
         }
         return new()
         {
@@ -78,10 +73,11 @@ public sealed class OperationsAnalyticsIndexBuilder
             StreamerId = input.StreamerId,
             TimeZone = input.TimeZone,
             Fingerprint = input.Fingerprint,
+            StartedAtUtc = start,
             SourceCount = sources.Length,
             MissingSourceCount = sources.Count(source => !source.IsAvailable),
             CoverageGaps = accumulator.CoverageGaps,
-            Rows = rows.Values.OrderBy(row => row.Date).ThenBy(row => row.UserId, StringComparer.Ordinal).ToArray()
+            Rows = rows.Values.OrderBy(row => row.MinuteStartUtc).ThenBy(row => row.UserId, StringComparer.Ordinal).ToArray()
         };
     }
 
@@ -93,29 +89,32 @@ public sealed class OperationsAnalyticsIndexBuilder
     }
 
     private static OperationsAnalyticsIndexRow GetRow(
-        Dictionary<(DateOnly Date, string? UserId), OperationsAnalyticsIndexRow> rows, DateTime localTime, string id)
+        Dictionary<(DateTime Minute, string? UserId), OperationsAnalyticsIndexRow> rows, DateTime utc, string id)
     {
-        var date = DateOnly.FromDateTime(localTime);
+        var minute = new DateTime(utc.Ticks - utc.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Utc);
         var uid = long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
             ? parsed.ToString(CultureInfo.InvariantCulture) : null;
-        var key = (date, uid);
+        var key = (minute, uid);
         if (!rows.TryGetValue(key, out var row))
         {
-            row = new() { Date = date, UserId = uid };
+            row = new() { MinuteStartUtc = minute, UserId = uid };
             rows.Add(key, row);
         }
         return row;
     }
 
-    private static void AddInteraction(OperationsAnalyticsIndexRow row, AnalyticsInteractionObservation interaction,
-        DateTime occurred, int hour)
+    private static void AddInteraction(OperationsAnalyticsIndexRow row, AnalyticsInteractionObservation interaction, DateTime occurred)
     {
         row.FirstInteractionAtUtc = Earliest(row.FirstInteractionAtUtc, occurred);
-        row.InteractionsByHour[hour] = row.InteractionsByHour.GetValueOrDefault(hour) + 1;
         switch (interaction.Kind)
         {
             case "Danmu":
                 row.DanmuCount++;
+                var offsetTicks = (int)(occurred.Ticks % TimeSpan.TicksPerMinute);
+                var fact = interaction.DanmuSource is { } source && source.ProjectedOffsetMs == interaction.OffsetMs
+                    ? new OperationsAnalyticsDanmuFact(offsetTicks, source.Id, source.Sequence, source.SourceOffsetMs)
+                    : new OperationsAnalyticsDanmuFact(offsetTicks);
+                (row.DanmuFacts ??= []).Add(fact);
                 break;
             case "Gift":
                 row.GiftCount++;
@@ -179,32 +178,6 @@ public sealed class OperationsAnalyticsIndexBuilder
         if (money.Amount > 0)
         {
             row.FirstRevenueAtUtc = Earliest(row.FirstRevenueAtUtc, occurred);
-        }
-    }
-
-    private static void AddDanmuSample(OperationsAnalyticsIndexRow row, AnalyticsDanmuSource? source,
-        DateTime start, TimeZoneInfo zone)
-    {
-        if (source is null)
-        {
-            return;
-        }
-        var occurred = start.AddMilliseconds(source.ProjectedOffsetMs);
-        var local = TimeZoneInfo.ConvertTimeFromUtc(occurred, zone);
-        if (DateOnly.FromDateTime(local) != row.Date)
-        {
-            return;
-        }
-        var period = local.Hour / HOURS_PER_DANMU_SAMPLE;
-        var existing = row.DanmuSamples.FindIndex(sample => sample.LocalHour / HOURS_PER_DANMU_SAMPLE == period);
-        var next = new OperationsAnalyticsDanmuSample(source.Id, source.Sequence, source.SourceOffsetMs, occurred, local.Hour);
-        if (existing < 0)
-        {
-            row.DanmuSamples.Add(next);
-        }
-        else if (occurred < row.DanmuSamples[existing].OccurredAtUtc)
-        {
-            row.DanmuSamples[existing] = next;
         }
     }
 

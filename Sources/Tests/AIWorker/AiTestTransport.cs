@@ -19,6 +19,9 @@ internal sealed class AiTestTransport : IAiExecutionTransport
     public Task<AiAudienceArchivePage> ReadAudienceArchiveAsync(AiAssignment assignment, AiAudienceArchiveQuery query, CancellationToken cancellationToken) =>
         throw new NotSupportedException();
 
+    public Task<AiSessionInspectionPage> ReadSessionInspectionAsync(AiAssignment assignment, AiSessionInspectionQuery query, CancellationToken cancellationToken) =>
+        throw new NotSupportedException();
+
     public Task DownloadAsync(AiAssignment assignment, AiInputSource source, string destination, long bytesPerSecond, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public async Task<AiCheckpointAcknowledgement> CheckpointAsync(AiAssignment assignment, AiExecutionCheckpoint payload, CancellationToken cancellationToken)

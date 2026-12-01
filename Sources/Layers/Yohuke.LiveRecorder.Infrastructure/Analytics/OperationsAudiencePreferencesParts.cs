@@ -20,9 +20,9 @@ internal static class OperationsAudiencePreferencesParts
         }
         return
         [
-            Section("Room", "m2", "m5"),
-            Section("Time", "m3"),
-            Section("Monetary", "m4"),
+            Section("Room", "m2", "m5", OperationsAnalyticsAiEvidenceMetrics.CROSS_ROOM_EVIDENCE_ID),
+            Section("Time", "m3", OperationsAnalyticsAiEvidenceMetrics.TIME_ACTIVITY_EVIDENCE_ID),
+            Section("Monetary", "m4", OperationsAnalyticsAiEvidenceMetrics.PAYMENT_COHORTS_EVIDENCE_ID),
             .. topics
         ];
 

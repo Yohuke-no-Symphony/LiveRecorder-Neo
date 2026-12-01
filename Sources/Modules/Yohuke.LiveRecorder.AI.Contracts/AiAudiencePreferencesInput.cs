@@ -7,6 +7,7 @@ public sealed record AiAudiencePreferencesInput
 {
     public const int SECTION_EXECUTION_VERSION = 3;
     public const int ARCHIVE_EXECUTION_VERSION = 4;
+    public const int INSPECTION_EXECUTION_VERSION = 5;
 
     public string Scope { get; init; } = "Group";
     public string Language { get; init; } = "zh-CN";
@@ -22,4 +23,8 @@ public sealed record AiAudiencePreferencesInput
     /// <summary>支持独立归档读取的场次目录。旧任务保留原有分页和请求内容。</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<AiAudienceArchiveSource>? ArchiveSources { get; init; }
+
+    /// <summary>启用使用场次统计并按需读取原文的新协议。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool InspectionEnabled { get; init; }
 }

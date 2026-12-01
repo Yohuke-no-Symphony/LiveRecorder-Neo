@@ -52,6 +52,21 @@ internal static class OperationsAnalyticsMetricAggregation
         }
     }
 
+    internal static void AddHours(Dictionary<int, long> target, OperationsAnalyticsIndexRow row, int? localHour)
+    {
+        if (localHour is not { } hour)
+        {
+            AddHours(target, row.InteractionsByHour);
+            return;
+        }
+
+        var count = row.DanmuCount + row.GiftCount + row.SuperChatCount + row.GuardCount + row.RedPocketCount;
+        if (count > 0)
+        {
+            target[hour] = target.GetValueOrDefault(hour) + count;
+        }
+    }
+
     internal static DateTime? Earliest(DateTime? left, DateTime? right)
     {
         if (right is null || left < right)

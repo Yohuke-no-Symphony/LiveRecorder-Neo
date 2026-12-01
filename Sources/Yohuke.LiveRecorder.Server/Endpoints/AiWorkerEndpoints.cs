@@ -50,6 +50,12 @@ public static class AiWorkerEndpoints
             http.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(await service.ReadAudienceArchiveAsync(WorkerId(http), jobId, Attempt(http), Token(http), query, ct));
         });
+        worker.MapPost("/session-inspection", async (string jobId, AiSessionInspectionQuery query, HttpContext http,
+            AiJobExecutionService service, CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(await service.ReadSessionInspectionAsync(WorkerId(http), jobId, Attempt(http), Token(http), query, ct));
+        });
         worker.MapPost("/complete", async (string jobId, AiExecutionResult result, HttpContext http,
             AiJobExecutionService service, CancellationToken ct) =>
             Results.Ok(await service.CompleteAsync(WorkerId(http), jobId, Attempt(http), Token(http), result, ct)));

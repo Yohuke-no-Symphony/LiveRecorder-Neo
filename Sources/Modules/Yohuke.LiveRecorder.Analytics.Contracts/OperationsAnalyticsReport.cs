@@ -9,6 +9,8 @@ public sealed record OperationsAnalyticsReport
     public string ReportId { get; init; } = "";
     public string Fingerprint { get; init; } = "";
     public string TimeZone { get; init; } = "UTC";
+    public DateTime? FromUtc { get; init; }
+    public DateTime? ToUtc { get; init; }
     public OperationsAnalyticsQuery Query { get; init; } = new();
     public OperationsAnalyticsReportRoom[] Rooms { get; init; } = [];
     public OperationsAnalyticsCoverage Coverage { get; init; } = new();
@@ -22,4 +24,5 @@ public sealed record OperationsAnalyticsReport
     public OperationsAnalyticsFirstFlow[] FirstFlows { get; init; } = [];
     public int CombinationCount { get; init; }
     public Dictionary<int, long> InteractionsByHour { get; init; } = [];
+    public OperationsAnalyticsActivityInsights? ActivityInsights { get; init; }
 }

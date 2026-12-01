@@ -75,7 +75,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
                 var user = Assert.Single(index.Rows);
                 Assert.Equal("42", user.UserId);
                 Assert.Equal(1, user.DanmuCount);
-                Assert.Equal(1, Assert.Single(user.DanmuSamples).Sequence);
+                Assert.Equal(1, Assert.Single(user.DanmuFacts!).Sequence);
             }
 
             await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
@@ -102,6 +102,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             Assert.Equal(2, Assert.Single(report.RoomDistribution).Count);
             Assert.Equal(2, report.Coverage.IndexedSessions);
             Assert.Equal(2, report.Coverage.SourceCount);
+            Assert.Equal(1, Assert.Single(Assert.IsType<OperationsAnalyticsActivityInsights>(report.ActivityInsights).CrossRoomOverlaps).Users);
             var published = await Jobs(fixture).Find(value => value.Id == id).SingleAsync(timeout.Token);
             Assert.Equal(report.Coverage, published.ReportCoverage);
             var combinations = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsCombinationPage>(reportPath + "/combinations", timeout.Token))!;
@@ -112,6 +113,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             var userDetail = (await lookup.Content.ReadFromJsonAsync<OperationsAnalyticsUserDetail>(timeout.Token))!;
             Assert.Equal(2, userDetail.Rooms.Length);
             Assert.Equal("PrivateViewer", userDetail.UserName);
+            Assert.True(userDetail.Activity?.HasShortRoomOverlap);
             var rankingPath = reportPath + "/users?rankBy=Interactions&maxRank=1&minInteractions=2&roomId=456";
             var ranking = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsRankingPage>(rankingPath, timeout.Token))!;
             var rankedUser = Assert.Single(ranking.Items);
@@ -178,7 +180,8 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             new[] { PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS });
         Assert.Equal(HttpStatusCode.OK, grant.StatusCode);
         var catalog = (await browser.Client.GetFromJsonAsync<OperationsAnalyticsRoomsResponse>("/api/operations-analytics/rooms"))!;
-        Assert.Equal(6, catalog.DefaultEndDate.DayNumber - catalog.DefaultStartDate.DayNumber);
+        Assert.Equal(14, catalog.Defaults.RecentDays);
+        Assert.Equal(catalog.Defaults.RecentDays - 1, catalog.DefaultEndDate.DayNumber - catalog.DefaultStartDate.DayNumber);
         Assert.Equal("123", Assert.Single(catalog.Rooms).Id);
         var day = DateOnly.FromDateTime(archived.StartedAtUtc);
         using var requested = await browser.SendAsync(HttpMethod.Post, "/api/operations-analytics/reports",
@@ -215,6 +218,12 @@ public sealed class OperationsAnalyticsWorkerHttpTests
         var (oldWorker, oldSecret) = await CreateWorkerAsync(fixture);
         var (newWorker, newSecret) = await CreateWorkerAsync(fixture);
         var coordinator = fixture.App.Services.GetRequiredService<TranscodingCoordinator>();
+        var incompatible = await coordinator.HeartbeatAsync(oldWorker.Id, new()
+        {
+            AppliedConfigurationRevision = oldWorker.ConfigurationRevision,
+            Capabilities = new() { AnalyticsExecutionVersion = OperationsAnalyticsAssignment.EXECUTION_VERSION - 1 }
+        });
+        Assert.Empty(incompatible.AnalyticsAssignments);
         var first = await ClaimAsync(coordinator, oldWorker);
         Assert.Equal(session.Id, first.JobId);
 
@@ -359,7 +368,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
         Assert.Single((await coordinator.HeartbeatAsync(worker.Id, new()
         {
             AppliedConfigurationRevision = worker.ConfigurationRevision,
-            Capabilities = new() { AnalyticsExecutionVersion = 1 }
+            Capabilities = new() { AnalyticsExecutionVersion = OperationsAnalyticsAssignment.EXECUTION_VERSION }
         })).AnalyticsAssignments);
 
     private static async Task<OperationsAnalyticsReportStatus> WaitForReportAsync(HttpBrowser browser, string path, ConcurrentQueue<string> logs,

@@ -274,6 +274,7 @@
   <data name="LIBRARY_CLIP_SHARE_PASSWORD_REQUIRED" xml:space="preserve"><value>此分享需要提取密码。</value></data>
   <data name="LIBRARY_CLIP_SHARE_PASSWORD_INVALID" xml:space="preserve"><value>提取密码不正确。</value></data>
   <data name="OPERATIONS_ANALYTICS_REPORT_NOT_FOUND" xml:space="preserve"><value>运营报表不存在。</value></data>
+  <data name="OPERATIONS_ANALYTICS_PRESET_NOT_FOUND" xml:space="preserve"><value>报表预设不存在。</value></data>
   <data name="OPERATIONS_ANALYTICS_REPORT_UNAVAILABLE" xml:space="preserve"><value>运营报表暂不可用，请重新生成。</value></data>
   <data name="OPERATIONS_ANALYTICS_REPORT_STALE" xml:space="preserve"><value>归档版本已变化，请重新生成运营报表。</value></data>
   <data name="OPERATIONS_ANALYTICS_REPORT_DELETE_BUSY" xml:space="preserve"><value>报表或关联的 AI 分析正在处理，请在任务结束后删除。</value></data>

@@ -2,20 +2,19 @@ using Yohuke.LiveRecorder.Analytics.Contracts;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 
-internal sealed class OperationsAnalyticsUserAccumulator(string uid)
+internal sealed class OperationsAnalyticsUserAccumulator(string uid, int evidenceLimit)
 {
-    private const int EVIDENCE_LIMIT = 24;
     private readonly Dictionary<string, OperationsAnalyticsUserRoomAccumulator> rooms = new(StringComparer.Ordinal);
-    private readonly OperationsAnalyticsEvidenceSampling evidence = new(EVIDENCE_LIMIT);
+    private readonly OperationsAnalyticsEvidenceSampling evidence = new(evidenceLimit);
 
-    internal void Add(string roomId, OperationsAnalyticsIndexRow row)
+    internal void Add(string roomId, OperationsAnalyticsIndexRow row, int? localHour)
     {
         if (!rooms.TryGetValue(roomId, out var room))
         {
             room = new(roomId);
             rooms.Add(roomId, room);
         }
-        room.Add(row);
+        room.Add(row, localHour);
     }
 
     internal void AddEvidence(DateOnly date, OperationsAnalyticsEvidenceReference sample) => evidence.Add(date, sample);

@@ -25,4 +25,13 @@ public sealed class AiAudienceSectionMemory
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AiAudienceArchiveQuery? ArchiveRetryQuery { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AiAudienceInspectionRead>? InspectionReads { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AiAudienceInspectionRead? PendingInspectionRead { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AiSessionInspectionQuery? InspectionRetryQuery { get; set; }
 }

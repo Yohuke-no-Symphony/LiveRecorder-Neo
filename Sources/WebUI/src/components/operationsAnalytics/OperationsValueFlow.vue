@@ -2,6 +2,11 @@
   <div class="operations-value-flow">
     <OperationsRevenueFlow :report="report" :room-identity="roomIdentity"/>
     <OperationsValueInsights :report="report" :insights="valueInsights" :loading="valueInsightsLoading"/>
+    <template v-if="report.activityInsights">
+      <OperationsCohortPayments :cohorts="report.activityInsights.stickinessPayments"/>
+      <OperationsCohortPayments v-if="multipleRooms" :cohorts="report.activityInsights.crossRoomPayments"
+                               :window-minutes="report.query.parameters?.crossRoomWindowMinutes ?? 5" cross-room/>
+    </template>
     <OperationsChartCard v-for="flow in flows" :key="flow.key" :title="t('operationsAnalytics.' + flow.key)" :option="flow.option"
                          :headers="flow.headers" :rows="flow.rows" :height="flow.height"
                          @width-change="flow.widthChanged" @category-zoom="flow.categoryZoomed"/>
@@ -17,6 +22,7 @@ import { analyticsChartTooltip } from '@/components/analytics/analyticsChartTool
 import type { OperationsAnalyticsReport, OperationsAnalyticsValueInsights } from '@/models/operationsAnalytics'
 import { formatNumber } from '@/utilities/format'
 import OperationsChartCard from './OperationsChartCard.vue'
+import OperationsCohortPayments from './OperationsCohortPayments.vue'
 import OperationsRevenueFlow from './OperationsRevenueFlow.vue'
 import OperationsRoomValueBreakdowns from './OperationsRoomValueBreakdowns.vue'
 import OperationsValueInsights from './OperationsValueInsights.vue'

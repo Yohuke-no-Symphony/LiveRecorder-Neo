@@ -7,4 +7,5 @@ public sealed record OperationsAnalyticsReportData
     public OperationsAnalyticsCombination[] Combinations { get; init; } = [];
     public OperationsAnalyticsUserArtifact[] Users { get; init; } = [];
     public OperationsAnalyticsEvidenceReference[] Evidence { get; init; } = [];
+    public OperationsAnalyticsActivitySample[] ActivitySamples { get; init; } = [];
 }

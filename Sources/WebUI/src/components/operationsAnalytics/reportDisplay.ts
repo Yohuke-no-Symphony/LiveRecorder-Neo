@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import type { GridComponentOption, ScrollableLegendComponentOption } from 'echarts'
 import { getServerUrl } from '@/apis/ServerURL'
 import { formatNumber } from '@/utilities/format'
-import type { OperationsAnalyticsReport } from '@/models/operationsAnalytics'
+import type { OperationsAnalyticsOverlap, OperationsAnalyticsReport } from '@/models/operationsAnalytics'
 
 export interface OperationsRoomIdentity
 {
@@ -139,15 +139,22 @@ export interface OverlapCell
 
 export function roomOverlapCells(report: OperationsAnalyticsReport): OverlapCell[]
 {
+  return overlapCells(report.rooms.map(room => ({ roomId: room.roomId, users: room.metrics.interactionUsers })), report.overlaps)
+}
+
+export function overlapCells(rooms: readonly { roomId: string; users: number }[], pairs: readonly OperationsAnalyticsOverlap[],
+  includeDiagonal = true): OverlapCell[]
+{
   const overlaps = new Map<string, number>()
-  for (const pair of report.overlaps)
+  for (const pair of pairs)
   {
     overlaps.set(pair.roomId + '/' + pair.otherRoomId, pair.users)
     overlaps.set(pair.otherRoomId + '/' + pair.roomId, pair.users)
   }
-  return report.rooms.flatMap((room, row) => report.rooms.map(({ roomId: otherRoomId }, column) =>
+  return rooms.flatMap((room, row) => rooms.flatMap(({ roomId: otherRoomId }, column) =>
   {
-    const rowUsers = room.metrics.interactionUsers
+    if (row === column && !includeDiagonal) { return [] }
+    const rowUsers = room.users
     const users = row === column ? rowUsers : overlaps.get(room.roomId + '/' + otherRoomId) ?? 0
     return { row, column, roomId: room.roomId, otherRoomId, users, rowUsers, ratio: share(users, rowUsers) }
   }))

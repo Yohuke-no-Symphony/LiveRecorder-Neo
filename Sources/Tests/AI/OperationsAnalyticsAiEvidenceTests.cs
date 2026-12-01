@@ -63,12 +63,55 @@ public sealed class OperationsAnalyticsAiEvidenceTests
             };
 
             using var reader = new EventArchiveReader();
-            await OperationsAnalyticsAiDanmuReader.ReadAsync(reader, archive, query, TimeZoneInfo.Utc, "42", "source",
+            var range = OperationsAnalyticsCalendar.RangeUtc(query, TimeZoneInfo.Utc);
+            await OperationsAnalyticsAiDanmuReader.ReadAsync(reader, archive, range, TimeZoneInfo.Utc, "42", "source",
                 candidates, samples, CancellationToken.None);
 
             Assert.Equal(2, samples.Count);
             Assert.Equal(original, samples[0]);
             Assert.Equal(longestSample, samples[7]);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>凌晨发言在运营日内可被预置取样，冻结区间两端沿用左闭右开的口径。</summary>
+    [Fact]
+    public async Task ReadsOvernightDanmuWithinTheFrozenOperatingDay()
+    {
+        var directory = Directory.CreateTempSubdirectory("ylr-operations-day-").FullName;
+        try
+        {
+            var start = new DateTime(2026, 4, 10, 5, 59, 59, DateTimeKind.Utc);
+            var fromUtc = start.AddSeconds(1);
+            var toUtc = fromUtc.AddDays(1);
+            var file = Path.Combine(directory, "事件.jsonl");
+            var events = new[]
+            {
+                Danmu(1, 999, "42", "切日之前"),
+                Danmu(2, 1000, "42", "运营日起点"),
+                Danmu(3, (fromUtc.AddHours(20) - start).TotalMilliseconds, "42", "次日凌晨"),
+                Danmu(4, (toUtc - start).TotalMilliseconds, "42", "下一运营日起点")
+            };
+            await File.WriteAllLinesAsync(file, events.Select(item => JsonSerializer.Serialize(item, JsonFiles.Options)));
+            var archive = new OperationsAnalyticsArchive(new()
+            {
+                SessionId = "current-session", Fingerprint = "current", RoomId = 77, StartedAtUtc = start,
+                DurationMs = TimeSpan.FromDays(2).TotalMilliseconds, TranslationPattern = "^EN:",
+                Sources = [new() { Id = "source", Length = new FileInfo(file).Length, IsAvailable = true }]
+            }, new Dictionary<string, string> { ["source"] = file }, "");
+            var input = new OperationsAnalyticsReportInput { FromUtc = fromUtc, ToUtc = toUtc };
+            var samples = new Dictionary<int, string>();
+            using var reader = new EventArchiveReader();
+
+            await OperationsAnalyticsAiDanmuReader.ReadAsync(reader, archive, OperationsAnalyticsCalendar.RangeUtc(input),
+                TimeZoneInfo.Utc, "42", "source", events.Select((item, index) => (Reference(item, start), index)),
+                samples, CancellationToken.None);
+
+            Assert.Equal(new[] { 1, 2 }, samples.Keys.Order());
+            Assert.Equal("次日凌晨", samples[2]);
         }
         finally
         {
@@ -105,6 +148,73 @@ public sealed class OperationsAnalyticsAiEvidenceTests
         {
             Assert.DoesNotContain(privateValue, text, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>新报表证据复用图表数字和归档坐标，个人分析只获得个人活动统计。</summary>
+    [Fact]
+    public void PublishedActivityEvidenceKeepsNumbersAndSampleLocations()
+    {
+        var start = new DateTime(2026, 4, 10, 20, 0, 0, DateTimeKind.Utc);
+        var date = DateOnly.FromDateTime(start);
+        var first = Reference(Danmu(1, 100, "42", "第一条"), start);
+        var last = Reference(Danmu(2, 250, "42", "末条"), start.AddMinutes(2)) with
+        {
+            SessionId = "another-session", RoomId = "78"
+        };
+        var sources = new Dictionary<string, AiAudienceArchiveSource>
+        {
+            [first.SessionId] = new() { Id = "0", Room = "Room 1", StartedAtUtc = start },
+            [last.SessionId] = new() { Id = "1", Room = "Room 2", StartedAtUtc = start.AddMinutes(2) }
+        };
+        var report = new OperationsAnalyticsReport
+        {
+            Query = new()
+            {
+                RoomIds = ["77", "78"], StartDate = date, EndDate = date,
+                Parameters = new() { OperatingDayStartMinute = 330, CrossRoomWindowMinutes = 4 }
+            },
+            FromUtc = start.Date.AddHours(5.5),
+            ToUtc = start.Date.AddDays(1).AddHours(5.5),
+            ActivityInsights = new()
+            {
+                CrossRoomOverlaps = [new() { RoomId = "77", OtherRoomId = "78", Users = 4 }],
+                Rooms =
+                [
+                    new("77", 11, new(3, 6, 7, new(3, 2)), new(8, 10, 11, new(5, 1))),
+                    new("78", 6, new(2, 2, 2, new(2, 0)), new(4, 4, 4, new(2, 2)))
+                ],
+                Revisit = new(12, 5), Continuous = [new(0, 15, 6, 4)],
+                StickinessPayments = [new("1", 14, new(3, 52.75m), new(2, 17), new(0, 0))]
+            }
+        };
+        var aliases = OperationsAnalyticsAiEvidenceMetrics.RoomAliases(report, "en-US");
+        var evidence = OperationsAnalyticsAiEvidenceMetrics.Build(report, null, [], aliases, "en-US",
+            [new("CrossRoom", date, first, last), new("Continuous", date, first, last)], sources);
+        using var window = JsonDocument.Parse(evidence.Single(item => item.Id == "m1").Text);
+        Assert.Equal(330, window.RootElement.GetProperty("operatingDayStartMinute").GetInt32());
+        Assert.Equal(report.ToUtc, window.RootElement.GetProperty("toUtc").GetDateTime());
+        using var room = JsonDocument.Parse(evidence.Single(item => item.Id == "m6").Text);
+        var pair = room.RootElement.GetProperty("pairs")[0];
+        Assert.Equal("Room 1", pair.GetProperty("room").GetString());
+        Assert.Equal(4, pair.GetProperty("users").GetInt64());
+        Assert.Equal(11, pair.GetProperty("roomSpeakingUsers").GetInt64());
+        var sample = room.RootElement.GetProperty("samples")[0];
+        Assert.Equal(120150, sample.GetProperty("spanMs").GetDouble());
+        Assert.Equal("1", sample.GetProperty("last").GetProperty("sourceId").GetString());
+        Assert.Equal(250, sample.GetProperty("last").GetProperty("offsetMs").GetDouble());
+        Assert.DoesNotContain("another-session", room.RootElement.GetRawText(), StringComparison.Ordinal);
+        using var time = JsonDocument.Parse(evidence.Single(item => item.Id == "m7").Text);
+        Assert.Equal(5, time.RootElement.GetProperty("revisit").GetProperty("returningUsers").GetInt64());
+        Assert.Equal(6, time.RootElement.GetProperty("continuous")[0].GetProperty("segments").GetInt64());
+        using var payment = JsonDocument.Parse(evidence.Single(item => item.Id == "m8").Text);
+        Assert.Equal(52.75m, payment.RootElement.GetProperty("stickinessPayments")[0]
+            .GetProperty("superChat").GetProperty("observedAmount").GetDecimal());
+
+        var personal = OperationsAnalyticsAiEvidenceMetrics.Build(report, new() { Uid = "42", Activity = new() { ActiveDays = 3 } },
+            [], aliases, "en-US");
+        Assert.DoesNotContain(personal, item => item.Id == "m8");
+        Assert.Contains("\"activeDays\":3", personal.Single(item => item.Id == "m7").Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("roomCohorts", personal.Single(item => item.Id == "m7").Text, StringComparison.Ordinal);
     }
 
     /// <summary>模型结果不能引用未知证据、缺失引用或用纯指标支持话题偏好。</summary>

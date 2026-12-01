@@ -3,20 +3,25 @@
     <v-btn v-if="requestedReport" variant="text" prepend-icon="mdi-history" @click="showHistory">
       {{ t('operationsAnalytics.history.title') }}
     </v-btn>
+    <v-btn v-if="currentScope" variant="tonal" prepend-icon="mdi-refresh" @click="openGeneration($event, currentScope)">
+      {{ t('operationsAnalytics.regenerate') }}
+    </v-btn>
+    <v-btn color="primary" prepend-icon="mdi-chart-box-outline" @click="openGeneration($event)">
+      {{ t('operationsAnalytics.generate') }}
+    </v-btn>
   </PageHeader>
   <div class="operations-layout">
-    <OperationsScopeForm v-model:room-ids="roomIds" v-model:start-date="startDate" v-model:end-date="endDate"
-                         :catalog="displayCatalog" :catalog-loading="catalogLoading" :catalog-error="catalogError"
-                         :loading="loading && !id" :regenerate="status?.status === 'Stale'" :validation="validation"
-                         :room-identity="roomIdentity"
-                         @submit="submit" @retry="loadCatalog"/>
+    <OperationsGenerationDialog v-model="generationOpen" :initial-query="generationScope" :catalog="displayCatalog"
+                                :catalog-loading="catalogLoading" :catalog-error="catalogError" :submitting="submitting"
+                                :error="generationError" :room-identity="roomIdentity"
+                                @submit="submit" @retry="loadCatalog" @closed="restoreGenerationFocus"/>
     <OperationsHistoryList v-if="!requestedReport && !id" :room-identity="roomIdentity" @open="openHistory"/>
 
     <v-alert v-if="error" type="error" role="alert">
       {{ error }}
       <v-btn v-if="id" variant="text" size="small" :disabled="loading" @click="refresh">{{ t('core.errors.retry') }}</v-btn>
     </v-alert>
-    <OperationsArchiveCoverage v-if="status" :status="status" :scope="status.query ?? report?.query ?? submittedScope"
+    <OperationsArchiveCoverage v-if="status" :status="status" :scope="currentScope"
                                :room-identity="roomIdentity" :pending="pending" :error="Boolean(error)"/>
     <v-progress-linear v-else-if="loading && requestedReport" color="primary" indeterminate
                        :aria-label="t('operationsAnalytics.states.Running')"/>
@@ -40,6 +45,10 @@
       <section v-if="multipleRooms" id="operations-audience" class="operations-section" tabindex="-1"
                :aria-label="t('operationsAnalytics.sections.audience')">
         <OperationsAudience :report="report" :room-identity="roomIdentity" @stale="refresh"/>
+      </section>
+      <section v-if="report.activityInsights" id="operations-activity" class="operations-section" tabindex="-1"
+               :aria-label="t('operationsAnalytics.activity.title')">
+        <OperationsActivityInsights :report="report" :insights="report.activityInsights" :room-identity="roomIdentity"/>
       </section>
       <section id="operations-value-flow" class="operations-section" tabindex="-1"
                :aria-label="t('operationsAnalytics.sections.valueFlow')">
@@ -79,12 +88,13 @@ import type { OperationsAnalyticsQuery, OperationsAnalyticsRoom, OperationsAnaly
   OperationsAnalyticsValueInsights } from '@/models/operationsAnalytics'
 import AnalyticsContents from '@/components/analytics/AnalyticsContents.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
+import OperationsActivityInsights from '@/components/operationsAnalytics/OperationsActivityInsights.vue'
 import OperationsArchiveCoverage from '@/components/operationsAnalytics/OperationsArchiveCoverage.vue'
 import OperationsAudience from '@/components/operationsAnalytics/OperationsAudience.vue'
 import OperationsHistoryList from '@/components/operationsAnalytics/OperationsHistoryList.vue'
 import OperationsPreferencesPanel from '@/components/operationsAnalytics/OperationsPreferencesPanel.vue'
 import OperationsReportOverview from '@/components/operationsAnalytics/OperationsReportOverview.vue'
-import OperationsScopeForm from '@/components/operationsAnalytics/OperationsScopeForm.vue'
+import OperationsGenerationDialog from '@/components/operationsAnalytics/OperationsGenerationDialog.vue'
 import OperationsUserLookup from '@/components/operationsAnalytics/OperationsUserLookup.vue'
 import OperationsUserRankings from '@/components/operationsAnalytics/OperationsUserRankings.vue'
 import OperationsValueFlow from '@/components/operationsAnalytics/OperationsValueFlow.vue'
@@ -93,14 +103,17 @@ import type { OperationsRoomIdentity } from '@/components/operationsAnalytics/re
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const { id, status, loading, error, pending, report, clear, create, open, refresh } = useOperationsAnalytics()
+const { id, status, loading, error, createError, pending, report, clear, create, open, refresh } = useOperationsAnalytics()
 const catalog = shallowRef<OperationsAnalyticsRooms>()
 const catalogLoading = ref(false)
 const catalogError = ref('')
-const roomIds = ref<string[]>([])
-const startDate = ref('')
-const endDate = ref('')
+const generationOpen = ref(false)
+const generationScope = shallowRef<OperationsAnalyticsQuery>()
+const generationError = ref('')
+const submitting = ref(false)
+let generationActivator: HTMLElement | undefined
 const submittedScope = shallowRef<OperationsAnalyticsQuery>()
+const currentScope = computed(() => status.value?.query ?? report.value?.query ?? submittedScope.value)
 const valueInsights = shallowRef<OperationsAnalyticsValueInsights | null>()
 const lookupUser = shallowRef<OperationsAnalyticsUserDetail>()
 const lookupUid = ref('')
@@ -109,13 +122,11 @@ const lookupPanelId = useId()
 const lookupPanel = ref<InstanceType<typeof OperationsUserLookup>>()
 const lookupToggle = ref<ComponentPublicInstance>()
 let lookupActivator: HTMLElement | undefined
-const validation = ref('')
 const contents = ref<InstanceType<typeof AnalyticsContents>>()
 const contentsElement = ref<HTMLElement>()
 const contentsHeight = ref(0)
 const contentsStyle = computed(() => ({ '--operations-contents-height': contentsHeight.value + 'px' }))
 let catalogController: AbortController | undefined
-let restoreQueryFor = ''
 const requestedReport = computed(() => typeof route.query.report === 'string' ? route.query.report : '')
 const catalogRooms = computed(() => new Map((catalog.value?.rooms ?? []).map(room => [room.id, room])))
 const snapshotRooms = computed(() => new Map((status.value?.rooms ?? []).map(room => [room.id, room])))
@@ -129,6 +140,7 @@ const linkedAiJob = computed(() => typeof route.query.aiJob === 'string' && requ
 const sections = computed<AnalyticsSection[]>(() => [
   { id: 'operations-overview', title: t('operationsAnalytics.sections.overview') },
   ...(multipleRooms.value ? [{ id: 'operations-audience', title: t('operationsAnalytics.sections.audience') }] : []),
+  ...(report.value?.activityInsights ? [{ id: 'operations-activity', title: t('operationsAnalytics.activity.title') }] : []),
   { id: 'operations-value-flow', title: t('operationsAnalytics.sections.valueFlow') },
   { id: 'operations-users', title: t('operationsAnalytics.sections.users') },
   { id: 'operations-preferences', title: t('operationsPreferences.title') },
@@ -139,29 +151,15 @@ watch(requestedReport, value =>
   if (!value)
   {
     clear()
-    restoreQueryFor = ''
     submittedScope.value = undefined
     return
   }
   if (value !== id.value)
   {
-    restoreQueryFor = value
     submittedScope.value = undefined
     void open(value)
   }
 }, { immediate: true })
-watch([roomIds, startDate, endDate], () => { validation.value = '' })
-watch(status, current =>
-{
-  const scope = current?.query ?? current?.report?.query
-  if (current?.id === restoreQueryFor && scope)
-  {
-    roomIds.value = [...scope.roomIds]
-    startDate.value = scope.startDate
-    endDate.value = scope.endDate
-    restoreQueryFor = ''
-  }
-})
 watch(() => report.value?.reportId, () =>
 {
   valueInsights.value = undefined
@@ -215,8 +213,6 @@ async function loadCatalog(): Promise<void>
     if (!signal.aborted)
     {
       catalog.value = result
-      startDate.value ||= result.defaultStartDate
-      endDate.value ||= result.defaultEndDate
     }
   }
   catch (value)
@@ -232,20 +228,44 @@ async function loadCatalog(): Promise<void>
   }
 }
 
-async function submit(): Promise<void>
+function openGeneration(event: MouseEvent, scope?: OperationsAnalyticsQuery): void
 {
-  if (!roomIds.value.length || !startDate.value || !endDate.value || startDate.value > endDate.value)
+  generationActivator = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+  generationScope.value = scope
+  generationError.value = ''
+  generationOpen.value = true
+}
+
+function restoreGenerationFocus(): void
+{
+  if (!generationOpen.value && generationActivator?.isConnected)
   {
-    validation.value = t('operationsAnalytics.invalidRange')
-    return
+    generationActivator.focus({ preventScroll: true })
   }
-  restoreQueryFor = ''
-  const query = { roomIds: [...roomIds.value], startDate: startDate.value, endDate: endDate.value }
-  submittedScope.value = query
-  await create(query)
-  if (id.value && route.path === '/operations-analytics' && requestedReport.value !== id.value)
+}
+
+async function submit(query: OperationsAnalyticsQuery): Promise<void>
+{
+  if (submitting.value) { return }
+  submitting.value = true
+  generationError.value = ''
+  try
   {
-    await openHistory(id.value)
+    if (!await create(query))
+    {
+      generationError.value = createError.value
+      return
+    }
+    submittedScope.value = query
+    generationOpen.value = false
+    if (id.value && route.path === '/operations-analytics' && requestedReport.value !== id.value)
+    {
+      await openHistory(id.value)
+    }
+  }
+  finally
+  {
+    submitting.value = false
   }
 }
 

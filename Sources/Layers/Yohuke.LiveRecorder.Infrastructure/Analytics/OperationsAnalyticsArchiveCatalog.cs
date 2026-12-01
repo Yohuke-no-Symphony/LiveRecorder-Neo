@@ -37,11 +37,9 @@ internal sealed class OperationsAnalyticsArchiveCatalog(
     }
 
     internal async Task<IReadOnlyList<OperationsAnalyticsArchive>> FindScopeAsync(OperationsAnalyticsQuery query,
-        ServerSettings settings, CancellationToken cancellationToken)
+        ServerSettings settings, CancellationToken cancellationToken, (DateTime FromUtc, DateTime ToUtc)? range = null)
     {
-        var zone = TimeZoneInfo.FindSystemTimeZoneById(settings.TimeZone);
-        var from = StartOfDateUtc(query.StartDate, zone);
-        var to = StartOfDateUtc(query.EndDate.AddDays(1), zone);
+        var (from, to) = range ?? OperationsAnalyticsCalendar.RangeUtc(query, TimeZoneInfo.FindSystemTimeZoneById(settings.TimeZone));
         var roomIds = query.RoomIds.Select(id => long.Parse(id, CultureInfo.InvariantCulture)).ToArray();
         var sessions = await context.Collection<BroadcastSession>("sessions")
             .Find(value => roomIds.Contains(value.RoomId) && value.ProjectionReady && !value.IsHidden && !value.IsTrashed &&
@@ -122,20 +120,5 @@ internal sealed class OperationsAnalyticsArchiveCatalog(
             Fingerprint = fingerprint,
             Sources = sourceVersions.Select(value => value.Source).ToArray()
         }, pathsById, session.Title);
-    }
-
-    internal static DateTime StartOfDateUtc(DateOnly date, TimeZoneInfo zone)
-    {
-        var midnight = date.ToDateTime(TimeOnly.MinValue);
-        while (zone.IsInvalidTime(midnight))
-        {
-            midnight = midnight.AddMinutes(1);
-        }
-        if (zone.IsAmbiguousTime(midnight))
-        {
-            var earliest = zone.GetAmbiguousTimeOffsets(midnight).Max();
-            return new DateTimeOffset(midnight, earliest).UtcDateTime;
-        }
-        return TimeZoneInfo.ConvertTimeToUtc(midnight, zone);
     }
 }

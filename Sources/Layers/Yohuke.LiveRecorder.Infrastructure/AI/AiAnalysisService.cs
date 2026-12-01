@@ -68,7 +68,7 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
         var partial = jobs.FirstOrDefault(item => item.State != "Completed" && HasContent(item) &&
             (completed is null || item.CreatedAtUtc > completed.CreatedAtUtc));
         var latest = jobs.FirstOrDefault();
-        var identity = AiArchiveDataSource.Identity(data.Fingerprint(detail, settings), settings.Ai, purpose);
+        var identity = AiArchiveDataSource.Identity(data.Fingerprint(detail, settings), settings.Ai, CurrentIdentityPurpose(purpose));
         var missingFile = completed is not null && purpose == AiJobPurposes.LIVE_MARKERS &&
                           !await MarkerPublisher.ExistsAsync(sessionId, completed.LiveMarkerFileId, cancellationToken);
         if (missingFile)
@@ -142,7 +142,7 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
                 return AiAnalysisJobSummary.From(await ClaimAutomaticAsync(active, automaticKey, cancellationToken));
             }
             var fingerprint = data.Fingerprint(detail, settings);
-            var identity = AiArchiveDataSource.Identity(fingerprint, settings.Ai, purpose);
+            var identity = AiArchiveDataSource.Identity(fingerprint, settings.Ai, CurrentIdentityPurpose(purpose));
             if (!force && await Jobs.Find(purposeFilter & Builders<AiAnalysisJob>.Filter.Where(item => item.SessionId == sessionId && item.Identity == identity && item.State == "Completed"))
                     .SortByDescending(item => item.CreatedAtUtc).FirstOrDefaultAsync(cancellationToken) is { } existing)
             {
@@ -158,7 +158,7 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
                 SessionId = sessionId, Title = input.Title, StartedAtUtc = input.StartedAtUtc, DurationMs = input.DurationMs,
                 RecordedDurationMs = input.RecordedDurationMs, TranslationPattern = input.TranslationPattern, SourceFingerprint = input.Fingerprint
             };
-            identity = AiArchiveDataSource.Identity(input.Fingerprint, settings.Ai, purpose);
+            identity = AiArchiveDataSource.Identity(input.Fingerprint, settings.Ai, CurrentIdentityPurpose(purpose));
             var configuration = JsonSerializer.Deserialize<AiSettings>(JsonSerializer.Serialize(settings.Ai, JsonFiles.Options), JsonFiles.Options)!;
             configuration.ApiKey = "";
             configuration.HasApiKey = false;
@@ -166,6 +166,7 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
             var job = new AiAnalysisJob
             {
                 SessionId = sessionId, OwnerId = ownerId, OwnerName = ownerName, Purpose = purpose, ActiveKey = activeKey, Identity = identity,
+                InspectionEnabled = purpose == AiJobPurposes.ANALYSIS,
                 Provenance = automaticKey is null ? TaskProvenance.User(ownerId, ownerName) : TaskProvenance.Automatic(),
                 AutomaticKey = automaticKey, Input = input, SourcePaths = sourcePaths,
                 CredentialFingerprint = AiSettingsSecrets.Fingerprint(settings.Ai),
@@ -246,6 +247,9 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
     private AiLiveMarkerPublisher MarkerPublisher => liveMarkers;
 
     private static bool HasContent(AiAnalysisJob job) => job.Purpose == AiJobPurposes.LIVE_MARKERS ? job.Result.LiveMarkers.Count > 0 : job.Result.Topics.Count > 0;
+
+    private static string CurrentIdentityPurpose(string purpose) =>
+        purpose == AiJobPurposes.ANALYSIS ? purpose + ":SessionInspection" : purpose;
 
     private static FilterDefinition<AiAnalysisJob> ForPurpose(string purpose) => purpose == AiJobPurposes.LIVE_MARKERS
         ? Builders<AiAnalysisJob>.Filter.Eq(item => item.Purpose, purpose)

@@ -9,10 +9,10 @@ internal sealed class OperationsAnalyticsUserRoomAccumulator(string roomId)
     private DateTime? firstInteractionAtUtc;
     private DateTime? firstRevenueAtUtc;
 
-    internal void Add(OperationsAnalyticsIndexRow row)
+    internal void Add(OperationsAnalyticsIndexRow row, int? localHour)
     {
         OperationsAnalyticsMetricAggregation.Add(metrics, row);
-        OperationsAnalyticsMetricAggregation.AddHours(hours, row.InteractionsByHour);
+        OperationsAnalyticsMetricAggregation.AddHours(hours, row, localHour);
         firstInteractionAtUtc = OperationsAnalyticsMetricAggregation.Earliest(firstInteractionAtUtc, row.FirstInteractionAtUtc);
         firstRevenueAtUtc = OperationsAnalyticsMetricAggregation.Earliest(firstRevenueAtUtc, row.FirstRevenueAtUtc);
     }

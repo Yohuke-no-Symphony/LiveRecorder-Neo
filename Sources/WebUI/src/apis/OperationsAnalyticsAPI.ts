@@ -1,14 +1,23 @@
 import { query, request } from './APIBase'
 import type {
-  OperationsAnalyticsCombinations, OperationsAnalyticsHistoryPage, OperationsAnalyticsQuery, OperationsAnalyticsRankingPage,
-  OperationsAnalyticsRankingQuery, OperationsAnalyticsReportStatus, OperationsAnalyticsRooms, OperationsAnalyticsUserDetail,
+  OperationsAnalyticsCombinations, OperationsAnalyticsHistoryPage, OperationsAnalyticsPreset, OperationsAnalyticsPresetRequest,
+  OperationsAnalyticsPresets, OperationsAnalyticsQuery, OperationsAnalyticsRankingPage, OperationsAnalyticsRankingQuery,
+  OperationsAnalyticsReportStatus, OperationsAnalyticsRooms, OperationsAnalyticsUserDetail,
 } from '@/models/operationsAnalytics'
 
 const BASE = 'operations-analytics'
 const reportPath = (id: string) => BASE + '/reports/' + encodeURIComponent(id)
+const presetsPath = BASE + '/presets'
+const presetPath = (id: string) => presetsPath + '/' + encodeURIComponent(id)
 
 export const OperationsAnalyticsAPI = {
   rooms: (signal?: AbortSignal) => request<OperationsAnalyticsRooms>(BASE + '/rooms', { signal }),
+  presets: (signal?: AbortSignal) => request<OperationsAnalyticsPresets>(presetsPath, { signal }),
+  savePreset: (preset: OperationsAnalyticsPresetRequest, id?: string, signal?: AbortSignal) =>
+    request<OperationsAnalyticsPreset>(id ? presetPath(id) : presetsPath, {
+      method: id ? 'PUT' : 'POST', body: JSON.stringify(preset), signal,
+    }),
+  removePreset: (id: string, signal?: AbortSignal) => request<void>(presetPath(id), { method: 'DELETE', signal }),
   create: (scope: OperationsAnalyticsQuery, signal?: AbortSignal) =>
     request<OperationsAnalyticsReportStatus>(BASE + '/reports', { method: 'POST', body: JSON.stringify(scope), signal }),
   history: (page: number, signal?: AbortSignal) =>

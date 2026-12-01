@@ -18,6 +18,7 @@ import { buildSankeyPathIndex } from './sankeyPaths'
 const props = defineProps<{
   flows: OperationsAnalyticsValueInsights['interactionToPayingRooms']
   interactionUsers: number
+  payingRoomCountLimit?: number
 }>()
 const { t } = useI18n()
 const { colors } = useReportChartStyle()
@@ -77,7 +78,10 @@ function payingNode(count: number): string { return 'payment/' + count }
 
 function isInteraction(node: string): boolean { return node.startsWith('interaction/') }
 
-function roomBand(count: number): string { return count === 4 ? '4+' : formatNumber(count) }
+function roomBand(count: number): string
+{
+  return count === (props.payingRoomCountLimit ?? 4) ? formatNumber(count) + '+' : formatNumber(count)
+}
 
 function nodeBand(node: string): string { return roomBand(Number(node.split('/')[1])) }
 

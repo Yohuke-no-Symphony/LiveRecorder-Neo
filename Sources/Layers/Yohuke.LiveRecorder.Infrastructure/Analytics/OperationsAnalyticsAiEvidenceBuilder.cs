@@ -11,10 +11,9 @@ namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader reader, OperationsAnalyticsReportService reports,
     OperationsAnalyticsArchiveCatalog archives, OperationsAnalyticsIndexStore indexes, OperationsAudienceArchiveReader archiveReader)
 {
-    private const int GROUP_SAMPLE_LIMIT = 96;
-    private const int USER_SAMPLE_LIMIT = 24;
     private const int GROUP_SAMPLE_CHARACTER_LIMIT = 16384;
     private const int USER_SAMPLE_CHARACTER_LIMIT = 4096;
+    private const int ACTIVITY_SAMPLES_PER_KIND = 3;
 
     internal async Task<AiAudiencePreferencesInput> BuildAsync(OperationsAnalyticsJob job, OperationsAnalyticsReport report,
         string? uid, string language, CancellationToken cancellationToken)
@@ -26,12 +25,16 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
         var combinations = Array.Empty<OperationsAnalyticsCombination>();
         OperationsAnalyticsUserDetail? user = null;
         OperationsAnalyticsEvidenceReference[] references;
+        OperationsAnalyticsActivitySample[] activitySamples;
         if (uid is null)
         {
             combinations = await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsCombination[]>(path,
                 "combinations/1.json", cancellationToken) ?? [];
             references = await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsEvidenceReference[]>(path,
                 "evidence.json", cancellationToken) ?? [];
+            activitySamples = report.ActivityInsights is null ? []
+                : await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsActivitySample[]>(path,
+                    "activity-evidence.json", cancellationToken) ?? [];
         }
         else
         {
@@ -39,14 +42,26 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
                 ?? throw new InfrastructureException(MessageCode.OPERATIONS_ANALYTICS_REPORT_NOT_FOUND, 404);
             user = artifact.Detail;
             references = artifact.Evidence;
+            activitySamples = user.Activity is null ? [] : artifact.ActivitySamples;
         }
 
         var zone = TimeZoneInfo.FindSystemTimeZoneById(report.TimeZone);
         var sources = await archiveReader.DescribeAsync(input, aliases, cancellationToken);
-        var samples = await ReadSamplesAsync(input, report, references, user?.Uid, aliases, sources, zone, cancellationToken);
+        var byId = sources.ToDictionary(source => source.Id, StringComparer.Ordinal);
+        var bySession = input.Sources.Where(source => byId.ContainsKey(source.Id))
+            .ToDictionary(source => source.SessionId, source => byId[source.Id], StringComparer.Ordinal);
+        var sampleLimit = SampleLimit(input.Query.Parameters, user is not null);
+        var ordinary = references.Take(sampleLimit).ToArray();
+        var activity = activitySamples.Where(sample => IsActivitySample(sample, user?.Uid))
+            .GroupBy(sample => sample.Kind, StringComparer.Ordinal)
+            .SelectMany(group => group.Take(ACTIVITY_SAMPLES_PER_KIND)).ToArray();
+        var texts = await ReadTextsAsync(input, ordinary.Concat(activity.SelectMany(sample => new[] { sample.First, sample.Last })),
+            user?.Uid, bySession, zone, cancellationToken);
+        var verifiedActivity = activity.Where(sample => texts.ContainsKey(sample.First) && texts.ContainsKey(sample.Last)).ToArray();
         var supplemental = await archiveReader.SampleAsync(input, sources, ownerId, user?.Uid, cancellationToken);
-        var evidence = OperationsAnalyticsAiEvidenceMetrics.Build(report, user, combinations, aliases, language);
-        evidence.AddRange(samples);
+        var evidence = OperationsAnalyticsAiEvidenceMetrics.Build(report, user, combinations, aliases, language, verifiedActivity, bySession);
+        AddDanmuEvidence(evidence, ordinary, texts, bySession, zone,
+            user is null ? GROUP_SAMPLE_CHARACTER_LIMIT : USER_SAMPLE_CHARACTER_LIMIT);
         foreach (var kind in supplemental.GroupBy(item => item.Kind, StringComparer.Ordinal))
         {
             var remaining = user is null ? GROUP_SAMPLE_CHARACTER_LIMIT : USER_SAMPLE_CHARACTER_LIMIT;
@@ -66,57 +81,72 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
         };
     }
 
-    private async Task<AiAudienceEvidence[]> ReadSamplesAsync(OperationsAnalyticsReportInput input, OperationsAnalyticsReport report,
-        OperationsAnalyticsEvidenceReference[] references, string? uid, IReadOnlyDictionary<string, string> aliases,
-        IReadOnlyList<AiAudienceArchiveSource> sources, TimeZoneInfo zone, CancellationToken cancellationToken)
+    private async Task<IReadOnlyDictionary<OperationsAnalyticsEvidenceReference, string>> ReadTextsAsync(
+        OperationsAnalyticsReportInput input, IEnumerable<OperationsAnalyticsEvidenceReference> references, string? uid,
+        IReadOnlyDictionary<string, AiAudienceArchiveSource> bySession, TimeZoneInfo zone, CancellationToken cancellationToken)
     {
         var versions = input.Sources.ToDictionary(source => source.SessionId, source => source.Fingerprint, StringComparer.Ordinal);
-        var byId = sources.ToDictionary(source => source.Id, StringComparer.Ordinal);
-        var bySession = input.Sources.Where(source => byId.ContainsKey(source.Id))
-            .ToDictionary(source => source.SessionId, source => byId[source.Id], StringComparer.Ordinal);
-        var candidates = references.Take(uid is null ? GROUP_SAMPLE_LIMIT : USER_SAMPLE_LIMIT)
+        var range = OperationsAnalyticsCalendar.RangeUtc(input);
+        var candidates = references.Where(reference => reference?.Sample is not null && bySession.ContainsKey(reference.SessionId) &&
+                versions[reference.SessionId] == reference.Fingerprint && (uid is null || reference.UserId == uid))
+            .Distinct()
             .Select((reference, position) => (Reference: reference, Position: position))
-            .Where(item => item.Reference?.Sample is not null && aliases.ContainsKey(item.Reference.RoomId) &&
-                versions.TryGetValue(item.Reference.SessionId, out var version) && version == item.Reference.Fingerprint &&
-                (uid is null || item.Reference.UserId == uid)).ToArray();
+            .ToArray();
         var texts = new Dictionary<int, string>();
         foreach (var group in candidates.GroupBy(item => item.Reference.SessionId, StringComparer.Ordinal))
         {
             var archive = await archives.FindAsync(group.Key, cancellationToken);
-            if (archive is null || archive.Input.Fingerprint != versions[group.Key] || archive.Input.TimeZone != report.TimeZone)
+            if (archive is null || archive.Input.Fingerprint != versions[group.Key] || archive.Input.TimeZone != input.TimeZone)
             {
                 continue;
             }
             foreach (var source in group.GroupBy(item => item.Reference.Sample.SourceId, StringComparer.Ordinal))
             {
-                await OperationsAnalyticsAiDanmuReader.ReadAsync(reader, archive, report.Query, zone, uid, source.Key,
+                await OperationsAnalyticsAiDanmuReader.ReadAsync(reader, archive, range, zone, uid, source.Key,
                     source, texts, cancellationToken);
             }
         }
 
-        var remainingCharacters = uid is null ? GROUP_SAMPLE_CHARACTER_LIMIT : USER_SAMPLE_CHARACTER_LIMIT;
-        var evidence = new List<AiAudienceEvidence>();
-        foreach (var item in candidates)
+        return texts.ToDictionary(item => candidates[item.Key].Reference, item => item.Value);
+    }
+
+    private static void AddDanmuEvidence(List<AiAudienceEvidence> evidence, OperationsAnalyticsEvidenceReference[] references,
+        IReadOnlyDictionary<OperationsAnalyticsEvidenceReference, string> texts,
+        IReadOnlyDictionary<string, AiAudienceArchiveSource> bySession, TimeZoneInfo zone, int remainingCharacters)
+    {
+        var number = 0;
+        foreach (var reference in references)
         {
-            if (!texts.TryGetValue(item.Position, out var text) || text.Length > remainingCharacters)
+            if (reference is null || !texts.TryGetValue(reference, out var text) || text.Length > remainingCharacters)
             {
                 continue;
             }
 
             remainingCharacters -= text.Length;
-            var sample = item.Reference.Sample;
-            var source = bySession.GetValueOrDefault(item.Reference.SessionId);
+            var sample = reference.Sample;
+            var source = bySession[reference.SessionId];
             var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(sample.OccurredAtUtc, DateTimeKind.Utc), zone);
             evidence.Add(new()
             {
-                Id = "d" + (evidence.Count + 1).ToString(CultureInfo.InvariantCulture),
+                Id = "d" + (++number).ToString(CultureInfo.InvariantCulture),
                 Kind = "Danmu",
-                Label = aliases[item.Reference.RoomId] + " · " + local.ToString("yyyy-MM-dd HH':00'", CultureInfo.InvariantCulture),
+                Label = source.Room + " · " + local.ToString("yyyy-MM-dd HH':00'", CultureInfo.InvariantCulture),
                 Text = text,
-                SourceId = source?.Id,
-                OffsetMs = source is null ? null : (sample.OccurredAtUtc - source.StartedAtUtc).TotalMilliseconds
+                SourceId = source.Id,
+                OffsetMs = (sample.OccurredAtUtc - source.StartedAtUtc).TotalMilliseconds
             });
         }
-        return evidence.ToArray();
     }
+
+    private static int SampleLimit(OperationsAnalyticsParameters? parameters, bool personal) => personal
+        ? Math.Clamp(parameters?.UserDanmuSampleLimit ?? OperationsAnalyticsParameters.MAX_USER_DANMU_SAMPLES, 0,
+            OperationsAnalyticsParameters.MAX_USER_DANMU_SAMPLES)
+        : Math.Clamp(parameters?.GroupDanmuSampleLimit ?? OperationsAnalyticsParameters.MAX_GROUP_DANMU_SAMPLES, 0,
+            OperationsAnalyticsParameters.MAX_GROUP_DANMU_SAMPLES);
+
+    private static bool IsActivitySample(OperationsAnalyticsActivitySample? sample, string? uid) =>
+        sample is { First: { Sample: not null } first, Last: { Sample: not null } last } &&
+        (sample.Kind == "Continuous" || sample.Kind == "CrossRoom" && first.RoomId != last.RoomId) &&
+        !string.IsNullOrEmpty(first.UserId) && first.UserId == last.UserId && (uid is null || uid == first.UserId) &&
+        first.Sample.OccurredAtUtc <= last.Sample.OccurredAtUtc;
 }

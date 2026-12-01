@@ -8,4 +8,5 @@ public sealed record OperationsAnalyticsReportSource
     public string Fingerprint { get; init; } = "";
     public string Sha256 { get; init; } = "";
     public long Length { get; init; }
+    public DateTime? StartedAtUtc { get; init; }
 }

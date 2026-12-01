@@ -11,7 +11,7 @@ internal static class OperationsAnalyticsAiDanmuReader
     private const int MAXIMUM_SAMPLE_LENGTH = 4096;
 
     internal static async Task ReadAsync(EventArchiveReader reader, OperationsAnalyticsArchive archive,
-        OperationsAnalyticsQuery query, TimeZoneInfo zone, string? uid, string sourceId,
+        (DateTime FromUtc, DateTime ToUtc) range, TimeZoneInfo zone, string? uid, string sourceId,
         IEnumerable<(OperationsAnalyticsEvidenceReference Reference, int Position)> candidates,
         IDictionary<int, string> samples, CancellationToken cancellationToken)
     {
@@ -31,7 +31,7 @@ internal static class OperationsAnalyticsAiDanmuReader
         foreach (var (reference, position) in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!MatchesReference(archive, source, reference, query, zone, uid))
+            if (!MatchesReference(archive, source, reference, range, zone, uid))
             {
                 continue;
             }
@@ -45,7 +45,7 @@ internal static class OperationsAnalyticsAiDanmuReader
     }
 
     private static bool MatchesReference(OperationsAnalyticsArchive archive, OperationsAnalyticsSource source,
-        OperationsAnalyticsEvidenceReference reference, OperationsAnalyticsQuery query, TimeZoneInfo zone, string? uid)
+        OperationsAnalyticsEvidenceReference reference, (DateTime FromUtc, DateTime ToUtc) range, TimeZoneInfo zone, string? uid)
     {
         var input = archive.Input;
         var location = reference.Sample;
@@ -66,8 +66,7 @@ internal static class OperationsAnalyticsAiDanmuReader
 
         var occurred = DateTime.SpecifyKind(input.StartedAtUtc, DateTimeKind.Utc).AddMilliseconds(offset);
         var localTime = TimeZoneInfo.ConvertTimeFromUtc(occurred, zone);
-        var date = DateOnly.FromDateTime(localTime);
-        return date >= query.StartDate && date <= query.EndDate &&
+        return occurred >= range.FromUtc && occurred < range.ToUtc &&
             occurred == location.OccurredAtUtc && localTime.Hour == location.LocalHour;
     }
 

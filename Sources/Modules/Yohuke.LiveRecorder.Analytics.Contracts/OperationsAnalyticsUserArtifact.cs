@@ -5,4 +5,5 @@ public sealed record OperationsAnalyticsUserArtifact
 {
     public OperationsAnalyticsUserDetail Detail { get; init; } = new();
     public OperationsAnalyticsEvidenceReference[] Evidence { get; init; } = [];
+    public OperationsAnalyticsActivitySample[] ActivitySamples { get; init; } = [];
 }

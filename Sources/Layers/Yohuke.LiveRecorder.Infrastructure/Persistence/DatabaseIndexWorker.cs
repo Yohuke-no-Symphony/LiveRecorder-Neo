@@ -41,6 +41,10 @@ public sealed class DatabaseIndexWorker(IMongoContext context, IBootstrapStore b
                             .Descending(value => value.CreatedAtUtc).Descending(value => value.Id),
                             new CreateIndexOptions { Name = "operations_analytics_report_history" })
                     ], cancellationToken: stoppingToken);
+                    await context.Collection<OperationsAnalyticsPresetEntry>(OperationsAnalyticsPresetEntry.COLLECTION).Indexes.CreateOneAsync(
+                        new CreateIndexModel<OperationsAnalyticsPresetEntry>(Builders<OperationsAnalyticsPresetEntry>.IndexKeys
+                            .Ascending(value => value.OwnerId).Ascending(value => value.Name).Ascending(value => value.Id),
+                            new CreateIndexOptions { Name = "operations_analytics_owned_presets" }), cancellationToken: stoppingToken);
                     await context.Collection<RecordingSegment>("segments").Indexes.CreateOneAsync(new CreateIndexModel<RecordingSegment>(Builders<RecordingSegment>.IndexKeys.Ascending(x => x.SessionId).Ascending(x => x.Revision).Ascending(x => x.StartOffsetMs)), cancellationToken: stoppingToken);
                     await context.Collection<RecordingOwnership>("recordingOwnerships").Indexes.CreateOneAsync(new CreateIndexModel<RecordingOwnership>(
                         Builders<RecordingOwnership>.IndexKeys.Ascending(value => value.OwnerKind).Ascending(value => value.OwnerId).Ascending(value => value.State)), cancellationToken: stoppingToken);

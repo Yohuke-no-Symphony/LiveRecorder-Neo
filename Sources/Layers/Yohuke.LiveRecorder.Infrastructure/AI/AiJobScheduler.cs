@@ -81,6 +81,10 @@ public sealed class AiJobScheduler(IMongoContext context, ISettingsStore setting
         {
             queue &= Builders<AiAnalysisJob>.Filter.Eq(value => value.AudienceInput!.ArchiveSources, null);
         }
+        if (worker.Capabilities.AiExecutionVersion < AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION)
+        {
+            queue &= Builders<AiAnalysisJob>.Filter.Ne(value => value.InspectionEnabled, true);
+        }
         for (var index = 0; index < available; index++)
         {
             TranscodeWorkerService.RequireControlConnection(connectionIsCurrent);

@@ -1,6 +1,7 @@
 import type { AppLanguage } from '@/localization/types'
 import type { UserPermissions } from './auth'
 import type { BandwidthSettings } from './bandwidth'
+import type { OperationsAnalyticsDefaults } from './operationsAnalytics'
 import type { TranscodingSettings } from './transcoding'
 
 export interface SmtpSettings
@@ -40,6 +41,7 @@ export interface ServerSettings
   ai?: AiSettings
   bandwidth?: BandwidthSettings
   transcoding?: TranscodingSettings
+  operationsAnalyticsDefaults?: OperationsAnalyticsDefaults
   defaultLanguage: AppLanguage
   translationDanmuPattern: string
   id: string

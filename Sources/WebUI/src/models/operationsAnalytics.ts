@@ -5,6 +5,43 @@ export interface OperationsAnalyticsQuery
   roomIds: string[]
   startDate: string
   endDate: string
+  parameters?: OperationsAnalyticsParameters | null
+}
+
+export interface OperationsAnalyticsParameters
+{
+  operatingDayStartMinute: number
+  crossRoomWindowMinutes: number
+  continuousGapMinutes: number
+  revisitDays: number
+  payingRoomCountLimit: number
+  groupDanmuSampleLimit: number
+  userDanmuSampleLimit: number
+  initialRanking: OperationsAnalyticsRankingQuery
+}
+
+export interface OperationsAnalyticsDefaults
+{
+  recentDays: number
+  parameters: OperationsAnalyticsParameters
+}
+
+export interface OperationsAnalyticsPresetRequest
+{
+  name: string
+  roomIds: string[]
+  parameters: OperationsAnalyticsParameters
+}
+
+export interface OperationsAnalyticsPreset extends OperationsAnalyticsPresetRequest
+{
+  id: string
+}
+
+export interface OperationsAnalyticsPresets
+{
+  items: OperationsAnalyticsPreset[]
+  lastUsed?: OperationsAnalyticsQuery | null
 }
 
 export interface OperationsAnalyticsRoom
@@ -21,6 +58,7 @@ export interface OperationsAnalyticsRooms
   timeZone: string
   defaultStartDate: string
   defaultEndDate: string
+  defaults?: OperationsAnalyticsDefaults
 }
 
 export interface OperationsAnalyticsCoverage
@@ -101,6 +139,63 @@ export interface OperationsAnalyticsReportDay
   metrics: OperationsAnalyticsMetrics
 }
 
+export interface OperationsAnalyticsRevisit
+{
+  eligibleUsers: number
+  returningUsers: number
+}
+
+export interface OperationsAnalyticsActivityCohort
+{
+  users: number
+  activeDays: number
+  activeSessions: number
+  revisit: OperationsAnalyticsRevisit
+}
+
+export interface OperationsAnalyticsRoomActivity
+{
+  roomId: string
+  speakingUsers: number
+  singleRoom: OperationsAnalyticsActivityCohort
+  multiRoom: OperationsAnalyticsActivityCohort
+}
+
+export interface OperationsAnalyticsContinuousBucket
+{
+  minMinutes: number
+  maxMinutes?: number | null
+  segments: number
+  users: number
+}
+
+export interface OperationsAnalyticsCohortRevenue
+{
+  payingUsers: number
+  observedAmount: number
+}
+
+export interface OperationsAnalyticsPaymentCohort
+{
+  key: string
+  users: number
+  superChat: OperationsAnalyticsCohortRevenue
+  gift: OperationsAnalyticsCohortRevenue
+  guard: OperationsAnalyticsCohortRevenue
+}
+
+export interface OperationsAnalyticsActivityInsights
+{
+  activeDays: OperationsAnalyticsDistribution[]
+  activeSessions: OperationsAnalyticsDistribution[]
+  revisit: OperationsAnalyticsRevisit
+  crossRoomOverlaps: OperationsAnalyticsOverlap[]
+  rooms: OperationsAnalyticsRoomActivity[]
+  continuous: OperationsAnalyticsContinuousBucket[]
+  stickinessPayments: OperationsAnalyticsPaymentCohort[]
+  crossRoomPayments: OperationsAnalyticsPaymentCohort[]
+}
+
 export interface OperationsAnalyticsReport
 {
   schemaVersion: number
@@ -108,6 +203,8 @@ export interface OperationsAnalyticsReport
   fingerprint: string
   timeZone: string
   query: OperationsAnalyticsQuery
+  fromUtc?: string | null
+  toUtc?: string | null
   rooms: OperationsAnalyticsReportRoom[]
   coverage: OperationsAnalyticsCoverage
   totals: OperationsAnalyticsMetrics
@@ -120,6 +217,7 @@ export interface OperationsAnalyticsReport
   firstFlows: OperationsAnalyticsFirstFlow[]
   combinationCount: number
   interactionsByHour: Record<number, number>
+  activityInsights?: OperationsAnalyticsActivityInsights | null
 }
 
 export type OperationsAnalyticsReportState =
@@ -186,6 +284,17 @@ export interface OperationsAnalyticsUserRoom
   interactionsByHour: Record<number, number>
 }
 
+export interface OperationsAnalyticsUserActivity
+{
+  activeDays: number
+  activeSessions: number
+  revisitEligible: boolean
+  returned: boolean
+  hasShortRoomOverlap: boolean
+  continuousSegments: number
+  longestContinuousDurationMs: number
+}
+
 export interface OperationsAnalyticsUserDetail
 {
   uid: string
@@ -195,9 +304,11 @@ export interface OperationsAnalyticsUserDetail
   firstInteractionAtUtc?: string | null
   firstRevenueAtUtc?: string | null
   interactionsByHour: Record<number, number>
+  activity?: OperationsAnalyticsUserActivity | null
 }
 
-export type OperationsAnalyticsRankBy = 'Revenue' | 'Interactions' | 'Rooms' | 'SuperChat' | 'Gifts' | 'Guard'
+export const operationsAnalyticsRankMetrics = ['Revenue', 'Interactions', 'Rooms', 'SuperChat', 'Gifts', 'Guard'] as const
+export type OperationsAnalyticsRankBy = (typeof operationsAnalyticsRankMetrics)[number]
 
 export interface OperationsAnalyticsRankingQuery
 {
@@ -259,6 +370,7 @@ export interface OperationsAnalyticsValueInsights
 {
   interactionToPayingRooms: OperationsAnalyticsRoomPaymentFlow[]
   paymentMethods: OperationsAnalyticsPaymentMethodCombination[]
+  payingRoomCountLimit?: number
 }
 
 export interface OperationsAnalyticsRankingPage

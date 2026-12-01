@@ -20,6 +20,7 @@ internal static class AnalyticsReportArtifact
         {
             await WriteEntryAsync(archive, "summary.json", data.Report, cancellationToken);
             await WriteEntryAsync(archive, "evidence.json", data.Evidence, cancellationToken);
+            await WriteEntryAsync(archive, "activity-evidence.json", data.ActivitySamples, cancellationToken);
             var page = 1;
             foreach (var combinations in data.Combinations.Chunk(COMBINATION_PAGE_SIZE))
             {

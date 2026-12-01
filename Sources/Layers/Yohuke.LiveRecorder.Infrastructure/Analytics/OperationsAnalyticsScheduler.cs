@@ -121,7 +121,8 @@ public sealed class OperationsAnalyticsScheduler
             var accepted = await RenewAsync(worker, progress, now, cancellationToken);
             state.Leases.Add(new() { JobId = progress.JobId, Attempt = progress.Attempt, Accepted = accepted, LeaseSeconds = LEASE_SECONDS });
         }
-        if (worker.Capabilities.AnalyticsExecutionVersion < 1 || heartbeat.AppliedConfigurationRevision != worker.ConfigurationRevision ||
+        if (worker.Capabilities.AnalyticsExecutionVersion < OperationsAnalyticsAssignment.EXECUTION_VERSION ||
+            heartbeat.AppliedConfigurationRevision != worker.ConfigurationRevision ||
             heartbeat.ConfigurationError is not null || string.IsNullOrWhiteSpace(worker.Configuration.TempDirectory) ||
             heartbeat.Telemetry.FreeBytes < worker.Configuration.MinimumFreeBytes)
         {
@@ -133,10 +134,6 @@ public sealed class OperationsAnalyticsScheduler
         var available = Builders<OperationsAnalyticsJob>.Filter.Where(value =>
             value.State == "Queued" && (value.RetryAtUtc == null || value.RetryAtUtc <= now) ||
             value.State == "Running" && value.LeaseUntilUtc <= now);
-        if (worker.Capabilities.AnalyticsExecutionVersion < 2)
-        {
-            available &= Builders<OperationsAnalyticsJob>.Filter.Ne(value => value.Kind, OperationsAnalyticsAssignment.BUILD_REPORT);
-        }
         for (var slot = running; slot < worker.Configuration.MaxConcurrentEncodes; slot++)
         {
             TranscodeWorkerService.RequireControlConnection(connectionIsCurrent);

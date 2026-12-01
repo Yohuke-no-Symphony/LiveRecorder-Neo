@@ -4,11 +4,15 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Yohuke.LiveRecorder.Application.AI;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
 
 namespace Yohuke.LiveRecorder.AI;
 
 internal sealed class AiAnalysisTools(IAiEvidenceReader reader)
 {
+    private const int MAX_METRIC_BUCKETS_PER_PAGE = 60;
+    private const int MAX_HOTSPOT_WINDOWS_PER_PAGE = 12;
+
     internal async Task<JsonNode> ExecuteAsync(string name, JsonObject args, AiAnalysisJob job, AiAnalysisMemory memory,
         Dictionary<string, AiEvidence> evidence, CancellationToken cancellationToken)
     {
@@ -36,6 +40,19 @@ internal sealed class AiAnalysisTools(IAiEvidenceReader reader)
         {
             return ReadState(args, job, memory);
         }
+        var inspectionEnabled = job.InspectionEnabled && job.Purpose == AiJobPurposes.ANALYSIS;
+        if (name == "find_hotspots" && inspectionEnabled)
+        {
+            if (args.Any(argument => argument.Key is not ("baseline" or "cursor" or "limit")))
+            {
+                throw new AiToolValidationException("function.arguments", "Use the supplied hotspot arguments for the current segment.");
+            }
+            var baseline = args["baseline"] is null ? false : Required<bool>(args, "baseline");
+            var segment = job.Context.Segments[job.Context.CurrentSegmentIndex];
+            var windows = AiHotspotSelection.Find("session", job.Snapshot.Buckets, segment.StartMs, segment.EndMs, baseline, cancellationToken);
+            return ReadInspectionPage(name, "windows", windows, args, memory, segment.StartMs, segment.EndMs,
+                baseline ? "Baseline" : "Hotspots", MAX_HOTSPOT_WINDOWS_PER_PAGE, maxDefault: 8);
+        }
         if (name is not ("get_metrics" or "get_messages" or "search_messages"))
         {
             throw new AiToolValidationException("function.name", "Use only the tools supplied for this job purpose.");
@@ -46,12 +63,25 @@ internal sealed class AiAnalysisTools(IAiEvidenceReader reader)
         if (name == "get_metrics")
         {
             var buckets = job.Snapshot.Buckets.Where(item => item.OffsetMs < to && item.OffsetMs + item.DurationMs > from).ToArray();
-            AiAnalysisContexts.RecordRead(memory, new() { Tool = name, FromMs = from, ToMs = to, Truncated = buckets.Length > 60 });
+            if (inspectionEnabled)
+            {
+                if (args.Any(argument => argument.Key is not ("fromMs" or "toMs" or "cursor" or "limit")))
+                {
+                    throw new AiToolValidationException("function.arguments", "Use the supplied metrics arguments for this recording.");
+                }
+                return ReadInspectionPage(name, "buckets", buckets, args, memory, from, to, null,
+                    MAX_METRIC_BUCKETS_PER_PAGE, maxDefault: 24);
+            }
+            AiAnalysisContexts.RecordRead(memory, new() { Tool = name, FromMs = from, ToMs = to, Truncated = buckets.Length > MAX_METRIC_BUCKETS_PER_PAGE });
             if (buckets.Length > 0)
             {
-                RememberContextRead(memory, name, from, to, null, null, null, 60);
+                RememberContextRead(memory, name, from, to, null, null, null, MAX_METRIC_BUCKETS_PER_PAGE);
             }
-            return JsonSerializer.SerializeToNode(new { fromMs = from, toMs = to, buckets = buckets.Take(60), truncated = buckets.Length > 60 }, AiAnalysisContexts.JsonOptions)!;
+            return JsonSerializer.SerializeToNode(new
+            {
+                fromMs = from, toMs = to, buckets = buckets.Take(MAX_METRIC_BUCKETS_PER_PAGE),
+                truncated = buckets.Length > MAX_METRIC_BUCKETS_PER_PAGE
+            }, AiAnalysisContexts.JsonOptions)!;
         }
         if (to - from > (name == "search_messages" ? 1800000 : 600000))
         {
@@ -88,6 +118,41 @@ internal sealed class AiAnalysisTools(IAiEvidenceReader reader)
             RememberContextRead(memory, name, from, to, kind, query, cursor, limit);
         }
         return JsonSerializer.SerializeToNode(page, AiAnalysisContexts.JsonOptions)!;
+    }
+
+    private static JsonNode ReadInspectionPage<T>(string tool, string resultField, IReadOnlyList<T> items, JsonObject args,
+        AiAnalysisMemory memory, double from, double to, string? kind, int maxLimit, int maxDefault)
+    {
+        var cursor = args["cursor"] is null ? null : Required<string>(args, "cursor");
+        var start = 0;
+        if (cursor is not null && (!int.TryParse(cursor, NumberStyles.None, CultureInfo.InvariantCulture, out start) ||
+            start <= 0 || start >= items.Count || !memory.Reads.Any(read => read.Tool == tool && read.FromMs == from &&
+                read.ToMs == to && read.Kind == kind && read.NextCursor == cursor)))
+        {
+            throw new AiToolValidationException("cursor", "Use nextCursor from a page with the same range and selection.");
+        }
+        var limit = args["limit"] is null ? maxDefault : Required<int>(args, "limit");
+        if (limit < 1 || limit > maxLimit)
+        {
+            throw new AiToolValidationException("limit", $"Use a page size between 1 and {maxLimit}.");
+        }
+        var page = items.Skip(start).Take(limit).ToArray();
+        var end = start + page.Length;
+        var nextCursor = end < items.Count ? end.ToString(CultureInfo.InvariantCulture) : null;
+        AiAnalysisContexts.RecordRead(memory, new()
+        {
+            Tool = tool, FromMs = from, ToMs = to, Kind = kind, Cursor = cursor, NextCursor = nextCursor,
+            Truncated = nextCursor is not null
+        });
+        if (page.Length > 0)
+        {
+            RememberContextRead(memory, tool, from, to, kind, null, cursor, limit);
+        }
+        return new JsonObject
+        {
+            ["fromMs"] = from, ["toMs"] = to, [resultField] = JsonSerializer.SerializeToNode(page, AiAnalysisContexts.JsonOptions),
+            ["nextCursor"] = nextCursor, ["truncated"] = nextCursor is not null
+        };
     }
 
     private static void RememberContextRead(AiAnalysisMemory memory, string tool, double from, double to, string? kind, string? query, string? cursor, int limit)

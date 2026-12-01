@@ -10,6 +10,10 @@ internal static class OperationsAnalyticsAiEvidenceMetrics
 {
     private const int ROOM_LIMIT = 12;
     private const int COMBINATION_LIMIT = 8;
+    private const int ACTIVITY_LIMIT = 8;
+    internal const string CROSS_ROOM_EVIDENCE_ID = "m6";
+    internal const string TIME_ACTIVITY_EVIDENCE_ID = "m7";
+    internal const string PAYMENT_COHORTS_EVIDENCE_ID = "m8";
 
     internal static IReadOnlyDictionary<string, string> RoomAliases(OperationsAnalyticsReport report, string language)
     {
@@ -24,7 +28,9 @@ internal static class OperationsAnalyticsAiEvidenceMetrics
     }
 
     internal static List<AiAudienceEvidence> Build(OperationsAnalyticsReport report, OperationsAnalyticsUserDetail? user,
-        OperationsAnalyticsCombination[] combinations, IReadOnlyDictionary<string, string> aliases, string language)
+        OperationsAnalyticsCombination[] combinations, IReadOnlyDictionary<string, string> aliases, string language,
+        IReadOnlyList<OperationsAnalyticsActivitySample>? activitySamples = null,
+        IReadOnlyDictionary<string, AiAudienceArchiveSource>? sourcesBySession = null)
     {
         var labels = Labels(language);
         var metrics = user?.Metrics ?? report.Totals;
@@ -33,6 +39,11 @@ internal static class OperationsAnalyticsAiEvidenceMetrics
             Item("m1", labels.Scope, new
             {
                 report.Query.StartDate, report.Query.EndDate, report.TimeZone, report.Coverage,
+                report.FromUtc, report.ToUtc,
+                OperatingDayStartMinute = report.Query.Parameters?.OperatingDayStartMinute ?? 0,
+                CrossRoomWindowMinutes = report.Query.Parameters?.CrossRoomWindowMinutes,
+                ContinuousGapMinutes = report.Query.Parameters?.ContinuousGapMinutes,
+                RevisitDays = report.Query.Parameters?.RevisitDays,
                 SelectedRoomCount = report.Query.RoomIds.Count,
                 metrics.InteractionUsers, metrics.PayingUsers,
                 PayingParticipationDenominator = metrics.InteractionUsers,
@@ -67,7 +78,96 @@ internal static class OperationsAnalyticsAiEvidenceMetrics
                 StreamerCountDistribution = report.StreamerDistribution.Take(ROOM_LIMIT).ToArray()
             }));
         }
+        AddActivityEvidence(evidence, report, user, aliases, labels.CrossRoom, labels.Activity, labels.Cohorts,
+            activitySamples ?? [], sourcesBySession);
         return evidence;
+    }
+
+    private static void AddActivityEvidence(List<AiAudienceEvidence> evidence, OperationsAnalyticsReport report,
+        OperationsAnalyticsUserDetail? user, IReadOnlyDictionary<string, string> aliases, string roomLabel, string timeLabel,
+        string paymentLabel, IReadOnlyList<OperationsAnalyticsActivitySample> samples,
+        IReadOnlyDictionary<string, AiAudienceArchiveSource>? sourcesBySession)
+    {
+        if (user is not null)
+        {
+            if (user.Activity is { } personal)
+            {
+                evidence.Add(Item(CROSS_ROOM_EVIDENCE_ID, roomLabel, new
+                {
+                    personal.HasShortRoomOverlap, Samples = Locations("CrossRoom", samples, sourcesBySession)
+                }));
+                evidence.Add(Item(TIME_ACTIVITY_EVIDENCE_ID, timeLabel, new
+                {
+                    personal.ActiveDays, personal.ActiveSessions, personal.RevisitEligible, personal.Returned,
+                    personal.ContinuousSegments, personal.LongestContinuousDurationMs,
+                    Samples = Locations("Continuous", samples, sourcesBySession)
+                }));
+            }
+            return;
+        }
+        if (report.ActivityInsights is not { } activity)
+        {
+            return;
+        }
+
+        var roomActivity = activity.Rooms.ToDictionary(room => room.RoomId, StringComparer.Ordinal);
+        evidence.Add(Item(CROSS_ROOM_EVIDENCE_ID, roomLabel, new
+        {
+            PairCount = activity.CrossRoomOverlaps.Length,
+            Pairs = activity.CrossRoomOverlaps.Where(pair => aliases.ContainsKey(pair.RoomId) && aliases.ContainsKey(pair.OtherRoomId))
+                .OrderByDescending(pair => pair.Users).ThenBy(pair => pair.RoomId, StringComparer.Ordinal)
+                .ThenBy(pair => pair.OtherRoomId, StringComparer.Ordinal).Take(ACTIVITY_LIMIT)
+                .Select(pair => new
+                {
+                    Room = aliases[pair.RoomId], OtherRoom = aliases[pair.OtherRoomId], pair.Users,
+                    RoomSpeakingUsers = roomActivity.GetValueOrDefault(pair.RoomId)?.SpeakingUsers,
+                    OtherRoomSpeakingUsers = roomActivity.GetValueOrDefault(pair.OtherRoomId)?.SpeakingUsers
+                }).ToArray(),
+            Samples = Locations("CrossRoom", samples, sourcesBySession)
+        }));
+        evidence.Add(Item(TIME_ACTIVITY_EVIDENCE_ID, timeLabel, new
+        {
+            activity.Revisit, activity.Continuous,
+            ActiveDayBucketCount = activity.ActiveDays.Length,
+            ActiveSessionBucketCount = activity.ActiveSessions.Length,
+            MostCommonActiveDayCounts = activity.ActiveDays.OrderByDescending(bucket => bucket.Users)
+                .ThenBy(bucket => bucket.Count).Take(ACTIVITY_LIMIT).ToArray(),
+            MostCommonActiveSessionCounts = activity.ActiveSessions.OrderByDescending(bucket => bucket.Users)
+                .ThenBy(bucket => bucket.Count).Take(ACTIVITY_LIMIT).ToArray(),
+            RoomCohorts = activity.Rooms.Where(room => aliases.ContainsKey(room.RoomId))
+                .OrderByDescending(room => room.SpeakingUsers).ThenBy(room => room.RoomId, StringComparer.Ordinal)
+                .Take(ACTIVITY_LIMIT).Select(room => new
+                {
+                    Room = aliases[room.RoomId],
+                    room.SingleRoom, room.MultiRoom
+                }).ToArray(),
+            Samples = Locations("Continuous", samples, sourcesBySession)
+        }));
+        evidence.Add(Item(PAYMENT_COHORTS_EVIDENCE_ID, paymentLabel, new { activity.StickinessPayments, activity.CrossRoomPayments }));
+    }
+
+    private static object[] Locations(string kind, IReadOnlyList<OperationsAnalyticsActivitySample> samples,
+        IReadOnlyDictionary<string, AiAudienceArchiveSource>? sourcesBySession)
+    {
+        if (sourcesBySession is null)
+        {
+            return [];
+        }
+
+        return samples.Where(sample => sample.Kind == kind).Select(sample => new
+        {
+            OperatingDate = sample.Date,
+            SpanMs = (sample.Last.Sample.OccurredAtUtc - sample.First.Sample.OccurredAtUtc).TotalMilliseconds,
+            First = Location(sample.First),
+            Last = Location(sample.Last)
+        }).ToArray();
+
+        object Location(OperationsAnalyticsEvidenceReference reference)
+        {
+            var source = sourcesBySession[reference.SessionId];
+            var occurred = reference.Sample.OccurredAtUtc;
+            return new { source.Room, SourceId = source.Id, OffsetMs = (occurred - source.StartedAtUtc).TotalMilliseconds, OccurredAtUtc = occurred };
+        }
     }
 
     private static object RoomMetrics(OperationsAnalyticsReport report, OperationsAnalyticsUserDetail? user, IReadOnlyDictionary<string, string> aliases)
@@ -105,10 +205,13 @@ internal static class OperationsAnalyticsAiEvidenceMetrics
         Id = id, Kind = "Metrics", Label = label, Text = JsonSerializer.Serialize(value, JsonFiles.Options)
     };
 
-    private static (string Scope, string Rooms, string Times, string Contributions, string Combinations) Labels(string language) => language switch
+    private static (string Scope, string Rooms, string Times, string Contributions, string Combinations, string CrossRoom, string Activity,
+        string Cohorts) Labels(string language) => language switch
     {
-        "en-US" => ("Date range and coverage", "Room interactions", "Interaction times", "Observed contributions", "Room combinations"),
-        "ja-JP" => ("集計範囲と対象データ", "ルーム別の反応", "反応した時間帯", "内訳と観測金額", "ルームの組み合わせ"),
-        _ => ("分析范围与覆盖", "直播间互动", "互动时段", "分类流水", "房间组合")
+        "en-US" => ("Date range and coverage", "Room interactions", "Interaction times", "Observed contributions", "Room combinations",
+            "Chats close in time across rooms", "Chat activity, return visits, and continuous interaction", "Payments by chat activity group"),
+        "ja-JP" => ("集計範囲と対象データ", "ルーム別の反応", "反応した時間帯", "内訳と観測金額", "ルームの組み合わせ",
+            "短時間のルーム横断コメント", "コメント活動・再訪・継続交流", "活動グループ別の支払い"),
+        _ => ("分析范围与覆盖", "直播间互动", "互动时段", "分类流水", "房间组合", "短时跨房发言", "活跃、回访与连续互动", "按发言行为分组的付费")
     };
 }

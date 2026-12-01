@@ -239,6 +239,7 @@ internal sealed class OperationsAudiencePreferencesCoordinator(IMongoContext con
                 Purpose = root.Purpose, OperationsReportId = root.OperationsReportId, AudienceUid = root.AudienceUid,
                 AudienceParentId = root.Id, AudiencePartIndex = index, AudienceReportArtifactSha256 = root.AudienceReportArtifactSha256,
                 AudienceInput = input, Identity = root.Identity, Settings = root.Settings, CredentialFingerprint = root.CredentialFingerprint,
+                InspectionEnabled = input.InspectionEnabled,
                 TokenBudget = root.TokenBudget, Input = root.Input, CreatedAtUtc = root.CreatedAtUtc,
                 Snapshot = new() { Title = root.Snapshot.Title, SourceFingerprint = root.Snapshot.SourceFingerprint, EvidenceCount = input.Evidence.Count }
             };
@@ -444,6 +445,8 @@ internal sealed class OperationsAudiencePreferencesCoordinator(IMongoContext con
         && part.Snapshot.SourceFingerprint == root.Snapshot.SourceFingerprint && part.AudienceInput is { } partInput
         && partInput.Section == expected[part.AudiencePartIndex].Section && partInput.Scope == expected[part.AudiencePartIndex].Scope
         && partInput.Language == expected[part.AudiencePartIndex].Language && partInput.UsesOriginalDanmu == expected[part.AudiencePartIndex].UsesOriginalDanmu
+        && part.InspectionEnabled == expected[part.AudiencePartIndex].InspectionEnabled
+        && partInput.InspectionEnabled == part.InspectionEnabled
         && partInput.Evidence.SequenceEqual(expected[part.AudiencePartIndex].Evidence)
         && (partInput.ArchiveSources is null ? expected[part.AudiencePartIndex].ArchiveSources is null :
             expected[part.AudiencePartIndex].ArchiveSources is { } sources && partInput.ArchiveSources.SequenceEqual(sources));

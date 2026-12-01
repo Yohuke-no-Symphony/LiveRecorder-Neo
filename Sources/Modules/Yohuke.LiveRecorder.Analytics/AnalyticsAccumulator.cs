@@ -51,7 +51,7 @@ public sealed class AnalyticsAccumulator
             }
             return;
         }
-        if (item.Kind is not ("Danmu" or "Gift" or "SuperChat" or "Guard" or "RedPocket"))
+        if (!AnalyticsAudienceIdentity.IsInteraction(item.Kind))
         {
             return;
         }
@@ -75,7 +75,7 @@ public sealed class AnalyticsAccumulator
         {
             return;
         }
-        if (item.Kind is "Danmu" or "Gift" or "SuperChat" or "Guard" or "RedPocket" or "Gap" or "Error" &&
+        if ((AnalyticsAudienceIdentity.IsInteraction(item.Kind) || item.Kind is "Gap" or "Error") &&
             InteractionKey(item) is { Length: > 0 } interactionKey)
         {
             baselineInteractions.Add(interactionKey);
@@ -119,9 +119,9 @@ public sealed class AnalyticsAccumulator
         {
             interaction.DanmuSource = new(sourceId, item.Sequence, sourceOffsetMs, item.OffsetMs);
         }
-        if (!string.IsNullOrWhiteSpace(item.UserName))
+        if (AnalyticsAudienceIdentity.NameOrNull(item.UserName) is { } name)
         {
-            interaction.UserName = item.UserName;
+            interaction.UserName = name;
         }
         if (captureContributions && item.Kind == "RedPocket")
         {
@@ -350,9 +350,9 @@ public sealed class AnalyticsAccumulator
         {
             entry.UserId = item.UserId;
         }
-        if (!string.IsNullOrWhiteSpace(item.UserName))
+        if (AnalyticsAudienceIdentity.NameOrNull(item.UserName) is { } name)
         {
-            entry.UserName = item.UserName;
+            entry.UserName = name;
         }
     }
 

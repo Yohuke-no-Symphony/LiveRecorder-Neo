@@ -4,13 +4,17 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using Xunit;
 using Yohuke.LiveRecorder.AI.Contracts;
 using Yohuke.LiveRecorder.Analytics.Contracts;
+using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.AI;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
+using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
 
 namespace Yohuke.LiveRecorder.Http.Tests;
@@ -70,6 +74,7 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         var historical = (await owner.Client.GetFromJsonAsync<OperationsAnalyticsReportStatus>(path + "?snapshot=true"))!;
         Assert.Equal("Stale", historical.Status);
         Assert.Equal(snapshot.Id, historical.Report?.ReportId);
+        Assert.Equal(1, historical.Report?.SchemaVersion);
         Assert.Equal(query.StartDate, historical.Query?.StartDate);
         var combinations = (await owner.Client.GetFromJsonAsync<OperationsAnalyticsCombinationPage>(path + "/combinations?snapshot=true"))!;
         Assert.Equal(1, Assert.Single(combinations.Items).Users);
@@ -121,6 +126,82 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         Assert.Equal(queued.Id, refreshed.Items[0].Id);
     }
 
+    /// <summary>跨午夜的运营日会从报表范围内的后续归档事件补全昵称。</summary>
+    [MongoHttpFact]
+    public async Task ResolvesArchivedNicknamesInsideTheOperatingDay()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        var profile = await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        var ownerId = profile["user"]!["id"]!.GetValue<string>();
+        var settings = await fixture.App.Services.GetRequiredService<ISettingsStore>().GetAsync();
+        var date = new DateOnly(2026, 11, 29);
+        var query = new OperationsAnalyticsQuery
+        {
+            RoomIds = ["123"], StartDate = date, EndDate = date,
+            Parameters = new() { OperatingDayStartMinute = 360 }
+        };
+        var (fromUtc, toUtc) = OperationsAnalyticsCalendar.RangeUtc(query, TimeZoneInfo.FindSystemTimeZoneById(settings.TimeZone));
+        var start = toUtc.AddSeconds(-4);
+        var session = new BroadcastSession
+        {
+            RoomId = 123, StreamerId = "analytics-target", Title = "Nickname archive",
+            DirectoryPath = "nickname-archive", CreatedAtUtc = start, StartedAtUtc = start,
+            EndedAtUtc = start.AddSeconds(5), State = "Completed", HasDanmu = true
+        };
+        await fixture.Context.Collection<BroadcastSession>("sessions").InsertOneAsync(session);
+        await fixture.Context.Collection<RecordingSegment>("segments").InsertOneAsync(new()
+        {
+            SessionId = session.Id, Revision = session.MediaRevision, StartOffsetMs = 0, DurationMs = 5000, IsClosed = true
+        });
+        var archivePath = Path.Combine(fixture.StoragePath, session.DirectoryPath, "弹幕", "事件.jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(archivePath)!);
+        var archivedEvents = new RecordedEventEnvelope[]
+        {
+            new() { Kind = "SuperChat", Sequence = 1, EventId = "first", OffsetMs = 1000, UserId = "42", Amount = 30, PriceSource = "ProtocolPaid" },
+            new() { Kind = "SuperChat", Sequence = 2, EventId = "second", OffsetMs = 2000, UserId = "42", Amount = 5, PriceSource = "ProtocolPaid", UserName = "归档观众" }
+        };
+        await File.WriteAllLinesAsync(archivePath, archivedEvents.Select(item => JsonSerializer.Serialize(item, JsonFiles.Options)));
+        await fixture.App.Services.GetRequiredService<OperationsAnalyticsScheduler>().ReconcileSessionAsync(session.Id);
+        var jobs = fixture.Context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION);
+        var index = await jobs.Find(job => job.Id == session.Id).SingleAsync();
+
+        async Task<string> SaveSnapshotAsync(DateTime rangeEnd)
+        {
+            var job = Job(ownerId, query, "Completed", DateTime.UtcNow);
+            job.ReportTimeZone = settings.TimeZone;
+            var directory = await WriteSnapshotAsync(fixture, job, start.AddSeconds(1), OperationsAnalyticsReport.CURRENT_SCHEMA_VERSION);
+            await JsonFiles.WriteAsync(Path.Combine(directory, "input.json"), new OperationsAnalyticsReportInput
+            {
+                ReportId = job.Id, Fingerprint = job.Fingerprint, TimeZone = settings.TimeZone, Query = query,
+                FromUtc = fromUtc, ToUtc = rangeEnd,
+                Sources = [new() { Id = "0", SessionId = session.Id, Fingerprint = index.Fingerprint, StartedAtUtc = start }]
+            });
+            await jobs.InsertOneAsync(job);
+            return REPORTS + "/" + job.Id;
+        }
+
+        var current = await SaveSnapshotAsync(toUtc);
+        var partial = await SaveSnapshotAsync(start.AddSeconds(2));
+        var changed = await SaveSnapshotAsync(toUtc);
+        var live = (await fixture.Admin.Client.GetFromJsonAsync<AnalyticsReport>($"/api/sessions/{session.Id}/analytics?toMs=4000"))!;
+        var name = Assert.Single(live.TopUsers).UserName;
+        Assert.Equal("归档观众", name);
+
+        var ranking = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsRankingPage>(current + "/users?snapshot=true"))!;
+        Assert.Equal(name, Assert.Single(ranking.Items).UserName);
+        using var lookup = await fixture.Admin.SendAsync(HttpMethod.Post, current + "/users/lookup?snapshot=true", new { uid = "42" });
+        lookup.EnsureSuccessStatusCode();
+        Assert.Equal(name, (await lookup.Content.ReadFromJsonAsync<OperationsAnalyticsUserDetail>())?.UserName);
+
+        var bounded = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsRankingPage>(partial + "/users?snapshot=true"))!;
+        Assert.Null(Assert.Single(bounded.Items).UserName);
+
+        await File.AppendAllTextAsync(archivePath, "\n");
+        var stale = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsRankingPage>(changed + "/users?snapshot=true"))!;
+        Assert.Null(Assert.Single(stale.Items).UserName);
+    }
+
     private static OperationsAnalyticsJob Job(string ownerId, OperationsAnalyticsQuery query, string state, DateTime created) =>
         new()
         {
@@ -129,7 +210,8 @@ public sealed class OperationsAnalyticsHistoryHttpTests
             ReportQuery = query, ReportRooms = [new() { Id = "123", Name = "月光电台", StreamerId = "room:123" }]
         };
 
-    private static async Task<string> WriteSnapshotAsync(HttpServerFixture fixture, OperationsAnalyticsJob job)
+    private static async Task<string> WriteSnapshotAsync(HttpServerFixture fixture, OperationsAnalyticsJob job,
+        DateTime? firstInteractionAtUtc = null, int schemaVersion = 1)
     {
         var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(job.Id)));
         var directory = Path.Combine(fixture.DataDirectory, "operations-analytics", "reports", key);
@@ -144,7 +226,8 @@ public sealed class OperationsAnalyticsHistoryHttpTests
             };
             await WriteEntryAsync(archive, "summary.json", new OperationsAnalyticsReport
             {
-                ReportId = job.Id, Fingerprint = job.Fingerprint, Query = job.ReportQuery!, TimeZone = "UTC", CombinationCount = 1,
+                SchemaVersion = schemaVersion,
+                ReportId = job.Id, Fingerprint = job.Fingerprint, Query = job.ReportQuery!, TimeZone = job.ReportTimeZone!, CombinationCount = 1,
                 Totals = metrics
             });
             await WriteEntryAsync(archive, "combinations/1.json",
@@ -153,7 +236,11 @@ public sealed class OperationsAnalyticsHistoryHttpTests
             {
                 new OperationsAnalyticsUserArtifact
                 {
-                    Detail = new() { Uid = "42", Metrics = metrics, Rooms = [new() { RoomId = "123", Metrics = metrics }] }
+                    Detail = new()
+                    {
+                        Uid = "42", Metrics = metrics,
+                        Rooms = [new() { RoomId = "123", Metrics = metrics, FirstInteractionAtUtc = firstInteractionAtUtc }]
+                    }
                 }
             });
         }

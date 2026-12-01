@@ -33,8 +33,7 @@ public sealed class OperationsAnalyticsRankingService : IDisposable
     public async Task<OperationsAnalyticsRankingPage> ReadAsync(string id, string ownerId, OperationsAnalyticsRankingQuery query,
         CancellationToken cancellationToken, bool allowStaleSnapshot = false)
     {
-        if (query.RankBy is null || !OperationsAnalyticsRankings.Supports(query.RankBy) || query.Page < 1 || query.MaxRank is < 1 ||
-            query.MinRevenue is < 0 || query.MinRevenueShare is < 0 or > 1 || query.MinInteractions is < 0)
+        if (!OperationsAnalyticsParametersPolicy.IsValidRanking(query))
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }
@@ -80,7 +79,8 @@ public sealed class OperationsAnalyticsRankingService : IDisposable
             }
 
             var users = await ReadUsersAsync(indexes.IndexPath(job), report, cancellationToken);
-            var rankings = new OperationsAnalyticsRankings(users, cancellationToken);
+            var rankings = new OperationsAnalyticsRankings(users, cancellationToken,
+                report.Query.Parameters?.PayingRoomCountLimit ?? OperationsAnalyticsParameters.DEFAULT_PAYING_ROOM_COUNT_LIMIT);
             if (rankings.EstimatedBytes <= CACHE_LIMIT_BYTES)
             {
                 cache.Set(key, rankings, new MemoryCacheEntryOptions

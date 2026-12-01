@@ -1,3 +1,5 @@
+using Yohuke.LiveRecorder.Analytics.Contracts;
+
 namespace Yohuke.LiveRecorder.Domain;
 
 /// <summary>管理员可调整的录制、媒体和注册设置。</summary>
@@ -40,6 +42,7 @@ public sealed class ServerSettings : Entity
     public AiSettings Ai { get; set; } = new();
     public BandwidthSettings Bandwidth { get; set; } = new();
     public TranscodingSettings Transcoding { get; set; } = new();
+    public OperationsAnalyticsDefaults OperationsAnalyticsDefaults { get; set; } = new();
     [System.Text.Json.Serialization.JsonPropertyName("oauthProviders")]
     public List<OAuthProviderSettings> OAuthProviders { get; set; } = [];
 }

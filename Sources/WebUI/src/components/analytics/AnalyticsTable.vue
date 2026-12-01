@@ -1,5 +1,5 @@
 <template>
-  <div class="analytics-table" :style="{ maxHeight }"
+  <div class="analytics-table" :class="{ 'analytics-table-sticky': fixedHeader }" :style="{ maxHeight }"
        role="region" :aria-label="label" tabindex="0">
     <v-table :density="density" :fixed-header="fixedHeader" :aria-label="label">
       <slot/>
@@ -20,6 +20,11 @@ withDefaults(defineProps<{
 .analytics-table {
   min-width: 0;
   overflow: auto;
+}
+
+.analytics-table-sticky {
+  /* Clip the scrolling content and sticky header together at fractional scales. */
+  mask-image: linear-gradient(black, black);
 }
 
 .analytics-table:focus-visible {
@@ -48,8 +53,8 @@ withDefaults(defineProps<{
 }
 
 .analytics-table :deep(.v-table--fixed-header thead) {
+  /* Extend the opaque header past the scroll edge at fractional scales. */
+  top: -1px;
   background: rgb(var(--v-theme-surface));
-  /* Cover fractional pixels where the fixed header meets the scroll edge. */
-  box-shadow: 0 -1px 0 rgb(var(--v-theme-surface));
 }
 </style>

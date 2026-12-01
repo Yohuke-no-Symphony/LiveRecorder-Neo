@@ -21,7 +21,7 @@ internal sealed class AnalyticsWorkerRuntime(WorkerSettingsStore settings, Actio
     {
         OperatingSystem = RuntimeInformation.OSDescription,
         Architecture = RuntimeInformation.ProcessArchitecture.ToString(),
-        AnalyticsExecutionVersion = 2
+        AnalyticsExecutionVersion = OperationsAnalyticsAssignment.EXECUTION_VERSION
     };
     private AnalyticsWorkerConfiguration configuration = new();
     private int appliedRevision = -1;

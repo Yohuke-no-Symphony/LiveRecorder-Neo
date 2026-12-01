@@ -17,6 +17,7 @@
       <v-tab value="smtp">{{ t('shell.settings.mail') }}</v-tab>
       <v-tab value="oauth">{{ t('shell.settings.oauth') }}</v-tab>
       <v-tab value="ai">{{ t('aiSettings.title') }}</v-tab>
+      <v-tab value="operations">{{ t('shell.nav.operationsAnalytics') }}</v-tab>
     </v-tabs>
     <div v-if="tab === 'general'" class="settings-grid">
       <ContentCard :title="t('shell.settings.interface')">
@@ -98,6 +99,8 @@
                             :disabled="saving"/>
     <RegistrationSettings v-else-if="tab === 'registration'" v-model="settings" :disabled="saving"/>
     <AiSettingsPanel v-else-if="tab === 'ai' && settings.ai" v-model="settings.ai" :disabled="saving"/>
+    <OperationsDefaultsPanel v-else-if="tab === 'operations' && settings.operationsAnalyticsDefaults"
+                             v-model="settings.operationsAnalyticsDefaults" :disabled="saving"/>
     <ContentCard v-else-if="tab === 'smtp'" style="max-width: 800px" :title="t('shell.settings.smtp')">
       <div class="form-stack">
         <div class="d-flex flex-wrap ga-4">
@@ -183,7 +186,9 @@ import AiSettingsPanel from '@/components/common/AiSettingsPanel.vue'
 import TranscodingSettingsPanel from '@/components/common/TranscodingSettingsPanel.vue'
 import {isValidTranscodingSettings, normalizeTranscodingSettings} from '@/models/transcoding'
 import BandwidthSettingsPanel from '@/components/common/BandwidthSettingsPanel.vue'
+import OperationsDefaultsPanel from '@/components/operationsAnalytics/OperationsDefaultsPanel.vue'
 import {isValidBandwidthSettings, normalizeBandwidthSettings} from '@/models/bandwidth'
+import {defaultOperationsAnalyticsParameters, isValidOperationsAnalyticsDefaults} from '@/models/operationsAnalyticsParameters'
 
 const {t} = useI18n()
 const preferences = usePreferencesStore()
@@ -219,6 +224,7 @@ function clearSecrets(value: ServerSettings): ServerSettings {
   value.taskLogRetentionDays ??= 7
   value.bandwidth = normalizeBandwidthSettings(value.bandwidth)
   value.transcoding = normalizeTranscodingSettings(value.transcoding)
+  value.operationsAnalyticsDefaults ??= { recentDays: 14, parameters: defaultOperationsAnalyticsParameters() }
   value.smtp.password = ''
   value.ai = {...normalizeAiSettings(value.ai), apiKey: '', clearApiKey: false}
   value.oauthProviders ??= []
@@ -283,6 +289,9 @@ async function save(): Promise<void> {
     }
     if (!settings.value!.transcoding || !isValidTranscodingSettings(settings.value!.transcoding)) {
       throw new Error(t('transcoding.invalidSettings'))
+    }
+    if (!settings.value!.operationsAnalyticsDefaults || !isValidOperationsAnalyticsDefaults(settings.value!.operationsAnalyticsDefaults)) {
+      throw new Error(t('operationsAnalytics.parameters.invalid'))
     }
     await MediaAPI.updateSettings(settings.value!)
     settings.value = clearSecrets(await MediaAPI.settings())

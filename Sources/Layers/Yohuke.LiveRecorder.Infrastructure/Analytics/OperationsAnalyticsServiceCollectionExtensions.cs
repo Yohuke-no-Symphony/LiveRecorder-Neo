@@ -18,6 +18,7 @@ public static class OperationsAnalyticsServiceCollectionExtensions
         services.AddSingleton<OperationsAudienceArchiveReader>();
         services.AddSingleton<OperationsAnalyticsIndexStore>();
         services.AddSingleton<OperationsAnalyticsUserNames>();
+        services.AddSingleton<OperationsAnalyticsPresetService>();
         services.AddSingleton(provider => new OperationsAnalyticsScheduler(
             provider.GetRequiredService<IMongoContext>(),
             provider.GetRequiredService<IAppPaths>(),

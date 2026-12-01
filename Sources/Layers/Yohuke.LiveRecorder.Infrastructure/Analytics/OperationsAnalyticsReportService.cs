@@ -47,22 +47,29 @@ public sealed class OperationsAnalyticsReportService
     {
         var settings = await settingsStore.GetAsync(cancellationToken);
         var zone = TimeZoneInfo.FindSystemTimeZoneById(settings.TimeZone);
-        var end = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(timeProvider.GetUtcNow(), zone).DateTime);
-        return new(await ReadRoomsAsync(cancellationToken), settings.TimeZone, end.AddDays(-6), end);
+        var defaults = settings.OperationsAnalyticsDefaults;
+        var end = OperationsAnalyticsCalendar.GetOperatingDate(timeProvider.GetUtcNow().UtcDateTime, zone, defaults.Parameters.OperatingDayStartMinute);
+        var start = DateOnly.FromDayNumber(Math.Max(1, end.DayNumber - defaults.RecentDays + 1));
+        return new(await ReadRoomsAsync(cancellationToken), settings.TimeZone, start, end) { Defaults = defaults };
     }
 
     /// <summary>创建由分析节点执行的报表请求。</summary>
     public async Task<OperationsAnalyticsReportStatus> CreateAsync(OperationsAnalyticsQuery query, string ownerId, string ownerName,
         CancellationToken cancellationToken)
     {
-        var normalized = Normalize(query);
+        var settings = await settingsStore.GetAsync(cancellationToken);
+        var normalized = Normalize(query, settings.OperationsAnalyticsDefaults.Parameters);
         var rooms = await ReadRoomsAsync(cancellationToken);
         var lookup = rooms.ToDictionary(room => room.Id, StringComparer.Ordinal);
         if (normalized.RoomIds.Any(id => !lookup.ContainsKey(id)))
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }
-        var settings = await settingsStore.GetAsync(cancellationToken);
+        var range = OperationsAnalyticsCalendar.RangeUtc(normalized, TimeZoneInfo.FindSystemTimeZoneById(settings.TimeZone));
+        if (range.ToUtc <= range.FromUtc)
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_INVALID);
+        }
         var job = new OperationsAnalyticsJob
         {
             Kind = OperationsAnalyticsAssignment.BUILD_REPORT,
@@ -75,12 +82,20 @@ public sealed class OperationsAnalyticsReportService
             Priority = 2,
             ReportQuery = normalized,
             ReportTimeZone = settings.TimeZone,
+            ReportFromUtc = range.FromUtc,
+            ReportToUtc = range.ToUtc,
             ReportRooms = normalized.RoomIds.Select(id => lookup[id]).ToArray(),
             CreatedAtUtc = timeProvider.GetUtcNow().UtcDateTime
         };
         await Jobs.InsertOneAsync(job, cancellationToken: cancellationToken);
         return Status(job, job.State, 0);
     }
+
+    internal Task<OperationsAnalyticsQuery?> ReadLastQueryAsync(string ownerId, CancellationToken cancellationToken) =>
+        Jobs.Find(job => job.OwnerId == ownerId && job.Kind == OperationsAnalyticsAssignment.BUILD_REPORT &&
+                job.State != OperationsAnalyticsHistoryService.DELETED_STATE && job.ReportQuery != null)
+            .SortByDescending(job => job.CreatedAtUtc).ThenByDescending(job => job.Id)
+            .Project(job => job.ReportQuery).FirstOrDefaultAsync(cancellationToken);
 
     /// <summary>读取报表进度，按请求允许回顾已发布的旧快照。</summary>
     public async Task<OperationsAnalyticsReportStatus> ReadAsync(string id, string ownerId, CancellationToken cancellationToken,
@@ -281,13 +296,14 @@ public sealed class OperationsAnalyticsReportService
                 cancellationToken: cancellationToken);
             return;
         }
-        var scope = await archives.FindScopeAsync(job.ReportQuery, settings, cancellationToken);
+        var range = ReportRange(job, settings);
+        var scope = await archives.FindScopeAsync(job.ReportQuery, settings, cancellationToken, range);
         var indexJobs = await LoadIndexJobsAsync(scope, cancellationToken);
         var sources = new List<OperationsAnalyticsReportSource>();
         var missing = 0;
         var failed = 0;
         var reconciled = 0;
-        foreach (var archive in scope)
+        foreach (var archive in scope.OrderBy(archive => archive.Input.StartedAtUtc).ThenBy(archive => archive.Input.SessionId, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!archive.Input.Sources.Any(source => source.IsAvailable))
@@ -318,7 +334,8 @@ public sealed class OperationsAnalyticsReportService
                     SessionId = archive.Input.SessionId,
                     Fingerprint = index.Fingerprint,
                     Sha256 = sha,
-                    Length = index.IndexLength
+                    Length = index.IndexLength,
+                    StartedAtUtc = archive.Input.StartedAtUtc
                 });
             }
         }
@@ -337,10 +354,12 @@ public sealed class OperationsAnalyticsReportService
         }
 
         var scopeFingerprint = ScopeFingerprint(scope);
-        var fingerprint = Hash(new { scopeFingerprint, Query = job.ReportQuery, job.ReportTimeZone, job.ReportRooms, Sources = sources });
+        var fingerprint = Hash(new { scopeFingerprint, Query = job.ReportQuery, job.ReportTimeZone, job.ReportRooms,
+            range.FromUtc, range.ToUtc, job.CreatedAtUtc, Sources = sources });
         var input = new OperationsAnalyticsReportInput
         {
             ReportId = job.Id, Fingerprint = fingerprint, TimeZone = settings.TimeZone, Query = job.ReportQuery, Rooms = job.ReportRooms,
+            FromUtc = range.FromUtc, ToUtc = range.ToUtc, AsOfUtc = job.CreatedAtUtc,
             Coverage = coverage, Sources = sources.ToArray()
         };
         await JsonFiles.WriteAsync(indexes.ReportInputPath(job), input, cancellationToken);
@@ -376,11 +395,15 @@ public sealed class OperationsAnalyticsReportService
         {
             return false;
         }
-        var scope = await archives.FindScopeAsync(job.ReportQuery, settings, cancellationToken);
+        var scope = await archives.FindScopeAsync(job.ReportQuery, settings, cancellationToken, ReportRange(job, settings));
         return ScopeFingerprint(scope) == job.ReportScopeFingerprint;
     }
 
-    private async Task<IReadOnlyList<OperationsAnalyticsRoom>> ReadRoomsAsync(CancellationToken cancellationToken)
+    private static (DateTime FromUtc, DateTime ToUtc) ReportRange(OperationsAnalyticsJob job, ServerSettings settings) =>
+        job.ReportFromUtc is { } from && job.ReportToUtc is { } to ? (from, to)
+            : OperationsAnalyticsCalendar.RangeUtc(job.ReportQuery!, TimeZoneInfo.FindSystemTimeZoneById(settings.TimeZone));
+
+    internal async Task<IReadOnlyList<OperationsAnalyticsRoom>> ReadRoomsAsync(CancellationToken cancellationToken)
     {
         var roomFilter = Builders<BroadcastSession>.Filter.Where(session => !session.IsHidden && !session.IsTrashed && session.ProjectionReady &&
             session.EndedAtUtc != null && session.RoomId > 0);
@@ -446,27 +469,29 @@ public sealed class OperationsAnalyticsReportService
     {
         var seenAfter = timeProvider.GetUtcNow().UtcDateTime.AddSeconds(-30);
         return context.Collection<TranscodeWorker>("transcodeWorkers").Find(worker => worker.Kind == "Analytics" && worker.Enabled &&
-            worker.Capabilities.AnalyticsExecutionVersion >= 2 && worker.LastSeenAtUtc >= seenAfter && worker.ConfigurationError == null &&
+            worker.Capabilities.AnalyticsExecutionVersion >= OperationsAnalyticsAssignment.EXECUTION_VERSION &&
+            worker.LastSeenAtUtc >= seenAfter && worker.ConfigurationError == null &&
             worker.AppliedConfigurationRevision == worker.ConfigurationRevision && worker.Configuration.TempDirectory != "")
             .AnyAsync(cancellationToken);
     }
 
-    private static OperationsAnalyticsQuery Normalize(OperationsAnalyticsQuery query)
+    private static OperationsAnalyticsQuery Normalize(OperationsAnalyticsQuery query, OperationsAnalyticsParameters defaults)
     {
-        if (query.RoomIds is not { Count: > 0 } || query.StartDate == default || query.EndDate == DateOnly.MaxValue || query.EndDate < query.StartDate)
+        if (query.StartDate == default || query.EndDate == DateOnly.MaxValue || query.EndDate < query.StartDate)
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }
-        var rooms = new SortedSet<long>();
-        foreach (var id in query.RoomIds)
+        var rooms = OperationsAnalyticsParametersPolicy.NormalizeRooms(query.RoomIds);
+        var parameters = OperationsAnalyticsParametersPolicy.Normalize(query.Parameters ?? defaults);
+        if (parameters.InitialRanking.RoomId is { } roomId && !rooms.Contains(roomId, StringComparer.Ordinal))
         {
-            if (!long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var roomId) || roomId <= 0)
+            if (query.Parameters is not null)
             {
                 throw new InfrastructureException(MessageCode.REQUEST_INVALID);
             }
-            rooms.Add(roomId);
+            parameters = parameters with { InitialRanking = parameters.InitialRanking with { RoomId = null } };
         }
-        return query with { RoomIds = rooms.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToArray() };
+        return query with { RoomIds = rooms, Parameters = parameters };
     }
 
     private static string ScopeFingerprint(IReadOnlyList<OperationsAnalyticsArchive> scope) =>

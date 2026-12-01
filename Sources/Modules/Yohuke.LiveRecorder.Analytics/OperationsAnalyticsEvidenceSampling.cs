@@ -8,6 +8,11 @@ internal sealed class OperationsAnalyticsEvidenceSampling(int limit)
 
     internal void Add(DateOnly date, OperationsAnalyticsEvidenceReference reference)
     {
+        if (limit == 0)
+        {
+            return;
+        }
+
         samples.Add((date, reference));
         if (samples.Count >= limit * 2)
         {

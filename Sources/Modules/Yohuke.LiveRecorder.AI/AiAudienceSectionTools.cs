@@ -7,7 +7,8 @@ using Yohuke.LiveRecorder.Domain;
 namespace Yohuke.LiveRecorder.AI;
 
 internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, AiAnalysisMemory memory,
-    Func<AiAudienceArchiveQuery, CancellationToken, Task<AiAudienceArchivePage>>? archiveReader)
+    Func<AiAudienceArchiveQuery, CancellationToken, Task<AiAudienceArchivePage>>? archiveReader,
+    Func<AiSessionInspectionQuery, CancellationToken, Task<AiSessionInspectionPage>>? inspectionReader)
 {
     private const string READ_EVIDENCE = "read_audience_evidence";
     private const string READ_STATE = "get_audience_section_state";
@@ -17,11 +18,17 @@ internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, A
     private const string READ_ARCHIVE = "read_audience_archive";
     internal const string ARCHIVE_CONTEXT_LIMIT = "AI_CONTEXT_LENGTH_EXCEEDED";
     private const int ARCHIVE_LIST_PAGE_SIZE = 4;
+    private const int INSPECTION_ARCHIVE_DEFAULT_PAGE_SIZE = 16;
     private const int MAX_FINISH_LIMITATIONS = 2;
 
     private readonly AiAudienceSectionMemory state = memory.AudienceSection!;
+    private readonly AiAudienceInspectionTools? inspection = input.InspectionEnabled && input.ArchiveSources is not null
+        ? new(input, memory.AudienceSection!, inspectionReader) : null;
 
     internal AiAudiencePreferencesResult? Result { get; private set; }
+    internal bool AdvancedPage { get; private set; }
+    private int MaximumArchivePageSize => input.InspectionEnabled ? AiAudienceArchiveQuery.MAXIMUM_PAGE_SIZE
+        : AiAudienceArchiveQuery.LEGACY_MAXIMUM_PAGE_SIZE;
 
     internal JsonArray Describe()
     {
@@ -58,26 +65,42 @@ internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, A
                     "fromMs":{"type":"number"},"toMs":{"type":"number"},
                     "search":{"type":"string","maxLength":{{{{AiAudienceArchiveQuery.MAXIMUM_SEARCH_LENGTH}}}}},
                     "cursor":{"type":"integer","minimum":0},
-                    "limit":{"type":"integer","minimum":1,"maximum":{{{{AiAudienceArchiveQuery.MAXIMUM_PAGE_SIZE}}}}}
+                    "limit":{"type":"integer","minimum":1,"maximum":{{{{MaximumArchivePageSize}}}}}
                   },"required":["sourceId","kind","fromMs","toMs"],"additionalProperties":false}}}
                 """));
+        }
+        if (inspection is not null)
+        {
+            AiAudienceInspectionTools.AppendDefinitions(definitions);
         }
         return definitions;
     }
 
-    internal async Task<JsonNode> ExecuteAsync(string name, JsonObject arguments, CancellationToken cancellationToken) => name switch
+    internal async Task<JsonNode> ExecuteAsync(string name, JsonObject arguments, CancellationToken cancellationToken)
     {
-        READ_EVIDENCE => ReadEvidence(arguments),
-        READ_STATE => ReadState(arguments),
-        SUBMIT_FINDING => SubmitFinding(arguments),
-        FINISH_SECTION => Finish(arguments),
-        LIST_ARCHIVES when input.ArchiveSources is { } sources => ListArchives(arguments, sources),
-        READ_ARCHIVE when input.ArchiveSources is { } sources => await ReadArchiveAsync(arguments, sources, cancellationToken),
-        _ => throw new AiToolValidationException("function.name", "Use one of the functions supplied for this section.")
-    };
+        AdvancedPage = false;
+        if (inspection is not null && name is AiAudienceInspectionTools.FIND_HOTSPOTS or AiAudienceInspectionTools.GET_SESSION_METRICS)
+        {
+            var (response, advanced) = await inspection.ReadAsync(name, arguments, cancellationToken);
+            AdvancedPage = advanced;
+            return response;
+        }
+        return name switch
+        {
+            READ_EVIDENCE => ReadEvidence(arguments),
+            READ_STATE => ReadState(arguments),
+            SUBMIT_FINDING => SubmitFinding(arguments),
+            FINISH_SECTION => Finish(arguments),
+            LIST_ARCHIVES when input.ArchiveSources is { } sources => ListArchives(arguments, sources),
+            READ_ARCHIVE when input.ArchiveSources is { } sources => await ReadArchiveAsync(arguments, sources, cancellationToken),
+            _ => throw new AiToolValidationException("function.name", "Use one of the functions supplied for this section.")
+        };
+    }
 
     internal void ConfirmArchiveDelivery()
     {
+        AdvancedPage = false;
+        inspection?.ConfirmDelivery();
         if (state.PendingArchiveRead is not { } read)
         {
             return;
@@ -158,9 +181,13 @@ internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, A
         {
             return ArchiveResponse([], null, "AI_SOURCE_UNAVAILABLE");
         }
-        if (state.ArchiveReads?.Any(read => read.Query == query) != true)
+        if (state.ArchiveReads?.Any(read => read.Query == query && read.Page.Error is null) != true)
         {
-            state.PendingArchiveRead = new(query, page);
+            var delivered = input.InspectionEnabled ? page with { Items = page.Items.Select(Metadata).ToArray() } : page;
+            state.PendingArchiveRead = new(query, delivered);
+            AdvancedPage = !input.InspectionEnabled || state.ArchiveReads?.Any(read =>
+                read.Page.Error is null && SameWindow(read.Query, query) && read.Page.Revision == page.Revision &&
+                Covers(read.Query.Cursor, read.Page.NextCursor, query.Cursor, page.NextCursor)) != true;
         }
         state.ArchiveRetryQuery = null;
         return ArchiveResponse(page.Items, page.NextCursor);
@@ -201,7 +228,8 @@ internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, A
         {
             SourceId = sourceId, Kind = kind, FromMs = fromMs, ToMs = toMs, Search = search, Cursor = cursor == 0 ? null : cursor
         };
-        var limit = ReadOptionalInteger(arguments["limit"], "limit", 1, AiAudienceArchiveQuery.MAXIMUM_PAGE_SIZE) ?? query.Limit;
+        var limit = ReadOptionalInteger(arguments["limit"], "limit", 1, MaximumArchivePageSize) ??
+            (input.InspectionEnabled ? INSPECTION_ARCHIVE_DEFAULT_PAGE_SIZE : query.Limit);
         if (state.ArchiveRetryQuery is { } retry && SameWindow(retry, query) && retry.Cursor == query.Cursor)
         {
             limit = Math.Min(limit, retry.Limit);
@@ -220,8 +248,14 @@ internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, A
             item.OffsetMs >= query.FromMs && item.OffsetMs < query.ToMs &&
             !string.IsNullOrWhiteSpace(item.Id) && item.Id.Length <= AiAudiencePreferencesValidation.MAX_EVIDENCE_ID_LENGTH &&
             ids.Add(item.Id) && !input.Evidence.Any(existing => existing.Id == item.Id && existing != item) &&
-            state.ArchiveEvidence?.Any(existing => existing.Id == item.Id && existing != item) != true);
+            state.ArchiveEvidence?.Any(existing => existing.Id == item.Id &&
+                existing != (input.InspectionEnabled ? Metadata(item) : item)) != true);
     }
+
+    internal static AiAudienceEvidence Metadata(AiAudienceEvidence evidence) => evidence with { Text = "" };
+
+    internal static bool Covers(int? from, int? to, int? otherFrom, int? otherTo) =>
+        (from ?? 0) <= (otherFrom ?? 0) && (to is null || otherTo is not null && to >= otherTo);
 
     private static bool SameWindow(AiAudienceArchiveQuery left, AiAudienceArchiveQuery right) =>
         left.SourceId == right.SourceId && left.Kind == right.Kind && left.FromMs == right.FromMs && left.ToMs == right.ToMs && left.Search == right.Search;
@@ -229,7 +263,7 @@ internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, A
     private static JsonNode ArchiveResponse(IReadOnlyList<AiAudienceEvidence> items, int? nextCursor, string? error = null) =>
         JsonSerializer.SerializeToNode(new { items, nextCursor, error }, AiAnalysisContexts.JsonOptions)!;
 
-    private static int? ReadOptionalInteger(JsonNode? node, string field, int minimum, int maximum)
+    internal static int? ReadOptionalInteger(JsonNode? node, string field, int minimum, int maximum)
     {
         if (node is null)
         {
@@ -276,6 +310,10 @@ internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, A
         if (input.ArchiveSources is not null)
         {
             response["archive"] = ArchiveState(input, state);
+        }
+        if (inspection is not null)
+        {
+            response["sessionInspection"] = AiAudienceInspectionTools.State(state);
         }
         return response;
     }
@@ -349,7 +387,7 @@ internal sealed class AiAudienceSectionTools(AiAudiencePreferencesInput input, A
         throw new AiToolValidationException("cursor", "Use a reachable cursor or omit it.");
     }
 
-    private static string ReadText(JsonNode? node, string field, int maximum)
+    internal static string ReadText(JsonNode? node, string field, int maximum)
     {
         if (node is JsonValue value && value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text) && text.Length <= maximum)
         {

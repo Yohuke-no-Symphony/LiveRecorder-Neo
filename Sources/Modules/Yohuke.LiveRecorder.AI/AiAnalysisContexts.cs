@@ -159,8 +159,9 @@ internal sealed class AiAnalysisContexts(IAiEvidenceReader reader)
                 topic.Id, topic.Title, summary = Short(topic.Summary, 160), topic.StartMs, topic.EndMs,
                 evidenceIds = topic.Evidence.Select(item => item.Id)
             });
-        var hotspots = job.Snapshot.Buckets.Where(item => item.OffsetMs < segment.EndMs && item.OffsetMs + item.DurationMs > segment.StartMs)
-            .OrderByDescending(item => item.DanmuCount + item.TranslationCount + item.SuperChatCount * 5).Take(6).OrderBy(item => item.OffsetMs);
+        var hotspots = job.InspectionEnabled && job.Purpose == AiJobPurposes.ANALYSIS ? null
+            : job.Snapshot.Buckets.Where(item => item.OffsetMs < segment.EndMs && item.OffsetMs + item.DurationMs > segment.StartMs)
+                .OrderByDescending(item => item.DanmuCount + item.TranslationCount + item.SuperChatCount * 5).Take(6).OrderBy(item => item.OffsetMs);
         memory.InitialPromptJson = JsonSerializer.Serialize(new
         {
             job.Purpose, job.Snapshot.Title, job.Snapshot.DurationMs, job.Snapshot.RecordedDurationMs,

@@ -6,6 +6,7 @@ namespace Yohuke.LiveRecorder.Domain;
 /// <summary>具有独立租约、参考用量和增量结果的持久 AI 作业。</summary>
 public sealed class AiAnalysisJob : Entity
 {
+    public bool InspectionEnabled { get; set; }
     public string SessionId { get; set; } = "";
     public string OwnerId { get; set; } = "";
     public string OwnerName { get; set; } = "";

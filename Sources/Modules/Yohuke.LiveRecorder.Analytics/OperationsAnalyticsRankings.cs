@@ -5,7 +5,6 @@ namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 internal sealed class OperationsAnalyticsRankings
 {
     private const int PAGE_SIZE = 50;
-    private const int ROOM_COUNT_CAP = 4;
 
     private static readonly IReadOnlyDictionary<string, Func<OperationsAnalyticsRankingItem, decimal>> Values =
         new Dictionary<string, Func<OperationsAnalyticsRankingItem, decimal>>(StringComparer.Ordinal)
@@ -29,7 +28,8 @@ internal sealed class OperationsAnalyticsRankings
     private readonly OperationsAnalyticsRankPercentiles[] percentiles;
     private readonly OperationsAnalyticsValueInsights valueInsights;
 
-    internal OperationsAnalyticsRankings(IReadOnlyCollection<OperationsAnalyticsRankingItem> users, CancellationToken cancellationToken)
+    internal OperationsAnalyticsRankings(IReadOnlyCollection<OperationsAnalyticsRankingItem> users, CancellationToken cancellationToken,
+        int payingRoomCountLimit = OperationsAnalyticsParameters.DEFAULT_PAYING_ROOM_COUNT_LIMIT)
     {
         foreach (var (metric, value) in Values)
         {
@@ -45,7 +45,7 @@ internal sealed class OperationsAnalyticsRankings
             CalculatePercentiles(OperationsAnalyticsRankingQuery.INTERACTIONS, users.Count),
             CalculatePercentiles(OperationsAnalyticsRankingQuery.ROOMS, users.Count)
         ];
-        valueInsights = CalculateValueInsights(users, cancellationToken);
+        valueInsights = CalculateValueInsights(users, payingRoomCountLimit, cancellationToken);
         EstimatedBytes = 2048L + 512L * users.Count + 160L * users.Sum(user => (long)user.RoomCount);
     }
 
@@ -96,15 +96,15 @@ internal sealed class OperationsAnalyticsRankings
         checked(metrics.DanmuCount + metrics.GiftCount + metrics.SuperChatCount + metrics.GuardCount + metrics.RedPocketCount);
 
     private static OperationsAnalyticsValueInsights CalculateValueInsights(IReadOnlyCollection<OperationsAnalyticsRankingItem> users,
-        CancellationToken cancellationToken)
+        int payingRoomCountLimit, CancellationToken cancellationToken)
     {
         var roomCounts = new Dictionary<(int InteractionRooms, int PayingRooms), long>();
         var paymentCounts = new long[1 << PaymentCategories.Length];
         foreach (var user in users)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var key = (Math.Min(user.RoomCount, ROOM_COUNT_CAP),
-                Math.Min(user.Rooms.Count(room => room.ObservedAmount > 0), ROOM_COUNT_CAP));
+            var key = (Math.Min(user.RoomCount, payingRoomCountLimit),
+                Math.Min(user.Rooms.Count(room => room.ObservedAmount > 0), payingRoomCountLimit));
             roomCounts[key] = roomCounts.GetValueOrDefault(key) + 1;
             if (user.ObservedAmount <= 0)
             {
@@ -129,7 +129,7 @@ internal sealed class OperationsAnalyticsRankings
             .Select(mask => new OperationsAnalyticsPaymentMethodCombination(PaymentCategories
                 .Where((_, index) => (mask & (1 << index)) != 0).Select(category => category.Method).ToArray(), paymentCounts[mask]))
             .OrderBy(combination => combination.Methods.Length).ToArray();
-        return new(roomFlows, combinations);
+        return new(roomFlows, combinations) { PayingRoomCountLimit = payingRoomCountLimit };
     }
 
     private OperationsAnalyticsRankPercentiles CalculatePercentiles(string metric, int sampleSize)

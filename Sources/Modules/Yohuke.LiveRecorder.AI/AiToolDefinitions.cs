@@ -5,7 +5,7 @@ namespace Yohuke.LiveRecorder.AI;
 
 internal static class AiToolDefinitions
 {
-    internal static JsonArray Create(string purpose = AiJobPurposes.ANALYSIS)
+    internal static JsonArray Create(string purpose = AiJobPurposes.ANALYSIS, bool inspectionEnabled = false)
     {
         var tools = (JsonArray)JsonNode.Parse("""
         [
@@ -21,6 +21,15 @@ internal static class AiToolDefinitions
             tools.RemoveAt(tools.Count - 1);
             tools.Add(JsonNode.Parse("""
                 {"type":"function","function":{"name":"submit_live_markers","description":"Persist up to 12 concise live-record entries from actual SC/danmu/translation evidence. anchorEvidenceId determines the exact time locally. Cite that anchor and up to 7 nearby evidence IDs. Do not infer streamer actions from audience excitement. Reuse local IDs for revisions. complete=true finishes only this segment after all required samples are cited or acknowledged. Empty markers are valid if no defensible event exists.","parameters":{"type":"object","properties":{"overview":{"type":"string","maxLength":2000,"description":"用自然中文概括本时段有依据的事件与讨论，不写段号、参数名、时间桶、证据ID、分页状态或整理过程。"},"complete":{"type":"boolean"},"reviewedEvidenceIds":{"type":"array","maxItems":40,"items":{"type":"string"}},"markers":{"type":"array","maxItems":12,"items":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":80,"pattern":"^(s[0-9]+:)?[a-zA-Z0-9_-]{1,64}$"},"message":{"type":"string","maxLength":160,"description":"可直接阅读的简洁中文事件描述，区分主播行为与观众讨论。时间由程序标注；不附参数名、统计时段、证据编号或处理过程。"},"anchorEvidenceId":{"type":"string"},"evidenceIds":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string"}}},"required":["id","message","anchorEvidenceId","evidenceIds"],"additionalProperties":false}}},"required":["overview","complete","markers"],"additionalProperties":false}}}
+                """));
+        }
+        else if (inspectionEnabled && purpose == AiJobPurposes.ANALYSIS)
+        {
+            tools[0] = JsonNode.Parse("""
+                {"type":"function","function":{"name":"get_metrics","description":"Read paginated minute statistics from this recording, including distinct chatters, online observation coverage and recorded amounts. Each returned bucket represents its own offsetMs to offsetMs + durationMs. Pass the returned nextCursor with the same range to continue.","parameters":{"type":"object","properties":{"fromMs":{"type":"number"},"toMs":{"type":"number"},"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":60}},"required":["fromMs","toMs"],"additionalProperties":false}}}
+                """);
+            tools.Insert(1, JsonNode.Parse("""
+                {"type":"function","function":{"name":"find_hotspots","description":"Find discussion hotspots in the current segment, ordered by distinct ordinary chatters and then chat count. Set baseline=true to locate a typical comparison minute. Each window supplies valid bounds for get_messages. Pass nextCursor with the same baseline selection to continue.","parameters":{"type":"object","properties":{"baseline":{"type":"boolean"},"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":12}},"additionalProperties":false}}}
                 """));
         }
         return tools;

@@ -9,12 +9,12 @@ using Yohuke.LiveRecorder.Infrastructure.Analytics;
 
 namespace Yohuke.LiveRecorder.Tests;
 
-/// <summary>验证运营场次索引保留完整去重身份、精确分日、财务口径和受限弹幕定位。</summary>
+/// <summary>验证运营场次索引保留完整去重身份、精确时点、财务口径和弹幕定位。</summary>
 public sealed class OperationsAnalyticsIndexTests
 {
-    /// <summary>按精确投影时间跨日，保留普通弹幕原始来源和序号，排除同传、在线样本和右边界。</summary>
+    /// <summary>在 UTC 分钟中保存精确投影时间、原始来源和序号，排除同传、在线样本和右边界。</summary>
     [Fact]
-    public async Task UsesExactLocalMidnightAndRetainsOriginalDanmuLocations()
+    public async Task UsesExactMinutesAndRetainsOriginalDanmuLocations()
     {
         var start = new DateTime(2026, 1, 1, 15, 59, 40, DateTimeKind.Utc);
         var source = Source("capture") with { OffsetMs = -1000, FromMs = 1000 };
@@ -34,31 +34,29 @@ public sealed class OperationsAnalyticsIndexTests
         var index = await new OperationsAnalyticsIndexBuilder().BuildAsync(input, (_, token) => ReadAsync(events, token));
 
         Assert.Equal(input.Fingerprint, index.Fingerprint);
+        Assert.Equal(start, index.StartedAtUtc);
         Assert.Equal(1, index.CoverageGaps);
         Assert.Collection(index.Rows,
             yesterday =>
             {
-                Assert.Equal(new DateOnly(2026, 1, 1), yesterday.Date);
+                Assert.Equal(start.AddSeconds(-40), yesterday.MinuteStartUtc);
                 Assert.Equal("1", yesterday.UserId);
                 Assert.Equal(1L, yesterday.DanmuCount);
                 Assert.Equal(start.AddMilliseconds(19999), yesterday.FirstInteractionAtUtc);
-                Assert.Equal(1L, yesterday.InteractionsByHour[23]);
-                var sample = Assert.Single(yesterday.DanmuSamples);
+                var sample = Assert.Single(yesterday.DanmuFacts!);
                 Assert.Equal("capture", sample.SourceId);
                 Assert.Equal(13, sample.Sequence);
                 Assert.Equal(20999, sample.SourceOffsetMs);
-                Assert.Equal(23, sample.LocalHour);
+                Assert.Equal(TimeSpan.FromMilliseconds(59999).Ticks, sample.OffsetTicks);
             },
             today =>
             {
-                Assert.Equal(new DateOnly(2026, 1, 2), today.Date);
+                Assert.Equal(start.AddSeconds(20), today.MinuteStartUtc);
                 Assert.Equal("1", today.UserId);
                 Assert.Equal(2L, today.DanmuCount);
                 Assert.Equal(start.AddMilliseconds(20000), today.FirstInteractionAtUtc);
-                Assert.Equal(2L, today.InteractionsByHour[0]);
-                var sample = Assert.Single(today.DanmuSamples);
-                Assert.Equal(15, sample.Sequence);
-                Assert.Equal(start.AddMilliseconds(20000), sample.OccurredAtUtc);
+                Assert.Equal(new long[] { 15, 16 }, today.DanmuFacts!.Select(fact => fact.Sequence));
+                Assert.Equal(new[] { 0, (int)TimeSpan.FromSeconds(2).Ticks }, today.DanmuFacts!.Select(fact => fact.OffsetTicks));
             });
         var stored = JsonSerializer.Serialize(index);
         Assert.DoesNotContain("private text", stored, StringComparison.Ordinal);

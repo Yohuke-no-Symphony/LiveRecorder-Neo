@@ -16,12 +16,17 @@ public sealed class OperationsAnalyticsReportBuilder
         cancellationToken.ThrowIfCancellationRequested();
 
         var rooms = RequireRooms(input);
-        var aggregation = new OperationsAnalyticsReportAggregation(input, rooms);
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(input.TimeZone);
+        var (fromUtc, toUtc) = OperationsAnalyticsCalendar.RangeUtc(input);
+        var dayStartMinute = input.Query.Parameters?.OperatingDayStartMinute ?? 0;
+        var aggregation = new OperationsAnalyticsReportAggregation(input, rooms, zone);
         var includedSessions = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new PriorityQueue<OperationsAnalyticsReportCursor, DateTime>();
+        var messages = new List<OperationsAnalyticsActivityEvent>();
         var sourceCount = 0;
         var missingSourceCount = 0;
         var coverageGaps = 0;
-        foreach (var source in input.Sources)
+        foreach (var source in input.Sources.OrderBy(source => source.StartedAtUtc).ThenBy(source => source.Id, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!includedSessions.Add(source.SessionId))
@@ -29,10 +34,16 @@ public sealed class OperationsAnalyticsReportBuilder
                 throw new InvalidDataException("A session index appears more than once in the report.");
             }
 
+            var earliestMinute = source.StartedAtUtc is { } start
+                ? new DateTime(start.Ticks - start.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Utc)
+                : DateTime.MinValue;
+            DrainBefore(earliestMinute);
+
             var index = await readIndex(source, cancellationToken);
             if (index.SchemaVersion != OperationsAnalyticsIndex.CURRENT_SCHEMA_VERSION ||
                 index.SessionId != source.SessionId || index.Fingerprint != source.Fingerprint ||
-                index.TimeZone != input.TimeZone || !rooms.TryGetValue(index.RoomId, out var room))
+                index.TimeZone != input.TimeZone || !rooms.TryGetValue(index.RoomId, out var room) ||
+                source.StartedAtUtc is not null && source.StartedAtUtc != index.StartedAtUtc)
             {
                 throw new InvalidDataException("The index does not match the fixed report input.");
             }
@@ -40,15 +51,30 @@ public sealed class OperationsAnalyticsReportBuilder
             sourceCount = checked(sourceCount + index.SourceCount);
             missingSourceCount = checked(missingSourceCount + index.MissingSourceCount);
             coverageGaps = checked(coverageGaps + index.CoverageGaps);
-            foreach (var row in index.Rows)
+            if (index.Rows.Count == 0)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (row.Date >= input.Query.StartDate && row.Date <= input.Query.EndDate)
-                {
-                    aggregation.Add(room, index, row);
-                }
+                continue;
             }
+            if (index.Rows[0].MinuteStartUtc is null && input.Query.Parameters is null && source.StartedAtUtc is null)
+            {
+                foreach (var row in index.Rows)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (row.Date >= input.Query.StartDate && row.Date <= input.Query.EndDate)
+                    {
+                        aggregation.Add(room, index, row, row.Date, null);
+                    }
+                }
+                continue;
+            }
+            var cursor = new OperationsAnalyticsReportCursor(index, room);
+            if (cursor.Minute < earliestMinute)
+            {
+                throw new InvalidDataException("The index contains events before the fixed session start.");
+            }
+            pending.Enqueue(cursor, cursor.Minute);
         }
+        DrainBefore(DateTime.MaxValue);
 
         var coverage = input.Coverage with
         {
@@ -57,6 +83,40 @@ public sealed class OperationsAnalyticsReportBuilder
             CoverageGaps = coverageGaps
         };
         return aggregation.Build(coverage, cancellationToken);
+
+        void DrainBefore(DateTime boundary)
+        {
+            while (pending.TryPeek(out _, out var minute) && minute < boundary)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (minute < fromUtc || minute >= toUtc)
+                {
+                    Advance(pending.Dequeue(), minute);
+                    continue;
+                }
+
+                var date = OperationsAnalyticsCalendar.GetOperatingDate(minute, zone, dayStartMinute);
+                var hour = TimeZoneInfo.ConvertTimeFromUtc(minute, zone).Hour;
+                while (pending.TryPeek(out _, out var nextMinute) && nextMinute == minute)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var cursor = pending.Dequeue();
+                    aggregation.Add(cursor.Room, cursor.Index, cursor.Row, date, hour);
+                    aggregation.AddMinuteMessages(cursor, date, hour, messages, cancellationToken);
+                    Advance(cursor, minute);
+                }
+                aggregation.AddOrderedMessages(messages, cancellationToken);
+                messages.Clear();
+            }
+        }
+
+        void Advance(OperationsAnalyticsReportCursor cursor, DateTime minute)
+        {
+            if (cursor.Advance(minute))
+            {
+                pending.Enqueue(cursor, cursor.Minute);
+            }
+        }
     }
 
     private static Dictionary<long, OperationsAnalyticsRoom> RequireRooms(OperationsAnalyticsReportInput input)

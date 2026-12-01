@@ -1,6 +1,8 @@
 <template>
   <ContentCard :title="title">
     <template v-if="$slots.suffix" #suffix><slot name="suffix"/></template>
+    <div v-if="$slots.controls" class="operations-chart-controls"><slot name="controls"/></div>
+    <p v-if="description" class="text-caption text-medium-emphasis mb-2">{{ description }}</p>
     <EChartSurface v-if="rows.length && option" :option="option" :height="height"
                    :label="t('operationsAnalytics.chartOf', { name: title })" :sankey-focus="sankeyFocus"
                    @width-change="emit('width-change', $event)" @category-zoom="emit('category-zoom', $event)"/>
@@ -30,6 +32,7 @@ const opened = ref(false)
 const emit = defineEmits<{ 'width-change': [width: number]; 'category-zoom': [firstIndex: number] }>()
 withDefaults(defineProps<{
   title: string
+  description?: string
   option?: EChartsCoreOption
   headers: readonly string[]
   rows: readonly DataRow[]
@@ -40,6 +43,19 @@ withDefaults(defineProps<{
 </script>
 
 <style scoped>
+.operations-chart-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-end: 8px;
+}
+
+.operations-chart-controls :slotted(*) {
+  flex: 1 1 12rem;
+  max-width: 24rem;
+  min-width: 0;
+}
+
 .operations-data {
   min-width: 0;
   margin-block-start: 6px;

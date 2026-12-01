@@ -19,6 +19,7 @@ public static class AiExecutionMapper
         return new()
         {
             JobId = job.Id, SessionId = job.SessionId, Purpose = job.Purpose, CreatedAtUtc = job.CreatedAtUtc,
+            InspectionEnabled = job.InspectionEnabled,
             Settings = ToSettings(job.Settings), Snapshot = snapshot, Result = Clone(job.Result), Context = context,
             TokenBudget = job.TokenBudget, State = job.State, ErrorCode = job.ErrorCode, Progress = job.Progress,
             PromptTokens = job.PromptTokens, CompletionTokens = job.CompletionTokens, EstimatedTokens = job.EstimatedTokens,
@@ -31,6 +32,7 @@ public static class AiExecutionMapper
     public static AiAnalysisJob ToJob(AiExecutionState execution) => new()
     {
         Id = execution.JobId, SessionId = execution.SessionId, Purpose = execution.Purpose, CreatedAtUtc = execution.CreatedAtUtc,
+        InspectionEnabled = execution.InspectionEnabled,
         Settings = ToSettings(execution.Settings), Snapshot = Clone(execution.Snapshot), Result = Clone(execution.Result),
         Context = Clone(execution.Context), TokenBudget = execution.TokenBudget, State = execution.State,
         ErrorCode = execution.ErrorCode, Progress = execution.Progress, PromptTokens = execution.PromptTokens,

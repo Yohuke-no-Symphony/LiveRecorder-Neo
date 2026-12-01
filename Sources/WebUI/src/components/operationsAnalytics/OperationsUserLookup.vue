@@ -22,6 +22,7 @@
         <AnalyticsUserIdentity :user-id="detail.uid" :user-name="detail.userName || t('operationsAnalytics.unknownUserName')" show-uid/>
       </div>
       <OperationsSummaryCards :cards="summary" compact/>
+      <OperationsSummaryCards v-if="detail.activity" :cards="activitySummary" compact/>
       <OperationsDataTable :label="t('operationsAnalytics.roomOverview')" :headers="roomHeaders" :rows="roomRows"/>
       <div class="settings-grid">
         <OperationsChartCard :title="t('operationsAnalytics.hourlyActivity')" :rows="hourRows" :option="hourChart" :headers="hourHeaders"/>
@@ -69,6 +70,23 @@ const summary = computed(() => detail.value ? [
     value: formatMoney(detail.value.rooms.reduce((highest, room) => Math.max(highest, room.metrics.observedAmount), 0)) },
   { label: t('operationsAnalytics.observedRevenue'), value: formatMoney(detail.value.metrics.observedAmount) },
 ] : [])
+const activitySummary = computed(() =>
+{
+  const activity = detail.value?.activity
+  if (!activity) { return [] }
+  const label = (key: string, values = {}) => t('operationsAnalytics.activity.' + key, values)
+  const revisitStatus = activity.revisitEligible ? activity.returned ? 'returned' : 'notReturned' : 'revisitUnavailable'
+  const minutes = formatNumber(props.report.query.parameters?.crossRoomWindowMinutes ?? 5)
+  return [
+    { label: label('activeDays'), value: formatNumber(activity.activeDays) },
+    { label: label('activeSessions'), value: formatNumber(activity.activeSessions) },
+    { label: label('revisitRate', { days: formatNumber(props.report.query.parameters?.revisitDays ?? 7) }), value: label(revisitStatus) },
+    { label: label('shortOverlap', { minutes }), value: label(activity.hasShortRoomOverlap ? 'recorded' : 'unrecorded') },
+    { label: label('segments'), value: formatNumber(activity.continuousSegments) },
+    { label: label('longestSpan'), value: activity.continuousSegments
+      ? label('durationMinutes', { minutes: formatNumber(activity.longestContinuousDurationMs / 60000, { maximumFractionDigits: 1 }) }) : '—' },
+  ]
+})
 const roomHeaders = computed(() => [
   t('operationsAnalytics.room'), t('operationsAnalytics.observedRevenue'), t('operationsAnalytics.insights.userRevenueShare'),
   t('views.analytics.ranking.superChatAmount'), t('views.analytics.ranking.giftAmount'), t('views.analytics.ranking.guardAmount'),

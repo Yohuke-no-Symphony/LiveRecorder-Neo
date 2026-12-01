@@ -8,6 +8,10 @@
       <span v-if="scope" class="operations-coverage-range text-body-2 text-medium-emphasis">
         {{ dateRange }}
       </span>
+      <span v-if="observedRange" class="text-caption text-medium-emphasis">{{ observedRange }}</span>
+      <span v-else-if="scope?.parameters" class="text-caption text-medium-emphasis">
+        {{ t('operationsAnalytics.parameters.operatingDayHint', { time: clockTime(scope.parameters.operatingDayStartMinute) }) }}
+      </span>
     </div>
     <ul v-if="scope?.roomIds.length" class="operations-coverage-rooms" :aria-label="t('operationsAnalytics.rooms')" tabindex="0">
       <li v-for="roomId in scope.roomIds" :key="roomId"><OperationsRoomBadge :room="roomIdentity(roomId)"/></li>
@@ -29,11 +33,12 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { OperationsAnalyticsQuery, OperationsAnalyticsReportStatus } from '@/models/operationsAnalytics'
+import { clockTime } from '@/models/operationsAnalyticsParameters'
 import { formatNumber } from '@/utilities/format'
 import ContentCard from '@/components/common/ContentCard.vue'
 import OperationsRoomBadge from './OperationsRoomBadge.vue'
 import OperationsTaskStages from './OperationsTaskStages.vue'
-import { reportingDate, type OperationsRoomIdentity } from './reportDisplay'
+import { reportingDate, reportingTime, type OperationsRoomIdentity } from './reportDisplay'
 
 const props = defineProps<{
   status: OperationsAnalyticsReportStatus
@@ -49,6 +54,16 @@ const stages = computed(() => (props.status.stages ?? []).map(({ errorCode, ...s
 const dateRange = computed(() => props.scope ? t('operationsAnalytics.range', {
   from: reportingDate(props.scope.startDate, locale.value), to: reportingDate(props.scope.endDate, locale.value),
 }) : '')
+const observedRange = computed(() =>
+{
+  const report = props.status.report
+  if (!report?.fromUtc || !report.toUtc) { return '' }
+  return t('operationsAnalytics.parameters.observedRange', {
+    from: reportingTime(report.fromUtc, locale.value, report.timeZone),
+    to: reportingTime(report.toUtc, locale.value, report.timeZone),
+    zone: report.timeZone,
+  })
+})
 const metrics = computed(() =>
 {
   const coverage = props.status.coverage

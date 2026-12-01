@@ -13,27 +13,11 @@
         <span class="text-caption text-medium-emphasis">{{ t('operationsAnalytics.rankings.matches', { count: formatNumber(result.total) }) }}</span>
       </template>
       <form class="ranking-filters" @submit.prevent="apply">
-        <v-select v-model="rankBy" :items="rankingOptions" :label="t('operationsAnalytics.rankings.order')"
-                  density="compact" hide-details/>
-        <v-text-field v-model="maxRank" type="number" min="1" step="1" :label="t('operationsAnalytics.rankings.maxRank')"
-                      density="compact" hide-details/>
-        <v-text-field v-model="minRevenue" type="number" min="0" step="any" :label="t('operationsAnalytics.rankings.minRevenue')"
-                      density="compact" hide-details/>
-        <v-text-field v-model="minRevenueShare" type="number" min="0" max="100" step="any" suffix="%"
-                      :label="t('operationsAnalytics.rankings.minRevenueShare')" density="compact" hide-details/>
-        <v-text-field v-model="minInteractions" type="number" min="0" step="1"
-                      :label="t('operationsAnalytics.rankings.minInteractions')" density="compact" hide-details/>
-        <v-autocomplete v-if="roomOptions.length > 1" v-model="roomId" :items="roomOptions" item-value="id"
-                        :label="t('operationsAnalytics.room')" density="compact" hide-details clearable>
-          <template #item="{ props: itemProps, item }">
-            <v-list-item v-bind="itemProps" :title="undefined">
-              <template #title><OperationsRoomBadge :room="item.room"/></template>
-            </v-list-item>
-          </template>
-          <template #selection="{ item }"><OperationsRoomBadge :room="item.room"/></template>
-        </v-autocomplete>
+        <OperationsRankingFields v-model="draft" :room-options="roomOptions"/>
         <CardActions embedded>
-          <v-btn type="submit" color="primary" size="small">{{ t('operationsAnalytics.rankings.apply') }}</v-btn>
+          <v-btn type="submit" color="primary" size="small" :disabled="!isValidOperationsAnalyticsRanking(draft)">
+            {{ t('operationsAnalytics.rankings.apply') }}
+          </v-btn>
         </CardActions>
       </form>
       <v-alert v-if="error" type="error" role="alert" class="mb-3">
@@ -99,9 +83,11 @@ import ContentCard from '@/components/common/ContentCard.vue'
 import CardActions from '@/components/common/CardActions.vue'
 import type { OperationsAnalyticsRankBy, OperationsAnalyticsRankingItem, OperationsAnalyticsRankingPage,
   OperationsAnalyticsRankingQuery, OperationsAnalyticsReport, OperationsAnalyticsValueInsights } from '@/models/operationsAnalytics'
+import { isValidOperationsAnalyticsRanking } from '@/models/operationsAnalyticsParameters'
 import { formatMoney, formatNumber } from '@/utilities/format'
 import OperationsDataTable from './OperationsDataTable.vue'
 import OperationsRoomBadge from './OperationsRoomBadge.vue'
+import OperationsRankingFields from './OperationsRankingFields.vue'
 import { percent, type OperationsRoomIdentity } from './reportDisplay'
 
 const props = defineProps<{ report: OperationsAnalyticsReport; roomIdentity: (id: string) => OperationsRoomIdentity }>()
@@ -111,20 +97,13 @@ const emit = defineEmits<{
   unavailable: []
 }>()
 const { t } = useI18n()
-const ranks: OperationsAnalyticsRankBy[] = ['Revenue', 'Interactions', 'Rooms', 'SuperChat', 'Gifts', 'Guard']
-const rankingOptions = computed(() => ranks.map(value => ({ title: t('operationsAnalytics.rankings.metrics.' + value), value })))
-const roomOptions = computed(() => props.report.query.roomIds.map(id =>
+const roomOptions = computed(() => props.report.query.roomIds.length < 2 ? [] : props.report.query.roomIds.map(id =>
 {
   const room = props.roomIdentity(id)
   return { id, room, title: room.name }
 }))
-const rankBy = ref<OperationsAnalyticsRankBy>('Revenue')
-const roomId = ref<string | null>(null)
-const maxRank = ref('')
-const minRevenue = ref('')
-const minRevenueShare = ref('')
-const minInteractions = ref('')
-const filters = shallowRef<Omit<OperationsAnalyticsRankingQuery, 'page'>>({ rankBy: 'Revenue' })
+const draft = ref(initialRanking())
+const filters = shallowRef(initialRanking())
 const selectedMetric = ref<OperationsAnalyticsRankBy>('Revenue')
 const showRankMetric = computed(() => selectedMetric.value !== 'Revenue' && selectedMetric.value !== 'Interactions')
 const page = ref(1)
@@ -140,24 +119,17 @@ const percentileRows = computed(() => (result.value?.percentiles ?? []).map(item
     item.metric === 'Revenue' ? formatMoney(value) : formatNumber(value)),
 ]))
 
-function optionalNumber(value: string): number | undefined
+function initialRanking(): OperationsAnalyticsRankingQuery
 {
-  const number = Number(value)
-  return value.trim() && Number.isFinite(number) ? number : undefined
+  const ranking = props.report.query.parameters?.initialRanking
+  return { rankBy: 'Revenue', ...ranking, page: 1 }
 }
 
 function apply(): void
 {
-  const minimumShare = optionalNumber(minRevenueShare.value)
+  if (!isValidOperationsAnalyticsRanking(draft.value)) { return }
   page.value = 1
-  filters.value = {
-    rankBy: rankBy.value,
-    maxRank: optionalNumber(maxRank.value),
-    minRevenue: optionalNumber(minRevenue.value),
-    minRevenueShare: minimumShare === undefined ? undefined : minimumShare / 100,
-    minInteractions: optionalNumber(minInteractions.value),
-    roomId: roomId.value ?? undefined,
-  }
+  filters.value = { ...draft.value }
 }
 
 function metricValue(item: OperationsAnalyticsRankingItem, metric: OperationsAnalyticsRankBy): string
@@ -214,11 +186,14 @@ async function load(): Promise<void>
   }
 }
 
-watch([() => props.report.reportId, filters, page], ([reportId], previous) =>
+watch(() => props.report.reportId, () =>
 {
-  if (reportId !== previous[0]) { result.value = undefined }
-  void load()
-}, { immediate: true })
+  result.value = undefined
+  draft.value = initialRanking()
+  filters.value = initialRanking()
+  page.value = 1
+})
+watch([filters, page], () => { void load() }, { immediate: true })
 onScopeDispose(() => controller?.abort())
 </script>
 
@@ -234,11 +209,6 @@ onScopeDispose(() => controller?.abort())
   align-items: center;
   gap: 8px;
   margin-block-end: 12px;
-}
-
-.ranking-filters > :not(.card-actions) {
-  flex: 1 1 7.5rem;
-  min-width: 0;
 }
 
 .ranking-room-list {

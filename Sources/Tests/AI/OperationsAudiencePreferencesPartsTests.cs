@@ -30,6 +30,23 @@ public sealed class OperationsAudiencePreferencesPartsTests
     }
 
     [Fact]
+    public void RoutesActivityEvidenceToRoomTimeAndPaymentWithoutChangingTopicSamples()
+    {
+        var metrics = Enumerable.Range(1, 8).Select(index => new AiAudienceEvidence { Id = $"m{index}", Kind = "Metrics" });
+        var input = new AiAudiencePreferencesInput
+        {
+            Evidence = [.. metrics, new() { Id = "d1", Kind = "Danmu" }], ArchiveSources = []
+        };
+
+        var parts = OperationsAudiencePreferencesParts.Plan(input);
+
+        Assert.Equal(new[] { "m1", "m2", "m5", "m6" }, parts[0].Evidence.Select(evidence => evidence.Id));
+        Assert.Equal(new[] { "m1", "m3", "m7" }, parts[1].Evidence.Select(evidence => evidence.Id));
+        Assert.Equal(new[] { "m1", "m4", "m8" }, parts[2].Evidence.Select(evidence => evidence.Id));
+        Assert.Equal(new[] { "m1", "d1" }, parts[3].Evidence.Select(evidence => evidence.Id));
+    }
+
+    [Fact]
     public void DeduplicatesFindingsAndKeepsTheGlobalEvidence()
     {
         var input = new AiAudiencePreferencesInput

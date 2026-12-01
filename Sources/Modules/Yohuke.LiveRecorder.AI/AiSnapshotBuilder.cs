@@ -111,19 +111,7 @@ public sealed class AiSnapshotBuilder
             }).ToArray();
             var report = (await new AnalyticsProjectionEngine().BuildAsync(sources,
                 new() { FixedEndMs = manifest.DurationMs, TranslationPattern = pattern }, cancellationToken)).Report;
-            var translations = report.Translations.Buckets.ToDictionary(bucket => bucket.OffsetMs, bucket => bucket.Count);
-            var buckets = report.Buckets.ToDictionary(bucket => bucket.OffsetMs);
-            snapshot.Buckets = buckets.Keys.Union(translations.Keys).Order().Select(offset =>
-            {
-                var bucket = buckets.GetValueOrDefault(offset);
-                return new AiMetricBucket
-                {
-                    OffsetMs = offset, DurationMs = bucket?.DurationMs ?? Math.Min(60000, manifest.DurationMs - offset),
-                    DanmuCount = bucket?.DanmuCount ?? 0, TranslationCount = translations.GetValueOrDefault(offset),
-                    SuperChatCount = bucket?.SuperChatCount ?? 0, SuperChatAmount = bucket?.SuperChatAmount ?? 0,
-                    OnlineAverage = bucket?.OnlineAverage, OnlinePeak = bucket?.OnlinePeak, OnlineObservedMs = bucket?.OnlineObservedMs ?? 0
-                };
-            }).ToList();
+            snapshot.Buckets = AiMetricProjection.Project(report, execution.InspectionEnabled && execution.Purpose == AiJobPurposes.ANALYSIS);
             snapshot.OnlineAverage = report.Online.Average;
             snapshot.OnlinePeak = report.Online.Peak;
             snapshot.OnlineObservedMs = report.Online.ObservedMs;
