@@ -444,7 +444,7 @@ public sealed class OperationsAnalyticsReportService
         OperationsAnalyticsReport? report = null) =>
         new(job.Id, status, progress, report?.Coverage ?? job.ReportCoverage, report, job.ErrorCode, job.ReportQuery, job.ReportRooms)
         {
-            Stages = OperationsAnalyticsStages.Public(job.Stages)
+            Stages = OperationsAnalyticsStages.Public(job)
         };
 
     private async Task<OperationsAnalyticsReport> ReadReportAsync(OperationsAnalyticsJob job, CancellationToken cancellationToken)

@@ -7,15 +7,6 @@ namespace Yohuke.LiveRecorder.Analytics.Worker.Execution;
 
 internal sealed class AnalyticsJobExecution : IDisposable
 {
-    private static readonly WorkerStageDefinition[] IndexStages =
-    [
-        new("Preparing", 0, 0.05), new("Downloading", 0.05, 0.35), new("Indexing", 0.35, 0.75),
-        new("Uploading", 0.75, 0.98), new("Reporting", 0.98, 1)
-    ];
-    private static readonly WorkerStageDefinition[] ReportStages =
-    [
-        new("Preparing", 0, 0.05), new("Aggregating", 0.05, 0.75), new("Uploading", 0.75, 0.98), new("Reporting", 0.98, 1)
-    ];
     private readonly CancellationTokenSource cancellation;
     private readonly WorkerStageDefinition[] definitions;
     private readonly AnalyticsStageContext stages;
@@ -27,7 +18,8 @@ internal sealed class AnalyticsJobExecution : IDisposable
         Lease = new() { JobId = assignment.JobId, Attempt = assignment.Attempt, LeaseToken = assignment.LeaseToken };
         cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         Renew(90);
-        definitions = assignment.Kind == OperationsAnalyticsAssignment.BUILD_REPORT ? ReportStages : IndexStages;
+        definitions = OperationsAnalyticsAssignment.GetStageDefinitions(assignment.Kind)
+            .Select(stage => new WorkerStageDefinition(stage.Id, stage.StartProgress, stage.EndProgress)).ToArray();
         stages = new(Publish);
         stages.Initialize(definitions);
         progress = new()
@@ -60,8 +52,9 @@ internal sealed class AnalyticsJobExecution : IDisposable
     internal bool IsTransferStage()
     {
         var snapshot = Volatile.Read(ref progress);
-        return snapshot.Stage is "Preparing" or "Downloading" or "Uploading" or "Reporting"
-            || snapshot.Stage == "Aggregating" && snapshot.Stages.Any(stage => stage.Id == snapshot.Stage && stage.Substate == "Downloading");
+        return snapshot.Stage is "Preparing" or "Uploading" or "Reporting"
+            || snapshot.Stage == "Downloading" && (Assignment.Kind != OperationsAnalyticsAssignment.BUILD_REPORT
+                || snapshot.Stages.Any(stage => stage.Id == "Downloading" && stage.Substate == "Downloading"));
     }
 
     internal List<WorkerStageSnapshot> FailStage(string errorCode)

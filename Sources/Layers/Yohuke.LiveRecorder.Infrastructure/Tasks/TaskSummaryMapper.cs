@@ -5,6 +5,7 @@ using Yohuke.LiveRecorder.Application.AI;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Application.Tasks;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
 
@@ -139,8 +140,9 @@ internal static class TaskSummaryMapper
     private static IReadOnlyList<TaskStageSummary> WorkerStages(BsonDocument row, BsonDocument data)
     {
         var state = Text(row, "State") ?? "Queued";
+        var isAnalytics = Text(row, "Kind") == "analytics";
         if (data.TryGetValue("Stages", out var raw) && raw is BsonArray snapshots && snapshots.Count > 0
-            && (state == "Queued" || snapshots.OfType<BsonDocument>().Any(stage => Text(stage, "State") is not (null or "Pending"))))
+            && (state == "Queued" || isAnalytics || snapshots.OfType<BsonDocument>().Any(stage => Text(stage, "State") is not (null or "Pending"))))
         {
             var encoder = Text(data, "Encoder");
             return snapshots.OfType<BsonDocument>().Select(value => BsonSerializer.Deserialize<WorkerStageSnapshot>(value)).Select(stage => FromWorkerSnapshot(stage) with
@@ -152,6 +154,14 @@ internal static class TaskSummaryMapper
         if (state == "Queued")
         {
             return [];
+        }
+        if (isAnalytics && Text(row, "Type") is { } type)
+        {
+            var initial = OperationsAnalyticsStages.Initial(type, state, Text(data, "Stage"));
+            if (initial.Count > 0)
+            {
+                return initial.Select(FromWorkerSnapshot).ToArray();
+            }
         }
         var activity = data.GetValue("Activity", BsonNull.Value) is BsonDocument document
             ? BsonSerializer.Deserialize<WorkerJobActivity>(document) : null;

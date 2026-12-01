@@ -10,7 +10,7 @@ namespace Yohuke.LiveRecorder.Analytics.Worker.Execution;
 internal sealed class AnalyticsReportExecution(AnalyticsExecutionTransport transport, AnalyticsWorkspace workspace)
 {
     private const string REPORT_FILE = "report.zip";
-    private const double READ_PROGRESS_PERCENT = 90;
+    private const double AGGREGATION_PROGRESS_PERCENT = 90;
 
     internal async Task RunAsync(AnalyticsJobExecution job, AnalyticsWorkerConfiguration settings)
     {
@@ -25,11 +25,11 @@ internal sealed class AnalyticsReportExecution(AnalyticsExecutionTransport trans
 
         using var directory = workspace.Open(settings, 0);
         var path = Path.Combine(directory.DirectoryPath, "source.json");
-        var filesRead = 0;
+        var filesDownloaded = 0;
         job.FinishStage();
-        job.StartStage("Aggregating");
+        job.StartStage(input.Sources.Length == 0 ? "Aggregating" : "Downloading");
         var result = await new OperationsAnalyticsReportBuilder().BuildAsync(input, ReadIndexAsync, cancellationToken);
-        job.ReportStage(READ_PROGRESS_PERCENT);
+        job.ReportStage(AGGREGATION_PROGRESS_PERCENT);
         await AnalyticsReportArtifact.WriteAsync(result, Path.Combine(directory.DirectoryPath, REPORT_FILE), directory, cancellationToken);
         job.FinishStage();
         await transport.PublishAsync(job, directory.DirectoryPath, REPORT_FILE, settings.UploadBytesPerSecond);
@@ -38,15 +38,21 @@ internal sealed class AnalyticsReportExecution(AnalyticsExecutionTransport trans
         {
             directory.Reserve(source.Length);
             var received = 0L;
-            job.ReportStage(READ_PROGRESS_PERCENT * filesRead / input.Sources.Length, substate: "Downloading");
+            job.ReportStage(100d * filesDownloaded / input.Sources.Length, substate: "Downloading");
             await transport.DownloadReportSourceAsync(job.Lease, source, path, settings.DownloadBytesPerSecond, count =>
             {
                 received += count;
                 directory.Written(count);
-                var fraction = filesRead + 0.65 * received / source.Length;
-                job.ReportStage(READ_PROGRESS_PERCENT * fraction / input.Sources.Length, substate: "Downloading");
+                var fraction = filesDownloaded + received / (double)source.Length;
+                job.ReportStage(100d * fraction / input.Sources.Length, substate: "Downloading");
             }, token);
-            job.ReportStage(READ_PROGRESS_PERCENT * (filesRead + 0.65) / input.Sources.Length);
+            filesDownloaded++;
+            job.ReportStage(100d * filesDownloaded / input.Sources.Length);
+            if (filesDownloaded == input.Sources.Length)
+            {
+                job.FinishStage();
+                job.StartStage("Aggregating");
+            }
             OperationsAnalyticsIndex index;
             await using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536,
                 FileOptions.Asynchronous | FileOptions.SequentialScan))
@@ -56,7 +62,6 @@ internal sealed class AnalyticsReportExecution(AnalyticsExecutionTransport trans
             }
             File.Delete(path);
             directory.ReleaseInputs(source.Length);
-            filesRead++;
             return index;
         }
     }

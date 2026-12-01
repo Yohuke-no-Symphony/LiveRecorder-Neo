@@ -1,4 +1,5 @@
 using Yohuke.LiveRecorder.Analytics.Contracts;
+using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
 
@@ -6,6 +7,11 @@ namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 
 internal static class OperationsAnalyticsStages
 {
+    internal static IReadOnlyList<WorkerStageSnapshot> Initial(string kind, string state, string? stage) =>
+        state == "Running" && stage == "Preparing"
+            ? OperationsAnalyticsAssignment.GetStageDefinitions(kind).Select(definition => new WorkerStageSnapshot { Id = definition.Id }).ToArray()
+            : [];
+
     internal static List<WorkerStageSnapshot> ReadCompletion(IReadOnlyList<OperationsAnalyticsStage>? stages)
     {
         if (stages is not { Count: > 0 and <= 32 } || stages.Any(stage => stage is null))
@@ -33,7 +39,10 @@ internal static class OperationsAnalyticsStages
             _ => stage
         }).ToList();
 
-    internal static IReadOnlyList<OperationsAnalyticsStage>? Public(IReadOnlyList<WorkerStageSnapshot> stages) =>
-        stages.Count == 0 ? null : stages.Select(stage => new OperationsAnalyticsStage(stage.Id, stage.State, stage.Progress,
+    internal static IReadOnlyList<OperationsAnalyticsStage>? Public(OperationsAnalyticsJob job)
+    {
+        var stages = job.Stages.Count > 0 ? job.Stages : Initial(job.Kind, job.State, job.Stage);
+        return stages.Count == 0 ? null : stages.Select(stage => new OperationsAnalyticsStage(stage.Id, stage.State, stage.Progress,
             stage.StartedAtUtc, stage.FinishedAtUtc, stage.ElapsedMs, stage.ErrorCode)).ToArray();
+    }
 }

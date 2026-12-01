@@ -139,7 +139,7 @@ public sealed class OperationsAnalyticsScheduler
             TranscodeWorkerService.RequireControlConnection(connectionIsCurrent);
             var token = TranscodeWorkerService.NewSecret();
             var job = await Jobs.FindOneAndUpdateAsync(available,
-                Updates.Set(value => value.State, "Running").Set(value => value.Stage, "Downloading")
+                Updates.Set(value => value.State, "Running").Set(value => value.Stage, "Preparing")
                     .Set(value => value.Stages, [])
                     .Set(value => value.WorkerId, worker.Id).Set(value => value.WorkerCredentialHash, worker.SecretHash)
                     .Set(value => value.LeaseUntilUtc, now.AddSeconds(LEASE_SECONDS)).Set(value => value.LastProgressAtUtc, now)

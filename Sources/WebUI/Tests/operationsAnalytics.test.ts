@@ -164,18 +164,30 @@ describe('运营分析报表', () =>
   it('展示报表步骤及耗时，缺少步骤时保留整体进度', async () =>
   {
     const running = status('running', 'Running')
+    const stageIds = ['Preparing', 'Downloading', 'Aggregating', 'Uploading', 'Reporting']
     const wrapper = mount(OperationsArchiveCoverage, {
       props: { status: { ...running, stages: [
         { id: 'Preparing', state: 'Completed', progress: 100, elapsedMs: 2000 },
-        { id: 'Aggregating', state: 'Running', progress: 63 },
+        { id: 'Downloading', state: 'Running', progress: 40 },
+        { id: 'Aggregating', state: 'Pending' },
         { id: 'Uploading', state: 'Pending' },
         { id: 'Reporting', state: 'Pending' },
       ] }, pending: true, roomIdentity: id => ({ name: id }) },
       global: { plugins: [i18n], stubs: stageStubs },
     })
     mounted.push(wrapper)
-    expect(wrapper.findAll('button[data-stage-id]').map(stage => stage.attributes('data-stage-id')))
-      .toEqual(['Preparing', 'Aggregating', 'Uploading', 'Reporting'])
+    const stages = wrapper.get('ol.task-stages')
+    expect(stages.findAll('button[data-stage-id]').map(stage => stage.attributes('data-stage-id'))).toEqual(stageIds)
+    expect(stages.get('[data-stage-id="Downloading"]').attributes('aria-label')).toContain('下载 · 运行中 · 40%')
+
+    await wrapper.setProps({ status: { ...running, stages: [
+      { id: 'Preparing', state: 'Completed', progress: 100, elapsedMs: 2000 },
+      { id: 'Downloading', state: 'Completed', progress: 100 },
+      { id: 'Aggregating', state: 'Running', progress: 63 },
+      { id: 'Uploading', state: 'Pending' },
+      { id: 'Reporting', state: 'Pending' },
+    ] } })
+    expect(stages.findAll('button[data-stage-id]').map(stage => stage.attributes('data-stage-id'))).toEqual(stageIds)
     expect(wrapper.get('[data-stage-id="Aggregating"]').attributes('aria-label')).toContain('读取与汇总 · 运行中 · 63%')
     expect(wrapper.text()).toContain('校验并发布')
     expect(wrapper.find('v-progress-linear-stub').exists()).toBe(false)

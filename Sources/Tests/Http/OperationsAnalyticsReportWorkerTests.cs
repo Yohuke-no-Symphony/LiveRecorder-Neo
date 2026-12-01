@@ -26,6 +26,7 @@ public sealed class OperationsAnalyticsReportWorkerTests
     {
         var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         using var staged = new MemoryStream();
+        using var job = CreateJob();
         OperationsAnalyticsIndexUpload? published = null;
         var (input, indexes) = CreateInput();
         var sources = new List<string>();
@@ -43,6 +44,15 @@ public sealed class OperationsAnalyticsReportWorkerTests
                 if (path.Contains("/report-sources/", StringComparison.Ordinal))
                 {
                     Assert.Empty(Directory.EnumerateFiles(directory, "source.json", SearchOption.AllDirectories));
+                    var downloading = job.Snapshot();
+                    Assert.Equal("Downloading", downloading.Stage);
+                    Assert.Equal(new[] { "Preparing", "Downloading", "Aggregating", "Uploading", "Reporting" },
+                        downloading.Stages.Select(stage => stage.Id));
+                    Assert.Equal("Completed", downloading.Stages[0].State);
+                    Assert.Equal("Running", downloading.Stages[1].State);
+                    Assert.Equal(100d * sources.Count / input.Sources.Length, downloading.Stages[1].Progress, precision: 6);
+                    Assert.Equal("Pending", downloading.Stages[2].State);
+                    Assert.True(job.IsTransferStage());
                     var id = path.Split('/')[^1];
                     sources.Add(id);
                     return new(HttpStatusCode.OK) { Content = new ByteArrayContent(indexes[id]) };
@@ -63,15 +73,15 @@ public sealed class OperationsAnalyticsReportWorkerTests
                 published = await request.Content!.ReadFromJsonAsync<OperationsAnalyticsIndexUpload>(WorkerProtocol.JsonOptions, token);
                 return new(HttpStatusCode.NoContent);
             });
-            var completed = await RunAsync(handler, directory);
+            var completed = await RunAsync(handler, directory, job);
             Assert.Equal(input.Sources.Select(source => source.Id), sources);
             Assert.NotNull(published);
             Assert.Equal(REPORT_FINGERPRINT, published.Fingerprint);
             Assert.Equal(staged.Length, published.Length);
             Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(staged.ToArray())), published.Sha256);
             var stages = Assert.IsAssignableFrom<IReadOnlyList<OperationsAnalyticsStage>>(published.Stages);
-            Assert.Equal(new[] { "Preparing", "Aggregating", "Uploading", "Reporting" }, stages.Select(stage => stage.Id));
-            Assert.All(stages.Take(3), stage =>
+            Assert.Equal(new[] { "Preparing", "Downloading", "Aggregating", "Uploading", "Reporting" }, stages.Select(stage => stage.Id));
+            Assert.All(stages.Take(4), stage =>
             {
                 Assert.Equal("Completed", stage.State);
                 Assert.Equal(100, stage.Progress);
@@ -79,9 +89,10 @@ public sealed class OperationsAnalyticsReportWorkerTests
                 Assert.NotNull(stage.FinishedAtUtc);
                 Assert.True(stage.ElapsedMs >= 0);
             });
-            Assert.Equal("Running", stages[3].State);
-            Assert.NotNull(stages[3].StartedAtUtc);
-            Assert.Null(stages[3].FinishedAtUtc);
+            Assert.True(stages[1].FinishedAtUtc!.Value <= stages[2].StartedAtUtc!.Value);
+            Assert.Equal("Running", stages[4].State);
+            Assert.NotNull(stages[4].StartedAtUtc);
+            Assert.Null(stages[4].FinishedAtUtc);
             Assert.Equal(1, completed.Progress);
             Assert.All(completed.Stages, stage => Assert.Equal("Completed", stage.State));
             staged.Position = 0;
@@ -112,6 +123,7 @@ public sealed class OperationsAnalyticsReportWorkerTests
     public async Task RejectsDifferentIndexContent()
     {
         var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var job = CreateJob();
         var (input, indexes) = CreateInput();
         var first = input.Sources[0];
         input.Sources[0] = first with { Sha256 = new string('0', 64) };
@@ -132,7 +144,9 @@ public sealed class OperationsAnalyticsReportWorkerTests
                 }
                 return Task.FromResult(response);
             });
-            await Assert.ThrowsAsync<InvalidDataException>(() => RunAsync(handler, directory));
+            await Assert.ThrowsAsync<InvalidDataException>(() => RunAsync(handler, directory, job));
+            var failed = Assert.Single(job.FailStage("OPERATIONS_ANALYTICS_WORKER_FAILED"), stage => stage.State == "Failed");
+            Assert.Equal("Downloading", failed.Id);
             Assert.Empty(Directory.EnumerateFiles(directory, "source.json", SearchOption.AllDirectories));
         }
         finally
@@ -170,14 +184,15 @@ public sealed class OperationsAnalyticsReportWorkerTests
         Assert.Equal("OPERATIONS_ANALYTICS_WORKER_FAILED", failed.ErrorCode);
     }
 
-    private static async Task<WorkerJobProgress> RunAsync(HttpMessageHandler handler, string directory)
+    private static AnalyticsJobExecution CreateJob() => new(new()
+    {
+        Kind = OperationsAnalyticsAssignment.BUILD_REPORT, JobId = REPORT_ID, Attempt = 1, LeaseToken = "lease", Fingerprint = REPORT_FINGERPRINT
+    }, CancellationToken.None);
+
+    private static async Task<WorkerJobProgress> RunAsync(HttpMessageHandler handler, string directory, AnalyticsJobExecution job)
     {
         using var workspace = new AnalyticsWorkspace("test", _ => { });
         using var transport = new AnalyticsExecutionTransport(new() { ApiBaseUrl = "http://127.0.0.1", WorkerId = "test", Secret = "test" }, handler);
-        using var job = new AnalyticsJobExecution(new()
-        {
-            Kind = OperationsAnalyticsAssignment.BUILD_REPORT, JobId = REPORT_ID, Attempt = 1, LeaseToken = "lease", Fingerprint = REPORT_FINGERPRINT
-        }, CancellationToken.None);
         await new AnalyticsReportExecution(transport, workspace).RunAsync(job, new() { TempDirectory = directory, MinimumFreeBytes = 0 });
         return job.Snapshot();
     }

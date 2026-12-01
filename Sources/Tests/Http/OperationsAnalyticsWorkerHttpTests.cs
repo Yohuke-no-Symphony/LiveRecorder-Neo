@@ -10,6 +10,7 @@ using MongoDB.Driver;
 using Xunit;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Analytics.Worker.Hosting;
+using Yohuke.LiveRecorder.Application.Tasks;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Files;
@@ -87,7 +88,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             var reportPath = "/api/operations-analytics/reports/" + id;
             var completedReport = await WaitForReportAsync(fixture.Admin, reportPath, logs, timeout.Token);
             var report = completedReport.Report!;
-            Assert.Equal(new[] { "Preparing", "Aggregating", "Uploading", "Reporting" }, completedReport.Stages!.Select(stage => stage.Id));
+            Assert.Equal(new[] { "Preparing", "Downloading", "Aggregating", "Uploading", "Reporting" }, completedReport.Stages!.Select(stage => stage.Id));
             Assert.All(completedReport.Stages!, stage =>
             {
                 Assert.Equal("Completed", stage.State);
@@ -226,6 +227,11 @@ public sealed class OperationsAnalyticsWorkerHttpTests
         Assert.Empty(incompatible.AnalyticsAssignments);
         var first = await ClaimAsync(coordinator, oldWorker);
         Assert.Equal(session.Id, first.JobId);
+        await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        var assigned = await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>($"/api/admin/worker-tasks/analytics/{session.Id}");
+        Assert.NotNull(assigned);
+        Assert.Equal(new[] { "Preparing", "Downloading", "Indexing", "Uploading", "Reporting" }, assigned.Stages.Select(stage => stage.Id));
+        Assert.All(assigned.Stages, stage => Assert.Equal("Pending", stage.State));
 
         using (var sourceRequest = Request(HttpMethod.Get, "sources/0", first, oldWorker, oldSecret))
         {
