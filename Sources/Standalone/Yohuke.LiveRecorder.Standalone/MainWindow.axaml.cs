@@ -12,6 +12,7 @@ internal partial class MainWindow : Window
 {
     private readonly DesktopRuntime runtime = new();
     private readonly DesktopUpdates updates = new();
+    private readonly DesktopClosePreferences closePreferences = new();
     private readonly SemaphoreSlim operation = new(1);
     private readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(1) };
     private readonly DispatcherTimer healthTimer = new() { Interval = TimeSpan.FromSeconds(5) };
@@ -19,6 +20,7 @@ internal partial class MainWindow : Window
     private DesktopBrowser? browser;
     private Task pendingExports = Task.CompletedTask;
     private SettingsWindow? settings;
+    private CloseChoiceWindow? closeChoice;
     private bool closing;
     private string? requestedConfig;
     private StandaloneNetwork? requestedNetwork;
@@ -54,6 +56,7 @@ internal partial class MainWindow : Window
 
     private async void OnOpened(object? sender, EventArgs args)
     {
+        Opened -= OnOpened;
         updateTimer.Start();
         healthTimer.Start();
         _ = updates.CheckAsync(false);
@@ -477,7 +480,7 @@ internal partial class MainWindow : Window
         }
         try
         {
-            settings = new(this, runtime, updates, page);
+            settings = new(this, runtime, updates, closePreferences, page);
             await settings.ShowDialog(this);
         }
         catch (Exception error)
@@ -503,39 +506,118 @@ internal partial class MainWindow : Window
             return;
         }
         args.Cancel = true;
+        if (args.CloseReason is WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown || !IsVisible)
+        {
+            await RequestExitAsync();
+            return;
+        }
         if (closing)
         {
             return;
         }
-        closing = true;
-        updateTimer.Stop();
-        healthTimer.Stop();
-        if (settings is not null)
+        if (closeChoice is not null || OwnedWindows.Any(child => child.IsVisible))
         {
-            await settings.FinishBeforeShutdownAsync();
+            RestoreFromTray();
+            return;
         }
-        DropBrowser();
-        ShowProgress("正在关闭夜半录播");
-        await operation.WaitAsync();
         try
         {
-            await pendingExports;
-            await Task.Run(async () =>
+            DesktopCloseBehavior? choice = closePreferences.Behavior;
+            if (choice == DesktopCloseBehavior.Ask)
             {
-                await runtime.StopAsync();
-                await runtime.DisposeAsync();
-            });
+                closeChoice = new CloseChoiceWindow();
+                try
+                {
+                    choice = await closeChoice.ShowDialog<DesktopCloseBehavior?>(this);
+                }
+                finally
+                {
+                    closeChoice = null;
+                }
+            }
+            if (choice == DesktopCloseBehavior.MinimizeToTray && !closing)
+            {
+                Hide();
+            }
+            else if (choice == DesktopCloseBehavior.Exit)
+            {
+                await RequestExitAsync();
+            }
+        }
+        catch (Exception error)
+        {
+            ShowNotice(error.Message);
+        }
+    }
+
+    internal void RestoreFromTray()
+    {
+        if (HasStopped)
+        {
+            return;
+        }
+        if (!IsVisible)
+        {
+            Show();
+        }
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+        Window target = this;
+        while (target.OwnedWindows.LastOrDefault(child => child.IsVisible) is { } dialog)
+        {
+            target = dialog;
+        }
+        target.Activate();
+    }
+
+    internal async Task RequestExitAsync()
+    {
+        if (closing || HasStopped)
+        {
+            return;
+        }
+        closing = true;
+        try
+        {
+            closeChoice?.Close();
+            if (settings is not null)
+            {
+                await settings.FinishBeforeShutdownAsync();
+            }
+            updateTimer.Stop();
+            healthTimer.Stop();
+            DropBrowser();
+            ShowProgress("正在关闭夜半录播");
+            if (!IsVisible)
+            {
+                RestoreFromTray();
+            }
+            await operation.WaitAsync();
+            try
+            {
+                await pendingExports;
+                await Task.Run(async () =>
+                {
+                    await runtime.StopAsync();
+                    await runtime.DisposeAsync();
+                });
+            }
+            finally
+            {
+                operation.Release();
+            }
             HasStopped = true;
         }
         catch (Exception error)
         {
             closing = false;
+            updateTimer.Start();
+            healthTimer.Start();
+            RestoreFromTray();
             ShowSetupError(error);
             return;
-        }
-        finally
-        {
-            operation.Release();
         }
         Close();
     }

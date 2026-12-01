@@ -20,6 +20,7 @@ internal partial class SettingsWindow : Window
     private readonly MainWindow owner;
     private readonly DesktopRuntime runtime;
     private readonly DesktopUpdates updates;
+    private readonly DesktopClosePreferences closePreferences;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(4) };
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource? scan;
@@ -33,11 +34,12 @@ internal partial class SettingsWindow : Window
     private readonly Dictionary<string, WorkerStatusRow> workerRows = new(StringComparer.OrdinalIgnoreCase);
     private TaskCompletionSource? currentAction;
 
-    internal SettingsWindow(MainWindow owner, DesktopRuntime runtime, DesktopUpdates updates, int page)
+    internal SettingsWindow(MainWindow owner, DesktopRuntime runtime, DesktopUpdates updates, DesktopClosePreferences closePreferences, int page)
     {
         this.owner = owner;
         this.runtime = runtime;
         this.updates = updates;
+        this.closePreferences = closePreferences;
         InitializeComponent();
         RequestedThemeVariant = owner.RequestedThemeVariant;
         Tabs.AddHandler(KeyDownEvent, NavigateTab, RoutingStrategies.Tunnel);
@@ -138,6 +140,7 @@ internal partial class SettingsWindow : Window
                     await ReadWorkersAsync();
                     break;
                 case 4:
+                    DisplayCloseBehavior();
                     DisplayUpdates();
                     break;
             }
@@ -600,6 +603,34 @@ internal partial class SettingsWindow : Window
             if (!closed)
             {
                 DisplayUpdates();
+            }
+        });
+    }
+
+    private void DisplayCloseBehavior()
+    {
+        CloseBehaviorInput.SelectedItem = CloseBehaviorInput.Items.OfType<ComboBoxItem>()
+            .First(item => Equals(item.Tag, closePreferences.Behavior));
+    }
+
+    private async void SetCloseBehavior(object? sender, SelectionChangedEventArgs args)
+    {
+        if (loading || CloseBehaviorInput.SelectedItem is not ComboBoxItem { Tag: DesktopCloseBehavior selected }
+            || selected == closePreferences.Behavior)
+        {
+            return;
+        }
+        await ActAsync(async () =>
+        {
+            try
+            {
+                await Task.Run(() => closePreferences.Set(selected));
+                Feedback.Text = "已保存退出行为。";
+            }
+            catch (Exception error)
+            {
+                DisplayCloseBehavior();
+                throw new IOException("无法保存退出行为。" + error.Message, error);
             }
         });
     }

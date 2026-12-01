@@ -112,6 +112,14 @@ pwsh ./debug-build.ps1
 
 用 Rider 打开 `Sources/Yohuke.LiveRecorder.sln`，选择 Debug 构建和 `Yohuke.LiveRecorder.Standalone: 桌面启动器` 运行配置，然后启动调试。首次选择一个用于调试的空数据目录。也可以在运行配置添加 `--config "<数据目录>/settings.json"`。调试版独立记忆上次选择的目录。
 
+要重新验证首次启动向导，先正常退出调试版，再从仓库根目录运行清除命令。下次启动时省略 `--config`，即可重新选择空目录或已有实例。
+
+```powershell
+pwsh ./scripts/debug-clear-standalone-install.ps1
+```
+
+命令将当前用户的 `Yohuke.LiveRecorder/Standalone.Debug/active.json` 原样改名为同目录的 `active.json.<唯一标识>.bak`，包含上次选择的目录和已有的迁移回执指针。加上 `-WhatIf` 可以预览。需要恢复时，退出调试版，将输出所指的备份改回 `active.json`。
+
 脚本复用发布清单及下载缓存，准备本机 MongoDB、数据库工具、FFmpeg 和 WebUI。Windows 缺少 WebView2 时会使用已校验的离线安装器补装。之后每次构建桌面项目，MSBuild 会同步 ServerHost、五种 Worker、调试符号和已生成的网页资源。在 Rider 的「附加到进程」中选择 `Yohuke.LiveRecorder.Standalone.ServerHost` 或相应的 `ylr-*-worker` 即可调试子进程。
 
 ## 独立桌面版发布

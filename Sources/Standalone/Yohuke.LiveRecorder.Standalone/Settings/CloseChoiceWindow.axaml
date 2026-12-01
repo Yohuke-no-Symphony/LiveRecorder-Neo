@@ -1,0 +1,27 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:mdi="using:Material.Icons.Avalonia" xmlns:local="using:Yohuke.LiveRecorder.Standalone"
+        x:Class="Yohuke.LiveRecorder.Standalone.CloseChoiceWindow" Title="关闭窗口"
+        Width="460" MinWidth="340" SizeToContent="Height" WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False" CanResize="False" CanMaximize="False" CanMinimize="False">
+  <Grid RowDefinitions="Auto,Auto,Auto">
+    <local:DesktopTitleBar>
+      <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <mdi:MaterialIcon Kind="WindowClose" Classes="secondary" />
+        <TextBlock Text="关闭窗口" FontWeight="SemiBold" />
+      </StackPanel>
+    </local:DesktopTitleBar>
+    <TextBlock Grid.Row="1" Margin="20,20,20,16" TextWrapping="Wrap"
+               Text="最小化到托盘后，录制和后台任务会继续运行。退出应用会停止本机服务。" />
+    <WrapPanel Grid.Row="2" HorizontalAlignment="Right" Margin="12,0,16,12">
+      <Button Name="CancelButton" Classes="quiet" Margin="0,0,6,4" IsCancel="True" AutomationProperties.Name="取消" Click="Cancel">
+        <StackPanel Orientation="Horizontal" Spacing="6"><mdi:MaterialIcon Kind="Close" /><TextBlock Text="取消" /></StackPanel>
+      </Button>
+      <Button Name="ExitButton" Margin="0,0,6,4" AutomationProperties.Name="退出应用" Click="ExitApplication">
+        <StackPanel Orientation="Horizontal" Spacing="6"><mdi:MaterialIcon Kind="ExitToApp" /><TextBlock Text="退出应用" /></StackPanel>
+      </Button>
+      <Button Name="TrayButton" Classes="accent" Margin="0,0,0,4" IsDefault="True" AutomationProperties.Name="最小化到托盘" Click="MinimizeToTray">
+        <StackPanel Orientation="Horizontal" Spacing="6"><mdi:MaterialIcon Kind="TrayArrowDown" /><TextBlock Text="最小化到托盘" /></StackPanel>
+      </Button>
+    </WrapPanel>
+  </Grid>
+</Window>

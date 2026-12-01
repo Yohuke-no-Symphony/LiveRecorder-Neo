@@ -81,8 +81,23 @@
             </StackPanel></Border>
         </StackPanel></ScrollViewer>
       </TabItem>
-      <TabItem AutomationProperties.Name="更新"><TabItem.Header><StackPanel Orientation="Horizontal" Spacing="6"><mdi:MaterialIcon Kind="Update" Classes="tab-icon"/><TextBlock Text="更新" /></StackPanel></TabItem.Header>
+      <TabItem AutomationProperties.Name="应用"><TabItem.Header><StackPanel Orientation="Horizontal" Spacing="6"><mdi:MaterialIcon Kind="ApplicationCogOutline" Classes="tab-icon"/><TextBlock Text="应用" /></StackPanel></TabItem.Header>
         <ScrollViewer HorizontalScrollBarVisibility="Disabled"><StackPanel Classes="page">
+          <Border Classes="card">
+            <StackPanel Spacing="12">
+              <StackPanel Orientation="Horizontal" Spacing="9">
+                <mdi:MaterialIcon Kind="WindowClose" Classes="primary" />
+                <TextBlock Classes="section" Text="退出行为" />
+              </StackPanel>
+              <TextBlock Classes="detail" Text="选择关闭主窗口时的操作。最小化到托盘可让录制继续运行。" />
+              <ComboBox Name="CloseBehaviorInput" HorizontalAlignment="Stretch" AutomationProperties.Name="退出行为"
+                        SelectionChanged="SetCloseBehavior">
+                <ComboBoxItem Content="每次询问" Tag="{x:Static local:DesktopCloseBehavior.Ask}" />
+                <ComboBoxItem Content="关闭时最小化到托盘" Tag="{x:Static local:DesktopCloseBehavior.MinimizeToTray}" />
+                <ComboBoxItem Content="关闭时退出" Tag="{x:Static local:DesktopCloseBehavior.Exit}" />
+              </ComboBox>
+            </StackPanel>
+          </Border>
           <Border Classes="card"><StackPanel Spacing="12">
 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
                 <Image Source="/Assets/yohuke-logo.png" Width="44" Height="44" />
