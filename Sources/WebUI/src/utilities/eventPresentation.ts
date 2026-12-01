@@ -47,6 +47,27 @@ export function eventQuantity(event: RecordedEvent): number
   return quantity > 0 ? Math.floor(quantity) : 1
 }
 
+export function guardPurchaseKey(event: RecordedEvent): string
+{
+  if (event.kind !== 'Guard') { return '' }
+  const identity = textValue(event.payload?.purchaseIdentity) || textValue(event.payload?.identity) || event.eventId
+  return identity ? `Guard:${identity}` : ''
+}
+
+function guardPriceRank(event: RecordedEvent): number
+{
+  const amount = numberValue(event.amount)
+  if (amount === undefined || amount < 0 || event.priceSource === 'Unknown') { return 0 }
+  return event.priceSource === 'ProtocolPaid' || event.command.startsWith('USER_TOAST_MSG') ? 2 : 1
+}
+
+export function mergeGuardPurchase(previous: RecordedEvent, current: RecordedEvent): RecordedEvent
+{
+  return guardPriceRank(previous) > guardPriceRank(current)
+    ? { ...previous, offsetMs: current.offsetMs, sequence: current.sequence }
+    : current
+}
+
 export function tokenizeDanmu(content: string, value: unknown): EmoticonToken[]
 {
   const emoticons = (Array.isArray(value) ? value : []).map(objectValue).map(item => ({
@@ -128,8 +149,24 @@ export function displayEvents(events: readonly RecordedEvent[], offsetMs: number
 {
   const output: RecordedEvent[] = []
   const pockets = new Map<string, number>()
+  const guards = new Map<string, number>()
   for (const event of events.filter(item => isDisplayEventKind(item.kind) && item.offsetMs <= offsetMs && (kind === 'all' || item.kind === kind)).sort((a, b) => a.offsetMs - b.offsetMs || a.sequence - b.sequence))
   {
+    const guardKey = guardPurchaseKey(event)
+    if (guardKey)
+    {
+      const index = guards.get(guardKey)
+      if (index === undefined)
+      {
+        guards.set(guardKey, output.length)
+        output.push(event)
+      }
+      else
+      {
+        output[index] = mergeGuardPurchase(output[index]!, event)
+      }
+      continue
+    }
     if (event.kind !== 'RedPocket') { output.push(event); continue }
     const data = redPocketData(event)
     const lotId = event.transactionId || (data.lotId ? String(data.lotId) : '')

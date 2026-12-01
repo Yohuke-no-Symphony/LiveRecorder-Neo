@@ -64,7 +64,14 @@ public sealed class EventArchiveReader : IDisposable
         return new() { Items = page, NextCursor = items.Count > limit ? page[^1].Sequence : null };
     }
 
-    internal async Task<EventArchiveSnapshot?> OpenSnapshotAsync(string directory, CancellationToken cancellationToken)
+    internal Task<EventArchiveSnapshot?> OpenSnapshotAsync(string directory, CancellationToken cancellationToken) =>
+        OpenSnapshotCoreAsync(directory, cancellationToken, false);
+
+    internal Task<EventArchiveSnapshot?> OpenPlaybackSnapshotAsync(string directory, CancellationToken cancellationToken) =>
+        OpenSnapshotCoreAsync(directory, cancellationToken, true);
+
+    private async Task<EventArchiveSnapshot?> OpenSnapshotCoreAsync(string directory, CancellationToken cancellationToken,
+        bool reconcileGuardPurchases)
     {
         cancellationToken.ThrowIfCancellationRequested();
         directory = Path.GetFullPath(directory);
@@ -89,16 +96,23 @@ public sealed class EventArchiveReader : IDisposable
             var indexVersion = index is null ? (EventArchiveFileVersion?)null : EventArchiveFileVersion.Capture(index);
             var indexHash = index is null ? "" : await HashAsync(index, 0, indexVersion!.Value.Length, cancellationToken);
             indexCache.TryGetValue(key, out EventArchiveIndexCacheEntry? cached);
-            var unchanged = cached is not null && cached.EventsVersion == eventsVersion && cached.CommittedLength == committedLength &&
-                cached.PrefixHash == prefixHash && cached.TailHash == tailHash && cached.IndexHash == indexHash &&
-                cached.IndexVersion?.Length == indexVersion?.Length;
+            var sameEvents = cached is not null && cached.EventsVersion == eventsVersion && cached.CommittedLength == committedLength &&
+                cached.PrefixHash == prefixHash && cached.TailHash == tailHash;
+            var unchanged = sameEvents && cached!.IndexHash == indexHash && cached.IndexVersion?.Length == indexVersion?.Length;
             var append = !unchanged && cached is not null && await CanAppendAsync(stream, index, eventsVersion, indexVersion, cached, cancellationToken);
             var reusable = (unchanged || append) && ValidateBlockBoundaries(stream, cached!.Blocks, committedLength, cancellationToken);
             if (unchanged && reusable && eventsVersion == EventArchiveFileVersion.Capture(stream) &&
                 indexVersion == (index is null ? null : EventArchiveFileVersion.Capture(index)))
             {
+                var entry = cached!;
+                var cachedGuards = reconcileGuardPurchases ? entry.GuardPurchases : null;
+                if (reconcileGuardPurchases && cachedGuards is null)
+                {
+                    cachedGuards = await ReadGuardPurchasesAsync(stream, entry.Blocks, null, 0, cancellationToken);
+                    StoreIndex(key, entry with { GuardPurchases = cachedGuards });
+                }
                 cancellationToken.ThrowIfCancellationRequested();
-                return new(stream, cached!.Blocks, committedLength);
+                return new(stream, entry.Blocks, committedLength, cachedGuards?.Identities);
             }
             var (blocks, needsRepair) = append && reusable
                 ? (cached!.Blocks.ToList(), true)
@@ -128,19 +142,18 @@ public sealed class EventArchiveReader : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 await TryPublishIndexAsync(directory, indexPath, eventsVersion, committedLength, prefixHash, tailHash, blocks, cancellationToken);
             }
+            var previousGuards = reusable ? cached!.GuardPurchases : null;
+            var guardPurchases = previousGuards is not null || reconcileGuardPurchases
+                ? await ReadGuardPurchasesAsync(stream, blocks, previousGuards, previousGuards is null ? 0 : cached!.CommittedLength, cancellationToken)
+                : null;
             cancellationToken.ThrowIfCancellationRequested();
             indexCache.Remove(key);
             if (eventsVersion == EventArchiveFileVersion.Capture(stream) &&
                 indexVersion == (index is null ? null : EventArchiveFileVersion.Capture(index)))
             {
-                var entry = new EventArchiveIndexCacheEntry(eventsVersion, committedLength, prefixHash, tailHash, indexVersion, indexHash, blocks.ToArray());
-                var size = EstimateSize(entry);
-                if (size <= CACHE_LIMIT_BYTES)
-                {
-                    indexCache.Set(key, entry, new MemoryCacheEntryOptions { Size = size });
-                }
+                StoreIndex(key, new(eventsVersion, committedLength, prefixHash, tailHash, indexVersion, indexHash, blocks.ToArray(), guardPurchases));
             }
-            return new(stream, blocks, committedLength);
+            return new(stream, blocks, committedLength, reconcileGuardPurchases ? guardPurchases?.Identities : null);
         }
         catch
         {
@@ -173,6 +186,7 @@ public sealed class EventArchiveReader : IDisposable
         {
             if (DeserializeEvent(line.Bytes) is { } item)
             {
+                ArchivedGuardPurchases.Assign(item, snapshot.GuardPurchases);
                 yield return item;
             }
         }
@@ -185,6 +199,7 @@ public sealed class EventArchiveReader : IDisposable
         {
             if (DeserializeEvent(line.Bytes) is { } item)
             {
+                ArchivedGuardPurchases.Assign(item, snapshot.GuardPurchases);
                 yield return item;
             }
         }
@@ -205,13 +220,55 @@ public sealed class EventArchiveReader : IDisposable
             yield break;
         }
         var length = CommittedLength(stream, maximumLength);
+        var guardPurchases = new ArchivedGuardPurchases();
         await foreach (var line in CompleteLinesAsync(stream, 0, length, cancellationToken))
         {
             if (DeserializeEvent(line.Bytes) is { } item)
             {
+                if (ArchivedGuardPurchases.Read(item) is { } observation)
+                {
+                    ArchivedGuardPurchases.Assign(item, guardPurchases.Identify(observation));
+                }
                 yield return item;
             }
         }
+    }
+
+    private static async Task<ArchivedGuardPurchaseLookup> ReadGuardPurchasesAsync(FileStream stream,
+        IReadOnlyList<EventIndexBlock> blocks, ArchivedGuardPurchaseLookup? previous, long startByte, CancellationToken cancellationToken)
+    {
+        var additions = new List<ArchivedGuardObservation>();
+        foreach (var block in blocks)
+        {
+            if (block.EndByte <= startByte || !block.Kinds.Contains("Guard"))
+            {
+                continue;
+            }
+            await foreach (var line in CompleteLinesAsync(stream, Math.Max(startByte, block.StartByte), block.EndByte, cancellationToken))
+            {
+                if (DeserializeEvent(line.Bytes) is { Kind: "Guard" } item && ArchivedGuardPurchases.Read(item) is { } observation)
+                {
+                    additions.Add(observation);
+                }
+            }
+        }
+        if (previous is not null && additions.Count == 0)
+        {
+            return previous;
+        }
+
+        IReadOnlyList<ArchivedGuardObservation> observations = previous is null ? additions : [.. previous.Observations, .. additions];
+        var purchases = new ArchivedGuardPurchases();
+        var identities = new Dictionary<long, string>();
+        foreach (var observation in observations)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (purchases.Identify(observation) is { } identity)
+            {
+                identities[observation.Sequence] = identity;
+            }
+        }
+        return new(observations, identities);
     }
 
     internal static FileStream AcquireLease(string directory) =>
@@ -347,8 +404,18 @@ public sealed class EventArchiveReader : IDisposable
                cached.IndexHash == await HashAsync(index, 0, cached.IndexVersion.Value.Length, cancellationToken);
     }
 
+    private void StoreIndex(string key, EventArchiveIndexCacheEntry entry)
+    {
+        var size = EstimateSize(entry);
+        if (size <= CACHE_LIMIT_BYTES)
+        {
+            indexCache.Set(key, entry, new MemoryCacheEntryOptions { Size = size });
+        }
+    }
+
     private static long EstimateSize(EventArchiveIndexCacheEntry entry) => Math.Max(CACHE_LIMIT_BYTES / MAX_CACHE_ENTRIES,
-        512 + entry.Blocks.Sum(block => 256L + block.Kinds.Concat(block.RedPocketKeys).Sum(value => 64L + value.Length * 2L)));
+        512 + entry.Blocks.Sum(block => 256L + block.Kinds.Concat(block.RedPocketKeys).Sum(value => 64L + value.Length * 2L)) +
+        (entry.GuardPurchases?.EstimatedSize ?? 0));
 
     private static bool ValidateBlockBoundaries(FileStream stream, IReadOnlyList<EventIndexBlock> blocks, long committedLength, CancellationToken cancellationToken)
     {

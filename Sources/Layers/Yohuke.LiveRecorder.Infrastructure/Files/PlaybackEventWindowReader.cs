@@ -52,6 +52,7 @@ internal sealed class PlaybackEventWindowReader(EventArchiveReader reader)
                     }
                 }
             }
+            await CompleteGuardPaymentsAsync(historyBlocks, selected, fromMs, playbackEndMs, cancellationToken);
             var items = selected.Items.ToDictionary(item => item.Sequence);
             var pocketKeys = selected.Items.Select(PlaybackEventIdentity.RedPocketKey).OfType<string>().ToHashSet(StringComparer.Ordinal);
             if (toMs > fromMs)
@@ -103,7 +104,7 @@ internal sealed class PlaybackEventWindowReader(EventArchiveReader reader)
             {
                 FromMs = fromMs,
                 ToMs = toMs,
-                Items = items.Values.OrderBy(item => item.OffsetMs).ThenBy(item => item.Sequence).ToList()
+                Items = PreserveGuardPaymentUpdates(items.Values.OrderBy(item => item.OffsetMs).ThenBy(item => item.Sequence))
             };
         }
         finally
@@ -113,6 +114,61 @@ internal sealed class PlaybackEventWindowReader(EventArchiveReader reader)
                 await archive.DisposeAsync();
             }
         }
+    }
+
+    private static async Task CompleteGuardPaymentsAsync(
+        IEnumerable<(PlaybackEventSource Source, EventIndexBlock Block)> historyBlocks, PlaybackEventSelection selected,
+        double fromMs, double? playbackEndMs, CancellationToken cancellationToken)
+    {
+        var incompleteKeys = selected.Items.Where(item => PlaybackEventIdentity.GuardPriceRank(item) < 2)
+            .Select(PlaybackEventIdentity.GuardPurchaseKey).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        if (incompleteKeys.Count == 0)
+        {
+            return;
+        }
+        foreach (var (source, block) in historyBlocks)
+        {
+            if (!block.Kinds.Contains("Guard"))
+            {
+                continue;
+            }
+            await foreach (var item in ReadProjectedBlockAsync(source, block, fromMs, playbackEndMs, cancellationToken))
+            {
+                var rank = PlaybackEventIdentity.GuardPriceRank(item);
+                if (rank > 0 && PlaybackEventIdentity.GuardPurchaseKey(item) is { } key && incompleteKeys.Contains(key))
+                {
+                    selected.Include(item);
+                    if (rank == 2)
+                    {
+                        incompleteKeys.Remove(key);
+                    }
+                }
+            }
+            if (incompleteKeys.Count == 0)
+            {
+                return;
+            }
+        }
+    }
+
+    private static List<RecordedEventEnvelope> PreserveGuardPaymentUpdates(IEnumerable<RecordedEventEnvelope> items)
+    {
+        var presented = new List<RecordedEventEnvelope>();
+        var purchases = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            if (PlaybackEventIdentity.GuardPurchaseKey(item) is { } key)
+            {
+                var rank = PlaybackEventIdentity.GuardPriceRank(item);
+                if (purchases.TryGetValue(key, out var previousRank) && rank <= previousRank)
+                {
+                    continue;
+                }
+                purchases[key] = rank;
+            }
+            presented.Add(item);
+        }
+        return presented;
     }
 
     private async Task<List<PlaybackEventSource>> OpenSourcesAsync(SessionDetail detail, string storageRoot, double toMs,
@@ -132,7 +188,7 @@ internal sealed class PlaybackEventWindowReader(EventArchiveReader reader)
             var directory = Path.Combine(MediaPaths.Resolve(storageRoot, source.DirectoryPath), "弹幕");
             if (!archives.TryGetValue(directory, out var archive))
             {
-                archive = await reader.OpenSnapshotAsync(directory, cancellationToken);
+                archive = await reader.OpenPlaybackSnapshotAsync(directory, cancellationToken);
                 if (archive is null)
                 {
                     continue;

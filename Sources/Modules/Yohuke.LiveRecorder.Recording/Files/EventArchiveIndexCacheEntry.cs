@@ -7,4 +7,5 @@ internal sealed record EventArchiveIndexCacheEntry(
     string TailHash,
     EventArchiveFileVersion? IndexVersion,
     string IndexHash,
-    IReadOnlyList<EventIndexBlock> Blocks);
+    IReadOnlyList<EventIndexBlock> Blocks,
+    ArchivedGuardPurchaseLookup? GuardPurchases);

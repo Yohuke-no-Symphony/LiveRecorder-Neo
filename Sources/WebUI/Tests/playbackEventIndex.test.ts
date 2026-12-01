@@ -44,4 +44,26 @@ describe('全量弹幕的本地时间索引', () =>
     expect(visible.value).toEqual(displayEvents(events, offset.value).slice(-2))
     expect(JSON.stringify(visible.value)).not.toContain('获奖者')
   })
+
+  it('大航海按购买标识合并，实付到达后覆盖报价并保留独立订单', () =>
+  {
+    const purchaseIdentity = 'purchase-1'
+    const quote = { kind: 'Guard', amount: 198, priceSource: 'ProtocolQuote', payload: { purchaseIdentity } } as const
+    const events = [
+      event(1, quote),
+      event(2, { kind: 'Guard', amount: 138, priceSource: 'ProtocolPaid', payload: { purchaseIdentity: 'purchase-2' } }),
+      event(3, { kind: 'Guard', amount: 128, priceSource: 'ProtocolPaid', payload: { purchaseIdentity } }),
+      event(4, quote),
+    ]
+    const offset = ref(1000)
+    const visible = usePlaybackEvents(shallowRef(events), offset, 'Guard')
+    expect(visible.value.map(item => item.amount)).toEqual([198])
+    offset.value = 3000
+    expect(visible.value.map(item => item.amount)).toEqual([138, 128])
+    offset.value = 4000
+    expect(visible.value).toEqual(displayEvents(events, offset.value, 'Guard'))
+    expect(visible.value.map(item => item.amount)).toEqual([138, 128])
+    offset.value = 1000
+    expect(visible.value.map(item => item.amount)).toEqual([198])
+  })
 })

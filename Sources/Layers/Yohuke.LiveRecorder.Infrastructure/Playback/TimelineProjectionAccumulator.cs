@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Files;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Playback;
 
@@ -138,6 +139,10 @@ internal static class TimelineProjectionAccumulator
             {
                 return Key(item.Kind, room, lot);
             }
+        }
+        if (PlaybackEventIdentity.GuardPurchaseKey(item) is { } guardKey)
+        {
+            return Key(item.Kind, guardKey);
         }
         var id = Text(item.Payload, "identity");
         id = id.Length > 0 ? id : Text(item.Payload, "messageId");

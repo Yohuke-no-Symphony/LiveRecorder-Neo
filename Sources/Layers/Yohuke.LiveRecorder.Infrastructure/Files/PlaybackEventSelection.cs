@@ -32,8 +32,10 @@ internal sealed class PlaybackEventSelection(int limit)
         {
             if (eventOrder.Compare(item, previous) <= 0)
             {
+                PlaybackEventIdentity.AdoptGuardPrice(previous, item);
                 return;
             }
+            PlaybackEventIdentity.AdoptGuardPrice(item, previous);
             ordered.Remove(previous);
         }
         else if (identities.Count == limit)

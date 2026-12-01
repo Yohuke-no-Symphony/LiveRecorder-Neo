@@ -21,6 +21,7 @@ public sealed class BilibiliEventSubscription : IDisposable
     private readonly CancellationTokenSource lifetime;
     private readonly BilibiliCapturePolicy policy;
     private readonly BilibiliDanmuReconciliation reconciliation;
+    private readonly BilibiliGuardPurchaseReconciler guardPurchases = new();
     private readonly BilibiliRedPocketRecovery redRecovery;
     private readonly TimeProvider time;
     private readonly Channel<BilibiliCaptureItem> channel;
@@ -86,7 +87,7 @@ public sealed class BilibiliEventSubscription : IDisposable
                     }
                     else
                     {
-                        foreach (var value in BilibiliEventMapper.Map(raw))
+                        foreach (var value in BilibiliEventMapper.Map(raw, guardPurchases))
                         {
                             await onEvent(value, drain.Token).WaitAsync(drain.Token);
                         }

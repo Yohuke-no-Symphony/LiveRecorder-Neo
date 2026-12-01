@@ -7,6 +7,7 @@ using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Serialization;
 using Yohuke.DanmuCore.Apis;
 using Yohuke.DanmuCore.Apis.Models.Bilibili;
+using Yohuke.DanmuCore.Services;
 using Yohuke.LiveRecorder.Domain;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Bilibili;
@@ -17,7 +18,10 @@ public static class BilibiliEventMapper
     private static JsonSerializerSettings PayloadJson { get; } = new() { ContractResolver = new CamelCasePropertyNamesContractResolver() };
 
     /// <summary>解析一个原始业务包，批量礼物可产生多个投影。</summary>
-    public static IReadOnlyList<RecordedEventEnvelope> Map(BilibiliRawBusinessEvent source)
+    public static IReadOnlyList<RecordedEventEnvelope> Map(BilibiliRawBusinessEvent source) => Map(source, null);
+
+    internal static IReadOnlyList<RecordedEventEnvelope> Map(BilibiliRawBusinessEvent source,
+        BilibiliGuardPurchaseReconciler? guardPurchases)
     {
         var command = source.Command.Split(':', 2)[0];
         JObject? json = null;
@@ -57,6 +61,10 @@ public static class BilibiliEventMapper
             }
             if ((command == "GUARD_BUY" || command.StartsWith("USER_TOAST_MSG", StringComparison.Ordinal)) && BilibiliLiveWebSocket.ParseGuardPurchaseMessage(source.RoomId, json) is { } guard)
             {
+                if (guardPurchases is not null)
+                {
+                    guard.PurchaseIdentity = guardPurchases.Observe(guard, source.ReceivedAtUtc).Identity;
+                }
                 var result = Create(source, "Guard", guard.Identity, guard.Timestamp, guard.Uid, guard.UserName, guard.GuardLevelName, guard);
                 result.Quantity = Math.Max(1, guard.Quantity);
                 result.Amount = guard.TotalPrice is >= 0 ? guard.TotalPrice : null;

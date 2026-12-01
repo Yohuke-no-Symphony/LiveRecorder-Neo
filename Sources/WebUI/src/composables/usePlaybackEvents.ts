@@ -1,6 +1,6 @@
 import { computed, toValue, type ComputedRef, type MaybeRefOrGetter } from 'vue'
 import type { EventKind, RecordedEvent } from '@/models/media'
-import { displayEvents, isDisplayEventKind, mergeRedPocket, redPocketData } from '@/utilities/eventPresentation'
+import { displayEvents, guardPurchaseKey, isDisplayEventKind, mergeGuardPurchase, mergeRedPocket, redPocketData } from '@/utilities/eventPresentation'
 import { DEFAULT_PLAYBACK_EVENT_RETENTION_COUNT } from '@/models/playbackPreferences'
 
 export function usePlaybackEvents(events: MaybeRefOrGetter<readonly RecordedEvent[]>, offsetMs: MaybeRefOrGetter<number>, kind: MaybeRefOrGetter<EventKind | 'all'>, retentionCount: MaybeRefOrGetter<number> = DEFAULT_PLAYBACK_EVENT_RETENTION_COUNT): ComputedRef<RecordedEvent[]>
@@ -9,7 +9,7 @@ export function usePlaybackEvents(events: MaybeRefOrGetter<readonly RecordedEven
   function identity(item: RecordedEvent): string | number
   {
     const lotId = item.kind === 'RedPocket' ? item.transactionId || redPocketData(item).lotId : undefined
-    return lotId ? `RedPocket:${lotId}` : item.sequence
+    return lotId ? `RedPocket:${lotId}` : guardPurchaseKey(item) || item.sequence
   }
   const orderedEvents = computed(() =>
   {
@@ -21,8 +21,17 @@ export function usePlaybackEvents(events: MaybeRefOrGetter<readonly RecordedEven
       ordered.sort(compare)
     }
     const pockets = new Map<string | number, RecordedEvent>()
+    const guards = new Map<string, RecordedEvent>()
     return ordered.map(item =>
     {
+      const guardKey = guardPurchaseKey(item)
+      if (guardKey)
+      {
+        const previous = guards.get(guardKey)
+        const presented = previous ? mergeGuardPurchase(previous, item) : item
+        guards.set(guardKey, presented)
+        return presented
+      }
       if (item.kind !== 'RedPocket')
       {
         return item

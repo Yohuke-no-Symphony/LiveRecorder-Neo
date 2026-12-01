@@ -11,7 +11,8 @@ internal static class TimelineArchiveReader
     private const int SIGNATURE_BYTES = 4096;
     private const int MAX_LINE_BYTES = 16 * 1024 * 1024;
 
-    internal static async Task<TimelineSourceState> UpdateAsync(string path, EventArchiveSource source, long sequencePrefix, TimelineSourceState previous, CancellationToken cancellationToken)
+    internal static async Task<TimelineSourceState> UpdateAsync(string path, EventArchiveSource source, long sequencePrefix,
+        TimelineSourceState previous, EventArchiveReader archiveReader, CancellationToken cancellationToken)
     {
         await using var input = Open(path);
         if (input is null)
@@ -26,6 +27,7 @@ internal static class TimelineArchiveReader
         using var line = new MemoryStream();
         var position = state.Position;
         var oversized = false;
+        IReadOnlyDictionary<long, string>? guardPurchases = null;
         while (position < snapshotLength)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -44,6 +46,11 @@ internal static class TimelineArchiveReader
                 Append(line, buffer, fragment, index - fragment, ref oversized);
                 if (!oversized && Deserialize(line) is { } item && item.Sequence > state.LastSequence)
                 {
+                    if (item.Kind == "Guard")
+                    {
+                        guardPurchases ??= await ReadGuardPurchasesAsync(path, archiveReader, cancellationToken);
+                        ArchivedGuardPurchases.Assign(item, guardPurchases);
+                    }
                     TimelineProjectionAccumulator.Add(state, source, item, sequencePrefix);
                     state.LastSequence = item.Sequence;
                 }
@@ -60,6 +67,13 @@ internal static class TimelineArchiveReader
         state.PrefixHash = await SignatureAsync(input, 0, Math.Min(state.Position, SIGNATURE_BYTES), cancellationToken);
         state.TailHash = await SignatureAsync(input, Math.Max(0, state.Position - SIGNATURE_BYTES), Math.Min(state.Position, SIGNATURE_BYTES), cancellationToken);
         return state;
+    }
+
+    private static async Task<IReadOnlyDictionary<long, string>> ReadGuardPurchasesAsync(string path,
+        EventArchiveReader reader, CancellationToken cancellationToken)
+    {
+        await using var archive = await reader.OpenPlaybackSnapshotAsync(Path.GetDirectoryName(path)!, cancellationToken);
+        return archive?.GuardPurchases ?? new Dictionary<long, string>();
     }
 
     private static async Task<bool> IsCurrentAsync(FileStream input, TimelineSourceState state, long length, long writeTicks, CancellationToken cancellationToken)

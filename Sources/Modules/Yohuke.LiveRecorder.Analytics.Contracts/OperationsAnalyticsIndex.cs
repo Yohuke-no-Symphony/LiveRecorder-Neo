@@ -3,7 +3,7 @@ namespace Yohuke.LiveRecorder.Analytics.Contracts;
 /// <summary>已归档场次的版本化事实，供跨房间报表按日及 UID 重新聚合。</summary>
 public sealed record OperationsAnalyticsIndex
 {
-    public const int CURRENT_SCHEMA_VERSION = 1;
+    public const int CURRENT_SCHEMA_VERSION = 2;
 
     public int SchemaVersion { get; init; } = CURRENT_SCHEMA_VERSION;
     public string SessionId { get; init; } = "";

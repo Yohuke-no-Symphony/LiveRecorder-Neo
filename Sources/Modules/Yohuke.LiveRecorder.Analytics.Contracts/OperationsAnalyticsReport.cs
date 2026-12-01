@@ -3,7 +3,7 @@ namespace Yohuke.LiveRecorder.Analytics.Contracts;
 /// <summary>按固定范围得出的跨房间汇总。组合明细与用户明细独立分页或查找。</summary>
 public sealed record OperationsAnalyticsReport
 {
-    public const int CURRENT_SCHEMA_VERSION = 1;
+    public const int CURRENT_SCHEMA_VERSION = 2;
 
     public int SchemaVersion { get; init; } = CURRENT_SCHEMA_VERSION;
     public string ReportId { get; init; } = "";

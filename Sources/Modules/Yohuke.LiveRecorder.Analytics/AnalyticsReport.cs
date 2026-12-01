@@ -5,7 +5,7 @@ namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 /// <summary>从文件计算的协议支付与金币面值观察，不代表用户实际花费或主播结算收入。</summary>
 public sealed class AnalyticsReport
 {
-    public const int CURRENT_SCHEMA_VERSION = 6;
+    public const int CURRENT_SCHEMA_VERSION = 7;
     internal const int USER_RANKING_LIMIT = 100;
     public int SchemaVersion { get; set; }
     public long SourceBytes { get; set; }

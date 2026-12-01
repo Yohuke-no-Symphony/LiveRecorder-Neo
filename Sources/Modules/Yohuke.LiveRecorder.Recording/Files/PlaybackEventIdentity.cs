@@ -16,9 +16,50 @@ internal static class PlaybackEventIdentity
 
     internal static string Key(RecordedEventEnvelope item)
     {
+        if (GuardPurchaseKey(item) is { } guardKey)
+        {
+            return "Guard:" + guardKey;
+        }
         return RedPocketKey(item) is { } pocketKey
             ? "RedPocket:" + pocketKey
             : "Event:" + item.Sequence.ToString(CultureInfo.InvariantCulture);
+    }
+
+    internal static string? GuardPurchaseKey(RecordedEventEnvelope item)
+    {
+        if (item.Kind != "Guard")
+        {
+            return null;
+        }
+        if (ArchivedGuardPurchases.ReadKey(item) is { } key)
+        {
+            return key;
+        }
+        if (item.Payload?["identity"] is JsonValue value &&
+            value.TryGetValue<string>(out var identity) && !string.IsNullOrWhiteSpace(identity))
+        {
+            return identity;
+        }
+        return string.IsNullOrWhiteSpace(item.EventId) ? null : item.EventId;
+    }
+
+    internal static int GuardPriceRank(RecordedEventEnvelope item) =>
+        item.Kind == "Guard" && item.Amount is >= 0
+            ? item.PriceSource switch
+            {
+                "ProtocolQuote" => 1,
+                "ProtocolPaid" => 2,
+                _ => 0
+            }
+            : 0;
+
+    internal static void AdoptGuardPrice(RecordedEventEnvelope target, RecordedEventEnvelope source)
+    {
+        if (GuardPriceRank(source) > GuardPriceRank(target))
+        {
+            target.Amount = source.Amount;
+            target.PriceSource = source.PriceSource;
+        }
     }
 
     internal static string? RedPocketKey(RecordedEventEnvelope item)

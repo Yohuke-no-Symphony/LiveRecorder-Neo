@@ -15,7 +15,7 @@ namespace Yohuke.LiveRecorder.Infrastructure.Files;
 /// <summary>从已提交归档生成可验证的浏览器快照，只在服务器保留有界的长游标元数据。</summary>
 public sealed class SessionEventSnapshotService(EventArchiveReader reader) : IDisposable
 {
-    private const int CURRENT_SCHEMA_VERSION = 2;
+    private const int CURRENT_SCHEMA_VERSION = 3;
     private const int BUFFER_BYTES = 65536;
     private const int MAX_CURSOR_CHARACTERS = 4096;
     private const long CURSOR_CACHE_BYTES = 4 * 1024 * 1024;
@@ -128,7 +128,7 @@ public sealed class SessionEventSnapshotService(EventArchiveReader reader) : IDi
             {
                 continue;
             }
-            await using var archive = await reader.OpenSnapshotAsync(source.Directory, cancellationToken);
+            await using var archive = await reader.OpenPlaybackSnapshotAsync(source.Directory, cancellationToken);
             if (archive is null)
             {
                 if (source.Position.Length != 0)

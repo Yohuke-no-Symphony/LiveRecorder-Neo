@@ -322,6 +322,10 @@ public sealed class AnalyticsAccumulator
 
     private static string PaymentIdentity(RecordedEventEnvelope item)
     {
+        if (item.Kind == "Guard" && Text(item.Payload, "purchaseIdentity") is { Length: > 0 } purchaseIdentity)
+        {
+            return Key("guard-purchase", purchaseIdentity);
+        }
         var serverId = Text(item.Payload, "messageId");
         if (serverId.Length > 0)
         {

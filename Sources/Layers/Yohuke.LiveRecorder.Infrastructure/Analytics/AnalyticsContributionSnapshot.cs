@@ -4,7 +4,7 @@ namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 
 internal sealed class AnalyticsContributionSnapshot
 {
-    internal const int CURRENT_SCHEMA_VERSION = 2;
+    internal const int CURRENT_SCHEMA_VERSION = 3;
     [JsonRequired]
     public int SchemaVersion { get; set; } = CURRENT_SCHEMA_VERSION;
     [JsonRequired]

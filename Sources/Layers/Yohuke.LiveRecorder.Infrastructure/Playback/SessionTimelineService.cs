@@ -13,6 +13,7 @@ public sealed class SessionTimelineService : IDisposable
     private const long SOURCE_SEQUENCE_STRIDE = 1_000_000_000_000;
     private const int CACHE_LOCK_SHARDS = 16;
     private static JsonSerializerOptions CacheJsonOptions { get; } = new(JsonFiles.Options) { RespectNullableAnnotations = true };
+    private readonly EventArchiveReader archiveReader = new();
     private readonly SemaphoreSlim[] gates = Enumerable.Range(0, CACHE_LOCK_SHARDS).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
 
     /// <summary>返回有界时间桶；直播追加只读取上次已提交字节之后的内容。</summary>
@@ -35,7 +36,7 @@ public sealed class SessionTimelineService : IDisposable
                 var previous = cache.Sources[index];
                 var token = (previous.Position, previous.ObservedLength, previous.LastWriteUtcTicks);
                 var prefix = session.EventSources.Count == 0 ? 0 : (index + 1) * SOURCE_SEQUENCE_STRIDE;
-                var updated = await TimelineArchiveReader.UpdateAsync(paths[index], sources[index], prefix, previous, cancellationToken);
+                var updated = await TimelineArchiveReader.UpdateAsync(paths[index], sources[index], prefix, previous, archiveReader, cancellationToken);
                 changed |= !ReferenceEquals(previous, updated) || token != (updated.Position, updated.ObservedLength, updated.LastWriteUtcTicks);
                 cache.Sources[index] = updated;
             }
@@ -54,6 +55,7 @@ public sealed class SessionTimelineService : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
+        archiveReader.Dispose();
         foreach (var gate in gates)
         {
             gate.Dispose();
@@ -75,7 +77,7 @@ public sealed class SessionTimelineService : IDisposable
             .GroupBy(marker => (Bucket: Math.Floor(marker.OffsetMs / width), marker.Kind))
             .Select(group => Merge(group.OrderBy(marker => marker.OffsetMs).ThenBy(marker => marker.Sequence).ToList(), duration))
             .OrderBy(marker => marker.OffsetMs).ThenBy(marker => marker.Kind, StringComparer.Ordinal).ToList();
-        var revision = Hash(JsonSerializer.Serialize(new { cache.SourceIdentity, Duration = duration, Width = width, Positions = cache.Sources.Select(source => new { source.Position, source.LastWriteUtcTicks }) }, JsonFiles.Options));
+        var revision = Hash(JsonSerializer.Serialize(new { cache.SchemaVersion, cache.SourceIdentity, Duration = duration, Width = width, Positions = cache.Sources.Select(source => new { source.Position, source.LastWriteUtcTicks }) }, JsonFiles.Options));
         return new() { DurationMs = duration, BucketWidthMs = width, Revision = revision, Heat = heat, Markers = markers };
     }
 
