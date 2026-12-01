@@ -1,6 +1,6 @@
 namespace Yohuke.LiveRecorder.Analytics.Contracts;
 
-/// <summary>按固定范围得出的跨房间汇总。组合明细与用户明细独立分页或查找。</summary>
+/// <summary>固定范围内的直播间或单用户汇总。组合明细与用户明细分别读取。</summary>
 public sealed record OperationsAnalyticsReport
 {
     public const int CURRENT_SCHEMA_VERSION = 2;

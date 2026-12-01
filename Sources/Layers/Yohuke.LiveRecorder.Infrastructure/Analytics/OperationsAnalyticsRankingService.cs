@@ -39,7 +39,7 @@ public sealed class OperationsAnalyticsRankingService : IDisposable
         }
 
         var (job, report) = await reports.RequirePublishedAsync(id, ownerId, cancellationToken, allowStaleSnapshot);
-        if (query.RoomId is not null && !report.Query.RoomIds.Contains(query.RoomId, StringComparer.Ordinal))
+        if (report.Query.Uid is not null || query.RoomId is not null && !report.Query.RoomIds.Contains(query.RoomId, StringComparer.Ordinal))
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }

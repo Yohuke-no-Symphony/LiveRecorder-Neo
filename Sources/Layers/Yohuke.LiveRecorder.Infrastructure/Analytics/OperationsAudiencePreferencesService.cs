@@ -1,6 +1,3 @@
-using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.AI.Contracts;
 using Yohuke.LiveRecorder.Analytics.Contracts;
@@ -10,7 +7,6 @@ using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.AI;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
-using Yohuke.LiveRecorder.Infrastructure.Jobs;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 using Yohuke.LiveRecorder.Infrastructure.Tasks;
 
@@ -20,7 +16,6 @@ namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 public sealed class OperationsAudiencePreferencesService
 {
     private readonly IMongoContext context;
-    private readonly IAppPaths paths;
     private readonly ISettingsStore settingsStore;
     private readonly OperationsAnalyticsReportService reports;
     private readonly OperationsAnalyticsAiEvidenceBuilder evidenceBuilder;
@@ -34,7 +29,6 @@ public sealed class OperationsAudiencePreferencesService
         TimeProvider timeProvider, TaskEventLogStore? events, OperationsAudienceSessionInspection? sessionInspection = null)
     {
         this.context = context;
-        this.paths = paths;
         this.settingsStore = settingsStore;
         this.reports = reports;
         this.evidenceBuilder = evidenceBuilder;
@@ -50,8 +44,8 @@ public sealed class OperationsAudiencePreferencesService
     public async Task<AiAudiencePreferencesStatus> LatestAsync(string reportId, string ownerId, string? uid, CancellationToken cancellationToken,
         bool allowStaleSnapshot = false)
     {
-        await reports.RequirePublishedAsync(reportId, ownerId, cancellationToken, allowStaleSnapshot);
-        var subject = NormalizeUid(uid);
+        var (_, report) = await reports.RequirePublishedAsync(reportId, ownerId, cancellationToken, allowStaleSnapshot);
+        var subject = ResolveSubject(report.Query.Uid, uid, allowLegacyUser: true);
         var job = await Jobs.Find(Owned(reportId, ownerId) & Builders<AiAnalysisJob>.Filter.Eq(value => value.AudienceUid, subject))
             .SortByDescending(value => value.CreatedAtUtc).ThenByDescending(value => value.Id).FirstOrDefaultAsync(cancellationToken);
         return await ViewAsync(job, cancellationToken);
@@ -61,19 +55,23 @@ public sealed class OperationsAudiencePreferencesService
     public async Task<AiAudiencePreferencesStatus> ReadAsync(string reportId, string ownerId, string id, CancellationToken cancellationToken,
         bool allowStaleSnapshot = false)
     {
-        await reports.RequirePublishedAsync(reportId, ownerId, cancellationToken, allowStaleSnapshot);
-        return await ViewAsync(await RequireJobAsync(reportId, ownerId, id, cancellationToken), cancellationToken);
+        var (_, report) = await reports.RequirePublishedAsync(reportId, ownerId, cancellationToken, allowStaleSnapshot);
+        var job = await RequireJobAsync(reportId, ownerId, id, cancellationToken);
+        if (report.Query.Uid is { } subject && job.AudienceUid != subject)
+        {
+            throw AiErrors.CreateException("AI_JOB_NOT_FOUND", 404);
+        }
+        return await ViewAsync(job, cancellationToken);
     }
 
     /// <summary>准备有限证据并在 AI 共享调度队列中创建受众偏好任务。</summary>
     public async Task<AiAudiencePreferencesStatus> CreateAsync(string reportId, string ownerId, string ownerName, string? uid,
         string language, bool force, CancellationToken cancellationToken)
     {
-        var subject = NormalizeUid(uid);
-        var activeKey = ActiveKey(ownerId, reportId, subject);
-        await using var creation = await MediaJobExecutionLock.AcquireAsync(paths, "audience-create-" + Hash(activeKey), cancellationToken);
         await using var reportLock = await reports.LockAsync(reportId, cancellationToken);
         var (reportJob, report) = await reports.RequirePublishedAsync(reportId, ownerId, cancellationToken);
+        var subject = ResolveSubject(report.Query.Uid, uid, allowLegacyUser: false);
+        var activeKey = ActiveKey(ownerId, reportId, subject);
         var settings = (await settingsStore.GetAsync(cancellationToken)).Ai;
         AiAnalysisPolicy.Validate(settings);
         if (!settings.Enabled)
@@ -99,7 +97,7 @@ public sealed class OperationsAudiencePreferencesService
         var preparationStartedAt = timeProvider.GetUtcNow().UtcDateTime;
         var preparationStarted = timeProvider.GetTimestamp();
         var evidence = await evidenceBuilder.BuildAsync(reportJob, report, subject, locale, cancellationToken, inspectionEnabled: true);
-        await reports.RequireVersionAsync(reportId, ownerId, report.Fingerprint, cancellationToken, reportJob.IndexSha256);
+        await reports.RequireVersionAsync(reportId, ownerId, report.Fingerprint, cancellationToken, reportJob.IndexSha256, subject);
         var preparationFinishedAt = timeProvider.GetUtcNow().UtcDateTime;
         var preparationElapsed = timeProvider.GetElapsedTime(preparationStarted);
         var configuration = AiSettingsSecrets.Redact(settings);
@@ -199,7 +197,7 @@ public sealed class OperationsAudiencePreferencesService
     {
         var report = await reports.RequireOwnedAsync(job.OperationsReportId!, job.OwnerId, cancellationToken);
         if (report.State != "Completed" || report.Fingerprint != job.Snapshot.SourceFingerprint ||
-            report.IndexSha256 != job.AudienceReportArtifactSha256)
+            report.IndexSha256 != job.AudienceReportArtifactSha256 || report.ReportQuery?.Uid is { } subject && job.AudienceUid != subject)
         {
             return null;
         }
@@ -237,21 +235,16 @@ public sealed class OperationsAudiencePreferencesService
         value.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES && value.OperationsReportId == reportId && value.OwnerId == ownerId &&
         value.AudienceParentId == null);
 
-    private static string? NormalizeUid(string? uid)
+    private static string? ResolveSubject(string? reportUid, string? requestedUid, bool allowLegacyUser)
     {
-        if (uid is null)
-        {
-            return null;
-        }
-        if (!long.TryParse(uid.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value <= 0)
+        var requested = requestedUid is null ? null : OperationsAnalyticsParametersPolicy.NormalizeUid(requestedUid);
+        if (requested is not null && (reportUid is null ? !allowLegacyUser : requested != reportUid))
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }
-        return value.ToString(CultureInfo.InvariantCulture);
+        return reportUid ?? requested;
     }
 
     private static string ActiveKey(string ownerId, string reportId, string? uid) =>
         AiJobPurposes.AUDIENCE_PREFERENCES + ":" + ownerId + ":" + reportId + ":" + (uid ?? "group");
-
-    private static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 }

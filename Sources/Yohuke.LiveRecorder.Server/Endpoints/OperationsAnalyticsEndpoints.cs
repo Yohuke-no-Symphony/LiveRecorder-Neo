@@ -33,8 +33,8 @@ public static class OperationsAnalyticsEndpoints
             await presets.DeleteAsync(UserId(http), id, ct);
             return Results.NoContent();
         });
-        api.MapGet("/reports", async (int? page, HttpContext http, OperationsAnalyticsHistoryService history, CancellationToken ct) =>
-            Results.Ok(await history.ListAsync(UserId(http), page ?? 1, ct)));
+        api.MapGet("/reports", async (int? page, string? type, HttpContext http, OperationsAnalyticsHistoryService history, CancellationToken ct) =>
+            Results.Ok(await history.ListAsync(UserId(http), page ?? 1, ct, type)));
         api.MapPost("/reports", async (OperationsAnalyticsQuery query, HttpContext http, OperationsAnalyticsReportService reports, CancellationToken ct) =>
         {
             var status = await reports.CreateAsync(query, UserId(http), http.User.Identity?.Name ?? "", ct);

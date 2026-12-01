@@ -36,7 +36,8 @@ public sealed class OperationsAnalyticsHistoryService
     private IMongoCollection<AiAnalysisJob> AiJobs => context.Collection<AiAnalysisJob>("ai_analysis_jobs");
 
     /// <summary>按创建时间分页读取当前账号创建的报表。</summary>
-    public async Task<OperationsAnalyticsHistoryPage> ListAsync(string ownerId, int page, CancellationToken cancellationToken)
+    public async Task<OperationsAnalyticsHistoryPage> ListAsync(string ownerId, int page, CancellationToken cancellationToken,
+        string? type = null)
     {
         var offset = ((long)page - 1) * PAGE_SIZE;
         if (page < 1 || offset > int.MaxValue)
@@ -45,6 +46,13 @@ public sealed class OperationsAnalyticsHistoryService
         }
 
         var filter = Owned(ownerId) & Builders<OperationsAnalyticsJob>.Filter.Where(job => job.State != DELETED_STATE && job.ReportQuery != null);
+        filter = type switch
+        {
+            null => filter,
+            "room" => filter & Builders<OperationsAnalyticsJob>.Filter.Eq(job => job.ReportQuery!.Uid, null),
+            "user" => filter & Builders<OperationsAnalyticsJob>.Filter.Ne(job => job.ReportQuery!.Uid, null),
+            _ => throw new InfrastructureException(MessageCode.REQUEST_INVALID)
+        };
         var jobsTask = Jobs.Find(filter).SortByDescending(job => job.CreatedAtUtc).ThenByDescending(job => job.Id)
             .Skip((int)offset).Limit(PAGE_SIZE).ToListAsync(cancellationToken);
         var countTask = Jobs.CountDocumentsAsync(filter, cancellationToken: cancellationToken);

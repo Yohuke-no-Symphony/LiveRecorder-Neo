@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text.Json;
 using Xunit;
 using Yohuke.LiveRecorder.AI.Contracts;
@@ -5,12 +6,42 @@ using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Files;
+using Yohuke.LiveRecorder.Transcoding.Contracts;
 
 namespace Yohuke.LiveRecorder.AI.Tests;
 
 /// <summary>验证偏好分析证据在模型调用前绑定归档和受众范围。</summary>
 public sealed class OperationsAnalyticsAiEvidenceTests
 {
+    /// <summary>个人制品的页眉和分片都必须属于冻结 UID，即使另一个 UID 落在同一分片。</summary>
+    [Fact]
+    public async Task RejectsAnotherUsersArtifactEvenInTheExpectedBucket()
+    {
+        var input = new OperationsAnalyticsReportInput { Query = new() { Uid = "42" } };
+        var summary = new OperationsAnalyticsReport { Query = input.Query, Totals = new() { InteractionUsers = 1 } };
+        Assert.True(OperationsAnalyticsReportArtifact.Matches(summary, input));
+        Assert.False(OperationsAnalyticsReportArtifact.Matches(summary with { Query = input.Query with { Uid = "298" } }, input));
+
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".zip");
+        try
+        {
+            await using (var file = File.Create(path))
+            {
+                using var archive = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true);
+                await using var entry = archive.CreateEntry("users/2a.json").Open();
+                var users = new[] { new OperationsAnalyticsUserArtifact { Detail = new() { Uid = "298" } } };
+                await JsonSerializer.SerializeAsync(entry, users, WorkerProtocol.JsonOptions);
+            }
+            Assert.False(await OperationsAnalyticsReportArtifact.MatchesUserAsync(path, "42", 1, CancellationToken.None));
+            Assert.False(await OperationsAnalyticsReportArtifact.MatchesUserAsync(path, "42", 0, CancellationToken.None));
+            Assert.True(await OperationsAnalyticsReportArtifact.MatchesUserAsync(path, "298", 1, CancellationToken.None));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     /// <summary>只读取当前用户在报表范围内的普通弹幕原文，校验样本长度和归档坐标。</summary>
     [Fact]
     public async Task ReadsOnlyOriginalVisibleInScopeDanmuForTheExpectedUid()

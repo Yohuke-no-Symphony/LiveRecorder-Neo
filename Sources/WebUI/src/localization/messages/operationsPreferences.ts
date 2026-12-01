@@ -2,11 +2,6 @@ import type { MessageSchema } from '../types'
 
 export const operationsPreferencesZh = {
   title: 'AI 偏好分析',
-  group: '群体',
-  person: '单个用户',
-  task: '任务结果',
-  chooseUser: '选择用户',
-  changeUser: '更换用户',
   workUnavailable: '当前没有可执行偏好分析的 AI Worker。',
   samplesMissing: '本报告引用的依据均为统计数据。',
   refresh: '刷新 AI 状态',
@@ -26,11 +21,6 @@ export const operationsPreferencesZh = {
 
 export const operationsPreferencesEn: MessageSchema<typeof operationsPreferencesZh> = {
   title: 'AI audience preferences',
-  group: 'Audience',
-  person: 'Individual user',
-  task: 'Job result',
-  chooseUser: 'Select user',
-  changeUser: 'Change user',
   workUnavailable: 'No AI worker is available for audience preferences.',
   samplesMissing: 'This report cites statistics as evidence.',
   refresh: 'Refresh AI status',
@@ -50,11 +40,6 @@ export const operationsPreferencesEn: MessageSchema<typeof operationsPreferences
 
 export const operationsPreferencesJa: MessageSchema<typeof operationsPreferencesZh> = {
   title: 'AI 視聴傾向分析',
-  group: '視聴者全体',
-  person: '個別ユーザー',
-  task: 'タスク結果',
-  chooseUser: 'ユーザーを選択',
-  changeUser: 'ユーザーを変更',
   workUnavailable: '視聴傾向分析を行える AI Worker が接続されていません。',
   samplesMissing: 'このレポートでは、集計データを根拠として引用しています。',
   refresh: 'AI の状態を更新',

@@ -10,7 +10,7 @@
                     :max="operationsAnalyticsLimits[key].max" :disabled="disabled" density="compact" hide-details="auto"
                     @update:model-value="updateNumber(key, $event)"/>
     </div>
-    <details class="operations-advanced">
+    <details v-if="!userReport" class="operations-advanced">
       <summary>{{ t('operationsAnalytics.parameters.advanced') }}</summary>
       <div class="form-stack">
         <div class="form-row">
@@ -36,7 +36,7 @@ import type { OperationsAnalyticsParameters, OperationsAnalyticsRankingQuery, Op
 import { clockTime, minuteOfDay, numberFromField, operationsAnalyticsLimits } from '@/models/operationsAnalyticsParameters'
 import OperationsRankingFields from './OperationsRankingFields.vue'
 
-const props = defineProps<{ rooms: OperationsAnalyticsRoom[]; disabled?: boolean }>()
+const props = defineProps<{ rooms: OperationsAnalyticsRoom[]; disabled?: boolean; userReport?: boolean }>()
 const parameters = defineModel<OperationsAnalyticsParameters>({ required: true })
 const basicKeys = ['crossRoomWindowMinutes', 'continuousGapMinutes', 'revisitDays'] as const
 const advancedKeys = ['payingRoomCountLimit'] as const

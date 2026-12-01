@@ -5,7 +5,10 @@
         <span class="text-caption text-medium-emphasis">{{ t('operationsAnalytics.timeZone', { zone: catalog.timeZone }) }}</span>
       </template>
       <form :id="formId" class="form-stack" @submit.prevent="submit">
-        <div class="operations-preset-controls">
+        <v-text-field v-if="personal" v-model="uid" :label="t('operationsAnalytics.uid')" type="text" inputmode="numeric"
+                      required pattern="[0-9]+" maxlength="19" autocomplete="off" density="compact" hide-details="auto"
+                      :disabled="busy" :error-messages="uid && !canonicalUid ? t('operationsAnalytics.invalidUid') : undefined"/>
+        <div v-else class="operations-preset-controls">
           <v-select :model-value="selectedPresetId" :items="presets" item-title="name" item-value="id"
                     :label="label('presets')" :loading="loadingPresets" :disabled="busy || loadingPresets || !presets.length"
                     density="compact" hide-details clearable @update:model-value="applyPreset"/>
@@ -29,7 +32,7 @@
         <OperationsScopeForm v-model:room-ids="roomIds" v-model:start-date="startDate" v-model:end-date="endDate"
                              :catalog="catalog" :catalog-loading="catalogLoading" :catalog-error="catalogError"
                              :disabled="busy" :room-identity="roomIdentity" @retry="emit('retry')"/>
-        <OperationsParametersForm v-model="parameters" :rooms="selectedRooms" :disabled="busy || !catalog"/>
+        <OperationsParametersForm v-model="parameters" :rooms="selectedRooms" :disabled="busy || !catalog" :user-report="personal"/>
         <p v-if="dayStart" class="text-caption text-medium-emphasis">
           {{ label('operatingDayHint', { time: dayStart }) }}
         </p>
@@ -71,8 +74,10 @@ import { useI18n } from 'vue-i18n'
 import { OperationsAnalyticsAPI } from '@/apis/OperationsAnalyticsAPI'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
-import type { OperationsAnalyticsPreset, OperationsAnalyticsQuery, OperationsAnalyticsRooms } from '@/models/operationsAnalytics'
+import type { OperationsAnalyticsPreset, OperationsAnalyticsQuery, OperationsAnalyticsReportType,
+  OperationsAnalyticsRooms } from '@/models/operationsAnalytics'
 import { clockTime, copyOperationsAnalyticsParameters, isValidOperationsAnalyticsParameters } from '@/models/operationsAnalyticsParameters'
+import { audienceUserId } from '@/utilities/eventAssets'
 import OperationsParametersForm from './OperationsParametersForm.vue'
 import OperationsScopeForm from './OperationsScopeForm.vue'
 import type { OperationsRoomIdentity } from './reportDisplay'
@@ -83,6 +88,8 @@ const props = defineProps<{
   catalogLoading?: boolean
   catalogError?: string
   initialQuery?: OperationsAnalyticsQuery
+  reportType: OperationsAnalyticsReportType
+  regenerating?: boolean
   submitting?: boolean
   error?: string
   roomIdentity: (id: string) => OperationsRoomIdentity
@@ -96,6 +103,7 @@ const presetFormId = useId()
 const roomIds = ref<string[]>([])
 const startDate = ref('')
 const endDate = ref('')
+const uid = ref('')
 const parameters = ref(copyOperationsAnalyticsParameters())
 const presets = shallowRef<OperationsAnalyticsPreset[]>([])
 const lastUsed = shallowRef<OperationsAnalyticsQuery>()
@@ -112,13 +120,16 @@ const deleteError = ref('')
 let presetRequests: AbortController | undefined
 let presetMutation: AbortController | undefined
 const label = (key: string, values = {}) => t('operationsAnalytics.parameters.' + key, values)
-const title = computed(() => t(props.initialQuery ? 'operationsAnalytics.regenerate' : 'operationsAnalytics.generate'))
+const personal = computed(() => props.reportType === 'user')
+const title = computed(() => t(props.regenerating ? 'operationsAnalytics.regenerate' :
+  personal.value ? 'operationsAnalytics.generateUserReport' : 'operationsAnalytics.generate'))
+const canonicalUid = computed(() => audienceUserId(uid.value.trim().replace(/^0+/u, '')))
 const selectedPreset = computed(() => presets.value.find(preset => preset.id === selectedPresetId.value))
 const selectedRooms = computed(() => (props.catalog?.rooms ?? []).filter(room => roomIds.value.includes(room.id)))
 const dayStart = computed(() => clockTime(parameters.value.operatingDayStartMinute))
 const canSavePreset = computed(() => roomIds.value.length > 0 && isValidOperationsAnalyticsParameters(parameters.value))
 const canSubmit = computed(() => Boolean(props.catalog) && canSavePreset.value && !!startDate.value && !!endDate.value &&
-  startDate.value <= endDate.value)
+  startDate.value <= endDate.value && (!personal.value || Boolean(canonicalUid.value)))
 const busy = computed(() => props.submitting || writingPreset.value)
 
 watch(opened, value =>
@@ -126,8 +137,9 @@ watch(opened, value =>
   if (value)
   {
     applyQuery(props.initialQuery)
+    uid.value = props.initialQuery?.uid ?? ''
     selectedPresetId.value = null
-    void loadPresets()
+    if (!personal.value) { void loadPresets() }
   }
   else
   {
@@ -147,7 +159,7 @@ onScopeDispose(() =>
 
 function applyQuery(query?: OperationsAnalyticsQuery): void
 {
-  roomIds.value = [...(query?.roomIds ?? [])]
+  roomIds.value = [...(query?.roomIds ?? (personal.value ? props.catalog?.archivedRoomIds : undefined) ?? [])]
   startDate.value = query?.startDate ?? props.catalog?.defaultStartDate ?? ''
   endDate.value = query?.endDate ?? props.catalog?.defaultEndDate ?? ''
   parameters.value = query ? copyOperationsAnalyticsParameters(query.parameters, 0) :
@@ -193,6 +205,7 @@ function submit(): void
   if (!canSubmit.value || busy.value) { return }
   emit('submit', {
     roomIds: [...roomIds.value], startDate: startDate.value, endDate: endDate.value, parameters: selectedParameters(),
+    ...(personal.value ? { uid: canonicalUid.value } : {}),
   })
 }
 

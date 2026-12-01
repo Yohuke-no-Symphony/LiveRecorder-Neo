@@ -24,9 +24,11 @@ namespace Yohuke.LiveRecorder.Http.Tests;
 
 internal static class OperationsAudiencePreferencesHttpVerifier
 {
-    internal static async Task VerifyAsync(HttpServerFixture fixture, int port, string reportPath, CancellationToken cancellationToken)
+    internal static async Task VerifyAsync(HttpServerFixture fixture, int port, string reportPath, string userReportPath,
+        CancellationToken cancellationToken)
     {
         var basePath = reportPath + "/ai";
+        var userPath = userReportPath + "/ai";
         var global = (await fixture.Admin.Client.GetFromJsonAsync<ServerSettings>("/api/settings", JsonFiles.Options, cancellationToken))!;
         global.Ai = new()
         {
@@ -53,6 +55,14 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         using (var privateReport = await reader.SendAsync(HttpMethod.Post, basePath + "/status", new { force = false }))
         {
             Assert.Equal(HttpStatusCode.NotFound, privateReport.StatusCode);
+        }
+        using (var roomPersonal = await fixture.Admin.SendAsync(HttpMethod.Post, basePath, new { uid = "42" }))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, roomPersonal.StatusCode);
+        }
+        using (var wrongUid = await fixture.Admin.SendAsync(HttpMethod.Post, userPath, new { uid = "43" }))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, wrongUid.StatusCode);
         }
 
         var (legacy, _) = await CreateWorkerAsync(fixture, "Legacy preferences test worker", cancellationToken);
@@ -159,9 +169,12 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             Assert.DoesNotContain(group.Id, await genericList.Content.ReadAsStringAsync(cancellationToken), StringComparison.Ordinal);
 
             await StopWorkerAsync(otherLifetime, otherRuntime);
-            var personal = await QueueAsync(fixture.Admin, basePath, "42", false);
+            var personal = await QueueAsync(fixture.Admin, userPath, null, false);
             Assert.NotEqual(group.Id, personal.Id);
-            var personalResult = await WaitAsync(fixture.Admin, basePath, personal.Id, "Completed", logs, cancellationToken);
+            var personalResult = await WaitAsync(fixture.Admin, userPath, personal.Id, "Completed", logs, cancellationToken);
+            using var latest = await fixture.Admin.SendAsync(HttpMethod.Post, userPath + "/status", new { });
+            latest.EnsureSuccessStatusCode();
+            Assert.Equal(personal.Id, (await latest.Content.ReadFromJsonAsync<AiAudiencePreferencesStatus>(cancellationToken))?.Job?.Id);
             var topic = Assert.Single(personalResult.Result!.Findings, finding => finding.Category == "Topic");
             var rawId = Assert.Single(topic.EvidenceIds);
             Assert.StartsWith("a", rawId, StringComparison.Ordinal);
@@ -184,8 +197,8 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             Assert.All(requests, request => Assert.Null(SectionPrompt(request)["uid"]));
 
             Volatile.Write(ref invalidReference, 1);
-            var invalid = await QueueAsync(fixture.Admin, basePath, "42", true);
-            var rejected = await WaitAsync(fixture.Admin, basePath, invalid.Id, "Failed", logs, cancellationToken);
+            var invalid = await QueueAsync(fixture.Admin, userPath, "42", true);
+            var rejected = await WaitAsync(fixture.Admin, userPath, invalid.Id, "Failed", logs, cancellationToken);
             Assert.Null(rejected.Result);
             var failureLogs = await ReadAnalysisLogsAsync(invalid.Id);
             Assert.Contains(failureLogs.Entries, entry => entry.Message.Contains("Ended with status Failed", StringComparison.Ordinal));
@@ -194,8 +207,8 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             global.Ai.MaxModelRequests = 4;
             using var budget = await fixture.Admin.SendAsync(HttpMethod.Put, "/api/settings", global);
             Assert.Equal(HttpStatusCode.OK, budget.StatusCode);
-            var limited = await QueueAsync(fixture.Admin, basePath, "42", true);
-            var limitReached = await WaitAsync(fixture.Admin, basePath, limited.Id, "Failed", logs, cancellationToken);
+            var limited = await QueueAsync(fixture.Admin, userPath, "42", true);
+            var limitReached = await WaitAsync(fixture.Admin, userPath, limited.Id, "Failed", logs, cancellationToken);
             Assert.Equal("AI_CALL_LIMIT_REACHED", limitReached.Job!.ErrorCode);
             Assert.Equal(4, limitReached.Job.ModelRequests);
             Assert.Equal("Failed", limitReached.Job.Stages![1].State);

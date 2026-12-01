@@ -1,24 +1,7 @@
 <template>
-  <ContentCard :title="t('operationsPreferences.title')">
+  <ContentCard class="preferences-card" :title="t('operationsPreferences.title')">
     <template v-if="hasTarget" #header-actions>
-      <v-btn icon="mdi-refresh" size="small" variant="text" type="button" :aria-label="t('operationsPreferences.refresh')"
-             :title="t('operationsPreferences.refresh')" :loading="loading" :disabled="!!action" @click="refresh"/>
-    </template>
-    <v-tabs v-model="mode" color="primary" density="compact" show-arrows class="preferences-tabs"
-            :aria-label="t('operationsPreferences.title')">
-      <v-tab v-for="scope in modes" :id="panelId + '-' + scope" :key="scope" :value="scope" :aria-controls="panelId">
-        {{ t('operationsPreferences.' + scope) }}
-      </v-tab>
-    </v-tabs>
-    <div :id="panelId" role="tabpanel" :aria-labelledby="panelId + '-' + mode" tabindex="0" class="preferences-panel">
-      <div v-if="mode === 'person' || job || showEmpty || canGenerate || action === 'generate'" class="preferences-toolbar">
-        <div v-if="mode === 'person'" class="preferences-user">
-          <AnalyticsUserIdentity v-if="uid" :user-id="uid" :user-name="userName || t('operationsAnalytics.unknownUserName')" show-uid/>
-          <v-btn type="button" color="primary" size="small" :variant="uid ? 'text' : 'tonal'" prepend-icon="mdi-account-search-outline"
-                 @click="emit('lookup', $event.currentTarget)">
-            {{ t(uid ? 'operationsPreferences.changeUser' : 'operationsPreferences.chooseUser') }}
-          </v-btn>
-        </div>
+      <div class="preferences-header-actions">
         <div v-if="job" class="preferences-job">
           <div role="status" :class="{ 'd-sr-only': running }">
             <span v-if="running">{{ t(job.cancelRequested ? 'taskHistory.cancelling' : 'replay.states.' + job.state) }}</span>
@@ -36,14 +19,16 @@
             </template>
           </AiAnalysisDetailsDialog>
         </div>
-        <p v-else-if="showEmpty" class="text-body-2 text-medium-emphasis">
-          {{ t(readOnlySnapshot ? 'operationsAnalytics.noValues' : 'replay.aiEmpty') }}
-        </p>
-        <CardActions v-if="canGenerate || action === 'generate'" embedded class="preferences-actions">
-          <v-btn type="button" color="primary" size="small" prepend-icon="mdi-creation"
-                 :loading="action === 'generate'" @click="generate">{{ t(job || status?.result ? 'replay.regenerate' : 'replay.generate') }}</v-btn>
-        </CardActions>
+        <v-btn v-if="canGenerate || action === 'generate'" type="button" color="primary" size="small" prepend-icon="mdi-creation"
+               :loading="action === 'generate'" @click="generate">{{ t(job || status?.result ? 'replay.regenerate' : 'replay.generate') }}</v-btn>
+        <v-btn icon="mdi-refresh" size="small" variant="text" type="button" :aria-label="t('operationsPreferences.refresh')"
+               :title="t('operationsPreferences.refresh')" :loading="loading" :disabled="!!action" @click="refresh"/>
       </div>
+    </template>
+    <div class="preferences-panel">
+      <p v-if="showEmpty" class="text-body-2 text-medium-emphasis">
+        {{ t(readOnlySnapshot ? 'operationsAnalytics.noValues' : 'replay.aiEmpty') }}
+      </p>
       <v-alert v-if="error" type="error" density="compact" role="alert">{{ error }}</v-alert>
       <p v-if="!readOnlySnapshot && status && !status.enabled" class="text-body-2 text-medium-emphasis">
         {{ t('replay.aiDisabled') }}
@@ -93,7 +78,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useOperationsAi } from '@/composables/useOperationsAi'
 import type { OperationsAnalyticsReport } from '@/models/operationsAnalytics'
@@ -101,27 +86,21 @@ import type { OperationsAiEvidence } from '@/models/operationsAi'
 import { useAuthStore } from '@/stores/auth'
 import { formatMoney, formatNumber } from '@/utilities/format'
 import AiAnalysisDetailsDialog from '@/components/analytics/AiAnalysisDetailsDialog.vue'
-import AnalyticsUserIdentity from '@/components/analytics/AnalyticsUserIdentity.vue'
-import CardActions from '@/components/common/CardActions.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
 import StatusChip from '@/components/common/StatusChip.vue'
 import OperationsDataTable from './OperationsDataTable.vue'
 import type { OperationsRoomIdentity } from './reportDisplay'
 
 const props = defineProps<{ report: OperationsAnalyticsReport; roomIdentity: (id: string) => OperationsRoomIdentity;
-  uid?: string; userName?: string | null; jobId?: string; readOnlySnapshot?: boolean }>()
-const emit = defineEmits<{ lookup: [trigger: EventTarget | null]; stale: [] }>()
+  jobId?: string; readOnlySnapshot?: boolean }>()
+const emit = defineEmits<{ stale: [] }>()
 const { t } = useI18n()
 const auth = useAuthStore()
-const panelId = useId()
 const detailsOpen = ref(false)
-const mode = ref<'group' | 'person' | 'task'>(props.jobId ? 'task' : 'group')
-const modes = computed(() => props.jobId ? ['group', 'person', 'task'] : ['group', 'person'])
-const subject = computed(() => mode.value === 'person' ? props.uid || null : undefined)
-const requestedJob = computed(() => mode.value === 'task' ? props.jobId : undefined)
+const subject = computed(() => props.report.query.uid ?? undefined)
+const requestedJob = computed(() => props.jobId)
 const reportId = computed(() => props.report.reportId)
 const readOnlySnapshot = computed(() => Boolean(props.readOnlySnapshot))
-watch(() => props.jobId, id => { mode.value = id ? 'task' : 'group' }, { flush: 'sync' })
 const { status, job, running, loading, action, error, hasTarget, canGenerate, canCancel, refresh, generate, cancel } =
   useOperationsAi(reportId, subject, requestedJob, () => emit('stale'), readOnlySnapshot)
 watch(() => job.value?.id, () => { detailsOpen.value = false }, { flush: 'sync' })
@@ -139,8 +118,9 @@ const roomRows = computed(() => props.report.query.roomIds.map((id, index) => [
 </script>
 
 <style scoped>
-.preferences-tabs {
-  border-block-end: 1px solid rgba(var(--v-theme-on-surface), .1);
+.preferences-card :deep(.card-header-actions) {
+  min-width: 0;
+  margin-inline-start: auto;
 }
 
 .preferences-panel, .preferences-result {
@@ -149,26 +129,19 @@ const roomRows = computed(() => props.report.query.roomIds.map((id, index) => [
   gap: 12px;
 }
 
-.preferences-panel {
-  padding-block-start: 12px;
-}
-
-.preferences-toolbar, .preferences-user {
+.preferences-header-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   min-width: 0;
-  gap: 8px 12px;
+  gap: 4px 6px;
 }
 
 .preferences-job {
   display: flex;
   align-items: center;
   gap: 4px;
-}
-
-.preferences-actions {
-  margin-inline-start: auto;
 }
 
 .preferences-result:not(:first-child) {

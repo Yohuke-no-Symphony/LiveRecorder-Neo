@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import type { GridComponentOption, ScrollableLegendComponentOption } from 'echarts'
 import { getServerUrl } from '@/apis/ServerURL'
 import { formatNumber } from '@/utilities/format'
-import type { OperationsAnalyticsOverlap, OperationsAnalyticsReport } from '@/models/operationsAnalytics'
+import type { OperationsAnalyticsMetrics, OperationsAnalyticsOverlap, OperationsAnalyticsReport } from '@/models/operationsAnalytics'
 
 export interface OperationsRoomIdentity
 {
@@ -124,6 +124,11 @@ export function reportingTime(value: string | null | undefined, locale: string, 
 export function hourLabel(hour: number): string
 {
   return String(hour).padStart(2, '0') + ':00'
+}
+
+export function interactionCount(metrics: OperationsAnalyticsMetrics): number
+{
+  return metrics.danmuCount + metrics.giftCount + metrics.superChatCount + metrics.guardCount + metrics.redPocketCount
 }
 
 export interface OverlapCell

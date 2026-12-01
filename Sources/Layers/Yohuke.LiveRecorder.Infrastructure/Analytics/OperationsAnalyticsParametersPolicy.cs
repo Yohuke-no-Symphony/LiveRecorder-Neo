@@ -53,6 +53,17 @@ public static class OperationsAnalyticsParametersPolicy
         return rooms.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToArray();
     }
 
+    internal static string NormalizeUid(string? uid)
+    {
+        var text = uid?.Trim();
+        if (text is null || !text.All(char.IsAsciiDigit) ||
+            !long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value <= 0)
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_INVALID);
+        }
+        return value.ToString(CultureInfo.InvariantCulture);
+    }
+
     private static string NormalizeRoomId(string id) => ReadRoomId(id).ToString(CultureInfo.InvariantCulture);
 
     private static long ReadRoomId(string? id) =>

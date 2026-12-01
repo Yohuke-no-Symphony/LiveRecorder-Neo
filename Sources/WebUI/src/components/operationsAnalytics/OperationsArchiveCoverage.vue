@@ -3,10 +3,13 @@
     <div v-if="scope || status.status !== 'Completed'" class="operations-coverage-context">
       <span v-if="status.status !== 'Completed'" role="status" data-report-state class="text-body-2"
             :class="{ 'text-warning': status.status === 'Partial' || status.status === 'Stale', 'text-error': status.status === 'Failed' }">
-        {{ t('operationsAnalytics.states.' + status.status) }}
+        {{ stateLabel }}
       </span>
       <span v-if="scope" class="operations-coverage-range text-body-2 text-medium-emphasis">
         {{ dateRange }}
+      </span>
+      <span v-if="scope?.uid && !status.report" class="text-body-2 text-medium-emphasis">
+        {{ t('operationsAnalytics.uid') }} {{ scope.uid }}
       </span>
       <span v-if="observedRange" class="text-caption text-medium-emphasis">{{ observedRange }}</span>
       <span v-else-if="scope?.parameters" class="text-caption text-medium-emphasis">
@@ -22,10 +25,6 @@
         <dd :class="metric.color">{{ metric.value }}</dd>
       </div>
     </dl>
-    <OperationsTaskStages v-if="stages.length" :key="status.id" :stages="stages" task-type="BuildReport"/>
-    <v-progress-linear v-else-if="pending && !error" color="primary" class="mt-3"
-                       :model-value="Math.max(0, Math.min(1, status.progress)) * 100" :indeterminate="status.progress <= 0"
-                       :aria-label="t('operationsAnalytics.states.' + status.status)"/>
   </ContentCard>
 </template>
 
@@ -37,20 +36,20 @@ import { clockTime } from '@/models/operationsAnalyticsParameters'
 import { formatNumber } from '@/utilities/format'
 import ContentCard from '@/components/common/ContentCard.vue'
 import OperationsRoomBadge from './OperationsRoomBadge.vue'
-import OperationsTaskStages from './OperationsTaskStages.vue'
 import { reportingDate, reportingTime, type OperationsRoomIdentity } from './reportDisplay'
 
 const props = defineProps<{
   status: OperationsAnalyticsReportStatus
   scope?: OperationsAnalyticsQuery
   roomIdentity: (id: string) => OperationsRoomIdentity
-  pending?: boolean
-  error?: boolean
 }>()
-const { t, locale } = useI18n()
-const stages = computed(() => (props.status.stages ?? []).map(({ errorCode, ...stage }) => ({
-  ...stage, error: errorCode, metrics: [],
-})))
+const { t, te, locale } = useI18n()
+const stateLabel = computed(() =>
+{
+  const { status, errorCode } = props.status
+  const errorKey = 'taskHistory.errors.' + errorCode
+  return status === 'Failed' && errorCode && te(errorKey) ? t(errorKey) : t('operationsAnalytics.states.' + status)
+})
 const dateRange = computed(() => props.scope ? t('operationsAnalytics.range', {
   from: reportingDate(props.scope.startDate, locale.value), to: reportingDate(props.scope.endDate, locale.value),
 }) : '')

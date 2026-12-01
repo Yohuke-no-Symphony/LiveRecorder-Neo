@@ -50,7 +50,8 @@ public sealed class OperationsAnalyticsReportService
         var defaults = settings.OperationsAnalyticsDefaults;
         var end = OperationsAnalyticsCalendar.GetOperatingDate(timeProvider.GetUtcNow().UtcDateTime, zone, defaults.Parameters.OperatingDayStartMinute);
         var start = DateOnly.FromDayNumber(Math.Max(1, end.DayNumber - defaults.RecentDays + 1));
-        return new(await ReadRoomsAsync(cancellationToken), settings.TimeZone, start, end) { Defaults = defaults };
+        var (rooms, archivedRoomIds) = await ReadRoomsAsync(cancellationToken);
+        return new(rooms, settings.TimeZone, start, end) { Defaults = defaults, ArchivedRoomIds = archivedRoomIds };
     }
 
     /// <summary>创建由分析节点执行的报表请求。</summary>
@@ -59,7 +60,7 @@ public sealed class OperationsAnalyticsReportService
     {
         var settings = await settingsStore.GetAsync(cancellationToken);
         var normalized = Normalize(query, settings.OperationsAnalyticsDefaults.Parameters);
-        var rooms = await ReadRoomsAsync(cancellationToken);
+        var (rooms, _) = await ReadRoomsAsync(cancellationToken);
         var lookup = rooms.ToDictionary(room => room.Id, StringComparer.Ordinal);
         if (normalized.RoomIds.Any(id => !lookup.ContainsKey(id)))
         {
@@ -73,7 +74,7 @@ public sealed class OperationsAnalyticsReportService
         var job = new OperationsAnalyticsJob
         {
             Kind = OperationsAnalyticsAssignment.BUILD_REPORT,
-            Title = string.Join(" · ", normalized.RoomIds.Select(id => lookup[id].Name)
+            Title = normalized.Uid is { } uid ? "UID " + uid : string.Join(" · ", normalized.RoomIds.Select(id => lookup[id].Name)
                 .Where(name => !string.IsNullOrWhiteSpace(name)).Take(3)),
             OwnerId = ownerId,
             OwnerName = ownerName,
@@ -91,9 +92,9 @@ public sealed class OperationsAnalyticsReportService
         return Status(job, job.State, 0);
     }
 
-    internal Task<OperationsAnalyticsQuery?> ReadLastQueryAsync(string ownerId, CancellationToken cancellationToken) =>
+    internal Task<OperationsAnalyticsQuery?> ReadLastRoomQueryAsync(string ownerId, CancellationToken cancellationToken) =>
         Jobs.Find(job => job.OwnerId == ownerId && job.Kind == OperationsAnalyticsAssignment.BUILD_REPORT &&
-                job.State != OperationsAnalyticsHistoryService.DELETED_STATE && job.ReportQuery != null)
+                job.State != OperationsAnalyticsHistoryService.DELETED_STATE && job.ReportQuery != null && job.ReportQuery.Uid == null)
             .SortByDescending(job => job.CreatedAtUtc).ThenByDescending(job => job.Id)
             .Project(job => job.ReportQuery).FirstOrDefaultAsync(cancellationToken);
 
@@ -139,6 +140,10 @@ public sealed class OperationsAnalyticsReportService
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }
         var (job, report) = await RequirePublishedAsync(id, ownerId, cancellationToken, allowStaleSnapshot);
+        if (report.Query.Uid is not null)
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_INVALID);
+        }
         var items = (long)(page - 1) * PAGE_SIZE >= report.CombinationCount ? [] :
             await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsCombination[]>(indexes.IndexPath(job),
                 "combinations/" + page.ToString(CultureInfo.InvariantCulture) + ".json", cancellationToken) ?? [];
@@ -175,11 +180,12 @@ public sealed class OperationsAnalyticsReportService
     }
 
     internal async Task RequireVersionAsync(string id, string ownerId, string fingerprint, CancellationToken cancellationToken,
-        string? artifactSha256 = null)
+        string? artifactSha256, string? audienceUid)
     {
         var job = await RequireOwnedAsync(id, ownerId, cancellationToken);
         if (job.State != "Completed" || job.Fingerprint != fingerprint ||
-            artifactSha256 is not null && job.IndexSha256 != artifactSha256 || !indexes.HasIndex(job))
+            artifactSha256 is not null && job.IndexSha256 != artifactSha256 || !indexes.HasIndex(job) ||
+            job.ReportQuery?.Uid is { } subject && audienceUid != subject)
         {
             throw new InfrastructureException(MessageCode.OPERATIONS_ANALYTICS_REPORT_STALE, 409);
         }
@@ -189,11 +195,11 @@ public sealed class OperationsAnalyticsReportService
     internal async Task<OperationsAnalyticsUserArtifact?> ReadUserAsync(OperationsAnalyticsJob job, string uid,
         CancellationToken cancellationToken)
     {
-        if (!long.TryParse(uid?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number <= 0)
+        var key = OperationsAnalyticsParametersPolicy.NormalizeUid(uid);
+        if (job.ReportQuery?.Uid is { } subject && key != subject)
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }
-        var key = number.ToString(CultureInfo.InvariantCulture);
         var users = await OperationsAnalyticsReportArtifact.ReadUsersAsync(indexes.IndexPath(job), [key], cancellationToken);
         return users.FirstOrDefault();
     }
@@ -237,7 +243,8 @@ public sealed class OperationsAnalyticsReportService
         }
         await using var stream = File.OpenRead(path);
         var input = await JsonSerializer.DeserializeAsync<OperationsAnalyticsReportInput>(stream, JsonFiles.Options, cancellationToken);
-        return input is not null && input.ReportId == job.Id && input.Fingerprint == job.Fingerprint ? input :
+        return input?.Query is { } query && input.ReportId == job.Id && input.Fingerprint == job.Fingerprint &&
+            query.Uid == job.ReportQuery?.Uid ? input :
             throw new InfrastructureException(MessageCode.OPERATIONS_ANALYTICS_REPORT_UNAVAILABLE, 409);
     }
 
@@ -403,7 +410,8 @@ public sealed class OperationsAnalyticsReportService
         job.ReportFromUtc is { } from && job.ReportToUtc is { } to ? (from, to)
             : OperationsAnalyticsCalendar.RangeUtc(job.ReportQuery!, TimeZoneInfo.FindSystemTimeZoneById(settings.TimeZone));
 
-    internal async Task<IReadOnlyList<OperationsAnalyticsRoom>> ReadRoomsAsync(CancellationToken cancellationToken)
+    internal async Task<(IReadOnlyList<OperationsAnalyticsRoom> Rooms, IReadOnlyList<string> ArchivedRoomIds)> ReadRoomsAsync(
+        CancellationToken cancellationToken)
     {
         var roomFilter = Builders<BroadcastSession>.Filter.Where(session => !session.IsHidden && !session.IsTrashed && session.ProjectionReady &&
             session.EndedAtUtc != null && session.RoomId > 0);
@@ -423,7 +431,8 @@ public sealed class OperationsAnalyticsReportService
             var id = roomId.ToString(CultureInfo.InvariantCulture);
             rooms.Add(roomId, new() { Id = id, StreamerId = "room:" + id });
         }
-        return rooms.Values.OrderBy(room => room.Name, StringComparer.OrdinalIgnoreCase).ThenBy(room => room.Id).ToArray();
+        return (rooms.Values.OrderBy(room => room.Name, StringComparer.OrdinalIgnoreCase).ThenBy(room => room.Id).ToArray(),
+            archivedRoomIds.Order().Select(id => rooms[id].Id).ToArray());
     }
 
     internal async Task<OperationsAnalyticsJob> RequireOwnedAsync(string id, string ownerId, CancellationToken cancellationToken) =>
@@ -453,7 +462,8 @@ public sealed class OperationsAnalyticsReportService
         {
             var report = await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsReport>(
                 indexes.IndexPath(job), "summary.json", cancellationToken);
-            if (report is not null && report.ReportId == job.Id && report.Fingerprint == job.Fingerprint)
+            if (report?.Query is { } query && report.ReportId == job.Id && report.Fingerprint == job.Fingerprint &&
+                query.Uid == job.ReportQuery?.Uid)
             {
                 return report;
             }
@@ -483,6 +493,7 @@ public sealed class OperationsAnalyticsReportService
         }
         var rooms = OperationsAnalyticsParametersPolicy.NormalizeRooms(query.RoomIds);
         var parameters = OperationsAnalyticsParametersPolicy.Normalize(query.Parameters ?? defaults);
+        var uid = query.Uid is null ? null : OperationsAnalyticsParametersPolicy.NormalizeUid(query.Uid);
         if (parameters.InitialRanking.RoomId is { } roomId && !rooms.Contains(roomId, StringComparer.Ordinal))
         {
             if (query.Parameters is not null)
@@ -491,7 +502,7 @@ public sealed class OperationsAnalyticsReportService
             }
             parameters = parameters with { InitialRanking = parameters.InitialRanking with { RoomId = null } };
         }
-        return query with { RoomIds = rooms, Parameters = parameters };
+        return query with { RoomIds = rooms, Parameters = parameters, Uid = uid };
     }
 
     private static string ScopeFingerprint(IReadOnlyList<OperationsAnalyticsArchive> scope) =>

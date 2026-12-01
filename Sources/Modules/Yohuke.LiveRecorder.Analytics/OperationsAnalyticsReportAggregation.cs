@@ -24,7 +24,8 @@ internal sealed class OperationsAnalyticsReportAggregation
         roomTotals = input.Rooms.ToDictionary(room => room.Id, _ => new OperationsAnalyticsMetrics(), StringComparer.Ordinal);
         streamerIds = input.Rooms.ToDictionary(room => room.Id,
             room => string.IsNullOrWhiteSpace(room.StreamerId) ? "room:" + room.Id : room.StreamerId, StringComparer.Ordinal);
-        evidence = new(input.Query.Parameters?.GroupDanmuSampleLimit ?? OperationsAnalyticsParameters.MAX_GROUP_DANMU_SAMPLES);
+        evidence = new(input.Query.Uid is null ? input.Query.Parameters?.GroupDanmuSampleLimit ??
+            OperationsAnalyticsParameters.MAX_GROUP_DANMU_SAMPLES : 0);
         if (input.Query.Parameters is { } parameters)
         {
             activity = new(parameters, input.Query.EndDate, input.AsOfUtc, zone, roomOrder);
@@ -136,6 +137,25 @@ internal sealed class OperationsAnalyticsReportAggregation
 
     internal OperationsAnalyticsReportData Build(OperationsAnalyticsCoverage coverage, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var summary = new OperationsAnalyticsReport
+        {
+            ReportId = input.ReportId,
+            Fingerprint = input.Fingerprint,
+            Query = input.Query,
+            TimeZone = input.TimeZone,
+            FromUtc = input.FromUtc,
+            ToUtc = input.ToUtc,
+            Coverage = coverage,
+            Totals = totals,
+            Days = days.OrderBy(day => day.Key).Select(day => day.Value.Build()).ToArray(),
+            InteractionsByHour = hours
+        };
+        if (input.Query.Uid is { } uid)
+        {
+            return BuildUserReport(summary, uid);
+        }
+
         var audience = new OperationsAnalyticsAudienceAggregation(roomOrder, roomTotals, streamerIds);
         var artifacts = new List<OperationsAnalyticsUserArtifact>(users.Count);
         foreach (var user in users.Values)
@@ -161,22 +181,13 @@ internal sealed class OperationsAnalyticsReportAggregation
         var combinations = audience.BuildCombinations();
         return new()
         {
-            Report = new()
+            Report = summary with
             {
-                ReportId = input.ReportId,
-                Fingerprint = input.Fingerprint,
-                Query = input.Query,
-                TimeZone = input.TimeZone,
-                FromUtc = input.FromUtc,
-                ToUtc = input.ToUtc,
-                Coverage = coverage,
-                Totals = totals,
                 Rooms = audience.BuildRooms(),
                 ExclusiveUsers = audience.ExclusiveUsers,
                 Overlaps = audience.BuildOverlaps(),
                 RoomDistribution = audience.BuildRoomDistribution(),
                 StreamerDistribution = audience.BuildStreamerDistribution(),
-                Days = days.OrderBy(day => day.Key).Select(day => day.Value.Build()).ToArray(),
                 RevenueFlows = revenueFlows.OrderBy(flow => roomOrder[flow.Key.RoomId])
                     .ThenBy(flow => flow.Key.Cohort, StringComparer.Ordinal).ThenBy(flow => flow.Key.Kind, StringComparer.Ordinal)
                     .Select(flow => new OperationsAnalyticsRevenueFlow
@@ -188,13 +199,35 @@ internal sealed class OperationsAnalyticsReportAggregation
                     }).ToArray(),
                 FirstFlows = audience.BuildFirstFlows(),
                 CombinationCount = combinations.Length,
-                InteractionsByHour = hours,
                 ActivityInsights = activity?.Build()
             },
             Combinations = combinations,
             Users = artifacts.ToArray(),
             Evidence = evidence.Build(),
             ActivitySamples = activity?.BuildSamples() ?? []
+        };
+    }
+
+    private OperationsAnalyticsReportData BuildUserReport(OperationsAnalyticsReport summary, string uid)
+    {
+        var artifact = users.GetValueOrDefault(uid)?.Build(roomOrder);
+        if (artifact is not null && activity is not null)
+        {
+            artifact = activity.AddUser(artifact);
+        }
+        var roomDetails = artifact?.Detail.Rooms.ToDictionary(room => room.RoomId, StringComparer.Ordinal);
+        return new()
+        {
+            Report = summary with
+            {
+                Totals = artifact?.Detail.Metrics ?? summary.Totals,
+                Rooms = roomTotals.OrderBy(room => roomOrder[room.Key]).Select(room => new OperationsAnalyticsReportRoom
+                {
+                    RoomId = room.Key,
+                    Metrics = roomDetails?.GetValueOrDefault(room.Key)?.Metrics ?? room.Value
+                }).ToArray()
+            },
+            Users = artifact is null ? [] : [artifact]
         };
     }
 

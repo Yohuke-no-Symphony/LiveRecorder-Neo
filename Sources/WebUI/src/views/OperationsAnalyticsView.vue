@@ -1,35 +1,62 @@
 <template>
-  <PageHeader :title="t('shell.nav.operationsAnalytics')">
+  <PageHeader :title="t(requestedReport && currentScope ? 'operationsAnalytics.types.' + reportType : 'shell.nav.operationsAnalytics')">
     <v-btn v-if="requestedReport" variant="text" prepend-icon="mdi-history" @click="showHistory">
       {{ t('operationsAnalytics.history.title') }}
     </v-btn>
-    <v-btn v-if="currentScope" variant="tonal" prepend-icon="mdi-refresh" @click="openGeneration($event, currentScope)">
+    <v-btn v-if="currentScope && !pending" variant="tonal" prepend-icon="mdi-refresh"
+           @click="openGeneration($event.currentTarget, reportType, currentScope, true)">
       {{ t('operationsAnalytics.regenerate') }}
     </v-btn>
-    <v-btn color="primary" prepend-icon="mdi-chart-box-outline" @click="openGeneration($event)">
-      {{ t('operationsAnalytics.generate') }}
+    <v-btn color="primary" prepend-icon="mdi-chart-box-outline" @click="openGeneration($event.currentTarget, reportType)">
+      {{ t(reportType === 'user' ? 'operationsAnalytics.generateUserReport' : 'operationsAnalytics.generate') }}
     </v-btn>
   </PageHeader>
   <div class="operations-layout">
     <OperationsGenerationDialog v-model="generationOpen" :initial-query="generationScope" :catalog="displayCatalog"
+                                :report-type="generationType" :regenerating="regenerating"
                                 :catalog-loading="catalogLoading" :catalog-error="catalogError" :submitting="submitting"
                                 :error="generationError" :room-identity="roomIdentity"
                                 @submit="submit" @retry="loadCatalog" @closed="restoreGenerationFocus"/>
-    <OperationsHistoryList v-if="!requestedReport && !id" :room-identity="roomIdentity" @open="openHistory"/>
+    <template v-if="!requestedReport && !id">
+      <v-tabs :model-value="historyType" color="primary" density="compact" :aria-label="t('operationsAnalytics.types.label')"
+              @update:model-value="selectHistoryType">
+        <v-tab :id="historyPanelId + '-room'" value="room" :aria-controls="historyPanelId">{{ t('operationsAnalytics.types.room') }}</v-tab>
+        <v-tab :id="historyPanelId + '-user'" value="user" :aria-controls="historyPanelId">{{ t('operationsAnalytics.types.user') }}</v-tab>
+      </v-tabs>
+      <div :id="historyPanelId" role="tabpanel" :aria-labelledby="historyPanelId + '-' + historyType">
+        <OperationsHistoryList :key="historyType" :report-type="historyType" :room-identity="roomIdentity" @open="openHistory"/>
+      </div>
+    </template>
 
     <v-alert v-if="error" type="error" role="alert">
       {{ error }}
       <v-btn v-if="id" variant="text" size="small" :disabled="loading" @click="refresh">{{ t('core.errors.retry') }}</v-btn>
     </v-alert>
-    <OperationsArchiveCoverage v-if="status" :status="status" :scope="currentScope"
-                               :room-identity="roomIdentity" :pending="pending" :error="Boolean(error)"/>
-    <v-progress-linear v-else-if="loading && requestedReport" color="primary" indeterminate
-                       :aria-label="t('operationsAnalytics.states.Running')"/>
-
-    <div v-if="report" :key="report.reportId" class="operations-results" :style="contentsStyle">
+    <OperationsReportProgressDialog v-if="status" v-model="progressOpen" :status="status" :error="error" :loading="loading"
+                                    @closed="restoreProgressFocus" @retry="refresh"/>
+    <div v-if="pending && !error" class="operations-loading">
+      <v-btn ref="progressTrigger" type="button" icon variant="text" size="large" :aria-label="progressLabel"
+             :title="progressLabel" @click="progressOpen = true">
+        <v-progress-circular color="primary" indeterminate size="32" width="3" aria-hidden="true"/>
+      </v-btn>
+    </div>
+    <OperationsArchiveCoverage v-else-if="status && !pending" ref="coverage" tabindex="-1" :status="status" :scope="currentScope"
+                               :room-identity="roomIdentity"/>
+    <v-alert v-if="userError" type="error" role="alert">
+      {{ userError }}
+      <v-btn variant="text" size="small" :disabled="userLoading" @click="loadUserDetail">{{ t('core.errors.retry') }}</v-btn>
+    </v-alert>
+    <ContentCard v-else-if="userDetail === null && reportUid" :title="t('operationsAnalytics.types.user')">
+      <template #suffix><span class="text-caption text-medium-emphasis">UID {{ reportUid }}</span></template>
+      <p class="text-body-2 text-medium-emphasis" role="status">{{ t('operationsAnalytics.noUser') }}</p>
+    </ContentCard>
+    <div v-else-if="userLoading || (loading && requestedReport && !status)" class="operations-loading">
+      <v-progress-circular color="primary" indeterminate :aria-label="t('operationsAnalytics.loadingReport')"/>
+    </div>
+    <div v-if="report && (!reportUid || userDetail)" :key="report.reportId" class="operations-results" :style="contentsStyle">
       <div ref="contentsElement" class="operations-navigation">
         <AnalyticsContents ref="contents" :sections="sections" :scroll-offset="contentsHeight">
-          <template #actions>
+          <template v-if="!reportUid" #actions>
             <v-btn ref="lookupToggle" type="button" size="small" color="primary" prepend-icon="mdi-account-search-outline"
                    class="operations-lookup-toggle" :variant="lookupOpen ? 'tonal' : 'text'"
                    :aria-expanded="lookupOpen" :aria-controls="lookupOpen ? lookupPanelId : undefined" @click="toggleLookup">
@@ -38,39 +65,18 @@
           </template>
         </AnalyticsContents>
       </div>
-      <section id="operations-overview" class="operations-section" tabindex="-1"
-               :aria-label="t('operationsAnalytics.sections.overview')">
-        <OperationsReportOverview :report="report" :room-identity="roomIdentity"/>
-      </section>
-      <section v-if="multipleRooms" id="operations-audience" class="operations-section" tabindex="-1"
-               :aria-label="t('operationsAnalytics.sections.audience')">
-        <OperationsAudience :report="report" :room-identity="roomIdentity" @stale="refresh"/>
-      </section>
-      <section v-if="report.activityInsights" id="operations-activity" class="operations-section" tabindex="-1"
-               :aria-label="t('operationsAnalytics.activity.title')">
-        <OperationsActivityInsights :report="report" :insights="report.activityInsights" :room-identity="roomIdentity"/>
-      </section>
-      <section id="operations-value-flow" class="operations-section" tabindex="-1"
-               :aria-label="t('operationsAnalytics.sections.valueFlow')">
-        <OperationsValueFlow :report="report" :room-identity="roomIdentity" :value-insights="valueInsights"
-                             :value-insights-loading="valueInsights === undefined"/>
-      </section>
-      <section id="operations-users" class="operations-section" tabindex="-1"
-               :aria-label="t('operationsAnalytics.sections.users')">
-        <OperationsUserRankings :report="report" :room-identity="roomIdentity" @user="openLookup"
-                                @value-insights="valueInsights = $event" @unavailable="refresh"/>
-      </section>
+      <OperationsRoomReport v-if="!reportUid" :report="report" :room-identity="roomIdentity" @stale="refresh" @user="openLookup"/>
+      <OperationsUserReport v-else-if="userDetail" :report="report" :detail="userDetail" :room-identity="roomIdentity"/>
       <section id="operations-preferences" class="operations-section" tabindex="-1"
                :aria-label="t('operationsPreferences.title')">
-        <OperationsPreferencesPanel :report="report" :room-identity="roomIdentity" :uid="lookupUser?.uid"
-                                    :user-name="lookupUser?.userName" :job-id="linkedAiJob"
-                                    :read-only-snapshot="status?.status === 'Stale'"
-                                    @lookup="openLookup(undefined, $event)" @stale="refresh"/>
+        <OperationsPreferencesPanel :report="report" :room-identity="roomIdentity" :job-id="linkedAiJob"
+                                    :read-only-snapshot="status?.status === 'Stale'" @stale="refresh"/>
       </section>
-      <v-footer v-if="lookupOpen" app :order="1" tag="div" color="transparent" class="operations-lookup-dock">
+      <v-footer v-if="!reportUid && lookupOpen" app :order="1" tag="div" color="transparent" class="operations-lookup-dock">
         <div class="page-container operations-lookup-dock-content">
           <OperationsUserLookup :id="lookupPanelId" ref="lookupPanel" v-model:uid="lookupUid" v-model:detail="lookupUser"
-                                :report="report" :room-identity="roomIdentity" @stale="refresh" @close="closeLookup"/>
+                                :report="report" :room-identity="roomIdentity" @stale="refresh" @close="closeLookup"
+                                @generate="generateFromLookup"/>
         </div>
       </v-footer>
     </div>
@@ -81,23 +87,23 @@
 import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, useId, watch, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
+import { ApiError } from '@/apis/APIBase'
 import { OperationsAnalyticsAPI } from '@/apis/OperationsAnalyticsAPI'
 import { useOperationsAnalytics } from '@/composables/useOperationsAnalytics'
 import type { AnalyticsSection } from '@/models/analyticsSection'
-import type { OperationsAnalyticsQuery, OperationsAnalyticsRoom, OperationsAnalyticsRooms, OperationsAnalyticsUserDetail,
-  OperationsAnalyticsValueInsights } from '@/models/operationsAnalytics'
+import type { OperationsAnalyticsQuery, OperationsAnalyticsReportType, OperationsAnalyticsRoom, OperationsAnalyticsRooms,
+  OperationsAnalyticsUserDetail } from '@/models/operationsAnalytics'
 import AnalyticsContents from '@/components/analytics/AnalyticsContents.vue'
+import ContentCard from '@/components/common/ContentCard.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
-import OperationsActivityInsights from '@/components/operationsAnalytics/OperationsActivityInsights.vue'
 import OperationsArchiveCoverage from '@/components/operationsAnalytics/OperationsArchiveCoverage.vue'
-import OperationsAudience from '@/components/operationsAnalytics/OperationsAudience.vue'
+import OperationsGenerationDialog from '@/components/operationsAnalytics/OperationsGenerationDialog.vue'
 import OperationsHistoryList from '@/components/operationsAnalytics/OperationsHistoryList.vue'
 import OperationsPreferencesPanel from '@/components/operationsAnalytics/OperationsPreferencesPanel.vue'
-import OperationsReportOverview from '@/components/operationsAnalytics/OperationsReportOverview.vue'
-import OperationsGenerationDialog from '@/components/operationsAnalytics/OperationsGenerationDialog.vue'
+import OperationsReportProgressDialog from '@/components/operationsAnalytics/OperationsReportProgressDialog.vue'
+import OperationsRoomReport from '@/components/operationsAnalytics/OperationsRoomReport.vue'
 import OperationsUserLookup from '@/components/operationsAnalytics/OperationsUserLookup.vue'
-import OperationsUserRankings from '@/components/operationsAnalytics/OperationsUserRankings.vue'
-import OperationsValueFlow from '@/components/operationsAnalytics/OperationsValueFlow.vue'
+import OperationsUserReport from '@/components/operationsAnalytics/OperationsUserReport.vue'
 import type { OperationsRoomIdentity } from '@/components/operationsAnalytics/reportDisplay'
 
 const { t } = useI18n()
@@ -109,12 +115,26 @@ const catalogLoading = ref(false)
 const catalogError = ref('')
 const generationOpen = ref(false)
 const generationScope = shallowRef<OperationsAnalyticsQuery>()
+const generationType = ref<OperationsAnalyticsReportType>('room')
+const regenerating = ref(false)
 const generationError = ref('')
 const submitting = ref(false)
 let generationActivator: HTMLElement | undefined
+let generationProgressId: string | undefined
+const progressOpen = ref(false)
+const progressTrigger = ref<ComponentPublicInstance>()
+const coverage = ref<ComponentPublicInstance>()
+const progressLabel = computed(() => t('operationsAnalytics.progress.details'))
 const submittedScope = shallowRef<OperationsAnalyticsQuery>()
 const currentScope = computed(() => status.value?.query ?? report.value?.query ?? submittedScope.value)
-const valueInsights = shallowRef<OperationsAnalyticsValueInsights | null>()
+const historyPanelId = useId()
+const historyType = computed<OperationsAnalyticsReportType>(() => route.query.type === 'user' ? 'user' : 'room')
+const reportType = computed<OperationsAnalyticsReportType>(() =>
+  currentScope.value ? (currentScope.value.uid ? 'user' : 'room') : historyType.value)
+const reportUid = computed(() => report.value?.query.uid)
+const userDetail = shallowRef<OperationsAnalyticsUserDetail | null>()
+const userLoading = ref(false)
+const userError = ref('')
 const lookupUser = shallowRef<OperationsAnalyticsUserDetail>()
 const lookupUid = ref('')
 const lookupOpen = ref(false)
@@ -127,6 +147,7 @@ const contentsElement = ref<HTMLElement>()
 const contentsHeight = ref(0)
 const contentsStyle = computed(() => ({ '--operations-contents-height': contentsHeight.value + 'px' }))
 let catalogController: AbortController | undefined
+let userController: AbortController | undefined
 const requestedReport = computed(() => typeof route.query.report === 'string' ? route.query.report : '')
 const catalogRooms = computed(() => new Map((catalog.value?.rooms ?? []).map(room => [room.id, room])))
 const snapshotRooms = computed(() => new Map((status.value?.rooms ?? []).map(room => [room.id, room])))
@@ -134,20 +155,22 @@ const displayCatalog = computed(() => catalog.value && {
   ...catalog.value,
   rooms: catalog.value.rooms.map(room => ({ ...room, name: displayRoomName(room, room.id) })),
 })
-const multipleRooms = computed(() => (report.value?.query.roomIds.length ?? 0) > 1)
 const linkedAiJob = computed(() => typeof route.query.aiJob === 'string' && requestedReport.value === report.value?.reportId
   ? route.query.aiJob : undefined)
 const sections = computed<AnalyticsSection[]>(() => [
   { id: 'operations-overview', title: t('operationsAnalytics.sections.overview') },
-  ...(multipleRooms.value ? [{ id: 'operations-audience', title: t('operationsAnalytics.sections.audience') }] : []),
-  ...(report.value?.activityInsights ? [{ id: 'operations-activity', title: t('operationsAnalytics.activity.title') }] : []),
+  ...(!reportUid.value && (report.value?.query.roomIds.length ?? 0) > 1
+    ? [{ id: 'operations-audience', title: t('operationsAnalytics.sections.audience') }] : []),
+  ...(!reportUid.value && report.value?.activityInsights
+    ? [{ id: 'operations-activity', title: t('operationsAnalytics.activity.title') }] : []),
   { id: 'operations-value-flow', title: t('operationsAnalytics.sections.valueFlow') },
-  { id: 'operations-users', title: t('operationsAnalytics.sections.users') },
+  ...(!reportUid.value ? [{ id: 'operations-users', title: t('operationsAnalytics.sections.users') }] : []),
   { id: 'operations-preferences', title: t('operationsPreferences.title') },
 ])
 
 watch(requestedReport, value =>
 {
+  if (value !== id.value) { progressOpen.value = false }
   if (!value)
   {
     clear()
@@ -162,13 +185,18 @@ watch(requestedReport, value =>
 }, { immediate: true })
 watch(() => report.value?.reportId, () =>
 {
-  valueInsights.value = undefined
   lookupUser.value = undefined
   lookupUid.value = ''
   lookupOpen.value = false
   lookupActivator = undefined
 })
-watch(linkedAiJob, job => { if (job) { void jumpTo('operations-preferences') } }, { flush: 'post' })
+watch(pending, value => { if (!value) { progressOpen.value = false } })
+watch([() => report.value?.reportId, () => report.value?.fingerprint, reportUid],
+  () => void loadUserDetail(), { flush: 'sync' })
+watch([linkedAiJob, contents], ([job, navigation]) =>
+{
+  if (job && navigation) { void jumpTo('operations-preferences') }
+}, { flush: 'post' })
 watch(contentsElement, (element, _, onCleanup) =>
 {
   if (!element) { return }
@@ -182,7 +210,11 @@ watch(contentsElement, (element, _, onCleanup) =>
   }
 }, { flush: 'post' })
 onMounted(() => void loadCatalog())
-onScopeDispose(() => catalogController?.abort())
+onScopeDispose(() =>
+{
+  catalogController?.abort()
+  userController?.abort()
+})
 
 function displayRoomName(room: OperationsAnalyticsRoom | undefined, id: string): string
 {
@@ -228,20 +260,74 @@ async function loadCatalog(): Promise<void>
   }
 }
 
-function openGeneration(event: MouseEvent, scope?: OperationsAnalyticsQuery): void
+async function loadUserDetail(): Promise<void>
 {
-  generationActivator = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+  userController?.abort()
+  userDetail.value = undefined
+  userError.value = ''
+  const reportId = report.value?.reportId
+  const uid = reportUid.value
+  userLoading.value = Boolean(reportId && uid)
+  if (!reportId || !uid) { return }
+
+  userController = new AbortController()
+  const { signal } = userController
+  try
+  {
+    const detail = await OperationsAnalyticsAPI.lookup(reportId, uid, signal)
+    if (!signal.aborted) { userDetail.value = detail ?? null }
+  }
+  catch (value)
+  {
+    if (!signal.aborted)
+    {
+      userError.value = value instanceof Error ? value.message : t('operationsAnalytics.loadFailed')
+      if (value instanceof ApiError && [401, 403, 404, 409].includes(value.status)) { void refresh() }
+    }
+  }
+  finally
+  {
+    if (!signal.aborted) { userLoading.value = false }
+  }
+}
+
+function openGeneration(activator: EventTarget | null, type: OperationsAnalyticsReportType,
+  scope?: OperationsAnalyticsQuery, regenerate = false): void
+{
+  generationActivator = activator instanceof HTMLElement ? activator : undefined
+  generationProgressId = undefined
   generationScope.value = scope
+  generationType.value = type
+  regenerating.value = regenerate
   generationError.value = ''
   generationOpen.value = true
 }
 
 function restoreGenerationFocus(): void
 {
-  if (!generationOpen.value && generationActivator?.isConnected)
+  if (generationOpen.value) { return }
+  const progressId = generationProgressId
+  generationProgressId = undefined
+  if (progressId && progressId === requestedReport.value && pending.value)
+  {
+    progressOpen.value = true
+    return
+  }
+  if (generationActivator?.isConnected)
   {
     generationActivator.focus({ preventScroll: true })
   }
+  else
+  {
+    restoreProgressFocus()
+  }
+}
+
+function restoreProgressFocus(): void
+{
+  if (progressOpen.value) { return }
+  const target = progressTrigger.value?.$el ?? coverage.value?.$el
+  if (target instanceof HTMLElement) { target.focus({ preventScroll: true }) }
 }
 
 async function submit(query: OperationsAnalyticsQuery): Promise<void>
@@ -257,11 +343,12 @@ async function submit(query: OperationsAnalyticsQuery): Promise<void>
       return
     }
     submittedScope.value = query
-    generationOpen.value = false
     if (id.value && route.path === '/operations-analytics' && requestedReport.value !== id.value)
     {
-      await openHistory(id.value)
+      await openHistory(id.value, query.uid ? 'user' : 'room')
     }
+    generationProgressId = pending.value ? id.value : undefined
+    generationOpen.value = false
   }
   finally
   {
@@ -269,14 +356,22 @@ async function submit(query: OperationsAnalyticsQuery): Promise<void>
   }
 }
 
-function openHistory(reportId: string)
+function selectHistoryType(type: unknown): void
 {
-  return router.push({ query: { ...route.query, report: reportId, aiJob: undefined } })
+  if ((type === 'room' || type === 'user') && type !== historyType.value)
+  {
+    void router.push({ query: { ...route.query, type: type === 'user' ? type : undefined } })
+  }
+}
+
+function openHistory(reportId: string, type = reportType.value)
+{
+  return router.push({ query: { ...route.query, type: type === 'user' ? type : undefined, report: reportId, aiJob: undefined } })
 }
 
 function showHistory()
 {
-  return router.push({ query: { ...route.query, report: undefined, aiJob: undefined } })
+  return router.push({ query: { ...route.query, type: reportType.value === 'user' ? 'user' : undefined, report: undefined, aiJob: undefined } })
 }
 
 async function jumpTo(sectionId: string): Promise<void>
@@ -315,6 +410,11 @@ function toggleLookup(event: MouseEvent): void
   if (lookupOpen.value) { void closeLookup() }
   else { void openLookup(undefined, event.currentTarget) }
 }
+
+function generateFromLookup(uid: string, trigger: EventTarget | null): void
+{
+  if (currentScope.value) { openGeneration(trigger, 'user', { ...currentScope.value, uid }) }
+}
 </script>
 
 <style scoped>
@@ -322,6 +422,12 @@ function toggleLookup(event: MouseEvent): void
   display: grid;
   gap: var(--ui-layout-gap);
   min-width: 0;
+}
+
+.operations-loading {
+  display: grid;
+  min-height: 8rem;
+  place-items: center;
 }
 
 .operations-results {
@@ -336,12 +442,12 @@ function toggleLookup(event: MouseEvent): void
   min-width: 0;
 }
 
-.operations-section {
+.operations-results > :deep(.operations-section) {
   min-width: 0;
   scroll-margin-top: calc(var(--v-layout-top, 0px) + var(--operations-scroll-offset) + 16px);
 }
 
-.operations-section:focus { outline: none; }
+.operations-results > :deep(.operations-section:focus) { outline: none; }
 
 .operations-lookup-dock {
   padding: 0;

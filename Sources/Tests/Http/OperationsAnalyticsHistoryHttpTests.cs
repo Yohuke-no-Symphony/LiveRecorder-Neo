@@ -108,6 +108,14 @@ public sealed class OperationsAnalyticsHistoryHttpTests
             .Set(value => value.Result.AudiencePreferences, new AiAudiencePreferencesResult { Overview = "已保存的偏好结论" }));
         using var historicalAi = await owner.SendAsync(HttpMethod.Post, path + "/ai/status?snapshot=true", new { });
         Assert.Equal("已保存的偏好结论", (await historicalAi.Content.ReadFromJsonAsync<AiAudiencePreferencesStatus>())?.Result?.Overview);
+        var legacyPersonalAi = new AiAnalysisJob
+        {
+            OperationsReportId = snapshot.Id, OwnerId = user.Id, Purpose = AiJobPurposes.AUDIENCE_PREFERENCES,
+            AudienceUid = "42", State = "Completed", Result = new() { AudiencePreferences = new() { Overview = "旧版个人结果" } }
+        };
+        await aiJobs.InsertOneAsync(legacyPersonalAi);
+        var personalResult = await owner.Client.GetFromJsonAsync<AiAudiencePreferencesStatus>(path + "/ai/" + legacyPersonalAi.Id + "?snapshot=true");
+        Assert.Equal("旧版个人结果", personalResult?.Result?.Overview);
         using var deniedAi = await fixture.Admin.Client.GetAsync(path + "/ai/" + aiJob.Id + "?snapshot=true");
         Assert.Equal(HttpStatusCode.NotFound, deniedAi.StatusCode);
         var contextDirectory = Path.Combine(fixture.DataDirectory, "ai", "contexts", aiJob.Id);
@@ -119,11 +127,26 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         Assert.False(Directory.Exists(directory));
         Assert.False(Directory.Exists(contextDirectory));
         Assert.False(await aiJobs.Find(value => value.Id == aiJob.Id).AnyAsync());
+        Assert.False(await aiJobs.Find(value => value.Id == legacyPersonalAi.Id).AnyAsync());
         using var removed = await owner.Client.GetAsync(path + "?snapshot=true");
         Assert.Equal(HttpStatusCode.NotFound, removed.StatusCode);
         var refreshed = (await owner.Client.GetFromJsonAsync<OperationsAnalyticsHistoryPage>(REPORTS))!;
         Assert.Equal(26, refreshed.Total);
         Assert.Equal(queued.Id, refreshed.Items[0].Id);
+
+        var personal = Enumerable.Range(0, 25)
+            .Select(index => Job(user.Id, query with { Uid = "42" }, "Empty", snapshot.CreatedAtUtc.AddMinutes(1 + index))).ToArray();
+        await jobs.InsertManyAsync(personal);
+        await jobs.UpdateOneAsync(job => job.Id == queued.Id, Builders<OperationsAnalyticsJob>.Update.Unset("ReportQuery.Uid"));
+        var roomHistory = (await owner.Client.GetFromJsonAsync<OperationsAnalyticsHistoryPage>(REPORTS + "?type=room"))!;
+        Assert.Equal(26, roomHistory.Total);
+        Assert.Equal(queued.Id, roomHistory.Items[0].Id);
+        Assert.All(roomHistory.Items, item => Assert.Null(item.Query.Uid));
+        var userHistory = (await owner.Client.GetFromJsonAsync<OperationsAnalyticsHistoryPage>(REPORTS + "?type=user&page=2"))!;
+        Assert.Equal(25, userHistory.Total);
+        Assert.Equal(personal[0].Id, Assert.Single(userHistory.Items).Id);
+        using var invalidType = await owner.Client.GetAsync(REPORTS + "?type=invalid");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidType.StatusCode);
     }
 
     /// <summary>跨午夜的运营日会从报表范围内的后续归档事件补全昵称。</summary>

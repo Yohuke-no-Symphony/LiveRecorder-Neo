@@ -13,12 +13,12 @@ public sealed class OperationsAnalyticsPresetService(IMongoContext context, Oper
     private IMongoCollection<OperationsAnalyticsPresetEntry> Presets =>
         context.Collection<OperationsAnalyticsPresetEntry>(OperationsAnalyticsPresetEntry.COLLECTION);
 
-    /// <summary>列出当前账号的预设和最近一次报表请求。</summary>
+    /// <summary>列出当前账号的预设和最近一次直播间报表请求。</summary>
     public async Task<OperationsAnalyticsPresetsResponse> ReadAsync(string ownerId, CancellationToken cancellationToken)
     {
         var presets = Presets.Find(value => value.OwnerId == ownerId).SortBy(value => value.Name).ThenBy(value => value.Id)
             .ToListAsync(cancellationToken);
-        var lastUsed = reports.ReadLastQueryAsync(ownerId, cancellationToken);
+        var lastUsed = reports.ReadLastRoomQueryAsync(ownerId, cancellationToken);
         await Task.WhenAll(presets, lastUsed);
         return new((await presets).Select(Response).ToArray(), await lastUsed);
     }
@@ -64,7 +64,8 @@ public sealed class OperationsAnalyticsPresetService(IMongoContext context, Oper
         }
         var rooms = OperationsAnalyticsParametersPolicy.NormalizeRooms(request.RoomIds);
         var parameters = OperationsAnalyticsParametersPolicy.Normalize(request.Parameters);
-        var available = (await reports.ReadRoomsAsync(cancellationToken)).Select(room => room.Id).ToHashSet(StringComparer.Ordinal);
+        var (catalog, _) = await reports.ReadRoomsAsync(cancellationToken);
+        var available = catalog.Select(room => room.Id).ToHashSet(StringComparer.Ordinal);
         if (rooms.Any(id => !available.Contains(id)) ||
             parameters.InitialRanking.RoomId is { } roomId && !rooms.Contains(roomId, StringComparer.Ordinal))
         {

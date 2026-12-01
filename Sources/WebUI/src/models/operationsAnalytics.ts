@@ -1,11 +1,14 @@
 import type { TaskStage } from './taskHistory'
 
+export type OperationsAnalyticsReportType = 'room' | 'user'
+
 export interface OperationsAnalyticsQuery
 {
   roomIds: string[]
   startDate: string
   endDate: string
   parameters?: OperationsAnalyticsParameters | null
+  uid?: string | null
 }
 
 export interface OperationsAnalyticsParameters
@@ -55,6 +58,7 @@ export interface OperationsAnalyticsRoom
 export interface OperationsAnalyticsRooms
 {
   rooms: OperationsAnalyticsRoom[]
+  archivedRoomIds: string[]
   timeZone: string
   defaultStartDate: string
   defaultEndDate: string

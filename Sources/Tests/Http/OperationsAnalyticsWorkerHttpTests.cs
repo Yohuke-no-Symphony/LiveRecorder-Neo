@@ -35,7 +35,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
         var active = await SeedAsync(fixture, closed: false, roomId: 456);
         var (worker, secret) = await CreateWorkerAsync(fixture);
         var settingsPath = Path.Combine(fixture.DirectoryPath, "analytics-worker.json");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         using (var settings = new WorkerSettingsStore(settingsPath, "Analytics"))
         {
             await settings.SaveAsync(new()
@@ -128,7 +128,26 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             Assert.Equal(7, valueInsights.PaymentMethods.Length);
             Assert.All(valueInsights.PaymentMethods, method => Assert.Equal(0, method.Users));
 
-            await OperationsAudiencePreferencesHttpVerifier.VerifyAsync(fixture, ports.ControlPort, reportPath, timeout.Token);
+            using var personalRequest = await fixture.Admin.SendAsync(HttpMethod.Post, "/api/operations-analytics/reports",
+                report.Query with { Uid = "00042" });
+            Assert.Equal(HttpStatusCode.Accepted, personalRequest.StatusCode);
+            var personalStatus = (await personalRequest.Content.ReadFromJsonAsync<OperationsAnalyticsReportStatus>(timeout.Token))!;
+            Assert.Equal("42", personalStatus.Query?.Uid);
+            var personalPath = "/api/operations-analytics/reports/" + personalStatus.Id;
+            var personalReport = (await WaitForReportAsync(fixture.Admin, personalPath, logs, timeout.Token)).Report!;
+            Assert.Equal(report.Coverage, personalReport.Coverage);
+            Assert.Equal("42", personalReport.Query.Uid);
+            Assert.Equal(2, personalReport.Totals.DanmuCount);
+            Assert.Empty(personalReport.Overlaps);
+            using var selected = await fixture.Admin.SendAsync(HttpMethod.Post, personalPath + "/users/lookup", new { uid = "42" });
+            Assert.Equal(HttpStatusCode.OK, selected.StatusCode);
+            Assert.Equal("PrivateViewer", (await selected.Content.ReadFromJsonAsync<OperationsAnalyticsUserDetail>(timeout.Token))?.UserName);
+            using var unselected = await fixture.Admin.SendAsync(HttpMethod.Post, personalPath + "/users/lookup", new { uid = "43" });
+            Assert.Equal(HttpStatusCode.BadRequest, unselected.StatusCode);
+            using var personalRanking = await fixture.Admin.Client.GetAsync(personalPath + "/users", timeout.Token);
+            Assert.Equal(HttpStatusCode.BadRequest, personalRanking.StatusCode);
+
+            await OperationsAudiencePreferencesHttpVerifier.VerifyAsync(fixture, ports.ControlPort, reportPath, personalPath, timeout.Token);
 
             await File.AppendAllTextAsync(ArchivePath(fixture, historical), "\n", timeout.Token);
             var stale = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsReportStatus>(reportPath, timeout.Token))!;
@@ -184,6 +203,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
         Assert.Equal(14, catalog.Defaults.RecentDays);
         Assert.Equal(catalog.Defaults.RecentDays - 1, catalog.DefaultEndDate.DayNumber - catalog.DefaultStartDate.DayNumber);
         Assert.Equal("123", Assert.Single(catalog.Rooms).Id);
+        Assert.Equal("123", Assert.Single(catalog.ArchivedRoomIds));
         var day = DateOnly.FromDateTime(archived.StartedAtUtc);
         using var requested = await browser.SendAsync(HttpMethod.Post, "/api/operations-analytics/reports",
             new OperationsAnalyticsQuery { RoomIds = ["123"], StartDate = day, EndDate = day });

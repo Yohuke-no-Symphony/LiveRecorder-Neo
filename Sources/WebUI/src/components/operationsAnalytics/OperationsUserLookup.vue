@@ -20,40 +20,31 @@
       <div class="operations-lookup-identity">
         <h3 class="section-heading ma-0">{{ t('operationsAnalytics.userDetails') }}</h3>
         <AnalyticsUserIdentity :user-id="detail.uid" :user-name="detail.userName || t('operationsAnalytics.unknownUserName')" show-uid/>
+        <v-btn type="button" color="primary" variant="tonal" size="small" prepend-icon="mdi-chart-box-outline"
+               @click="emit('generate', detail.uid, $event.currentTarget)">
+          {{ t('operationsAnalytics.generateUserReport') }}
+        </v-btn>
       </div>
-      <OperationsSummaryCards :cards="summary" compact/>
-      <OperationsSummaryCards v-if="detail.activity" :cards="activitySummary" compact/>
-      <OperationsDataTable :label="t('operationsAnalytics.roomOverview')" :headers="roomHeaders" :rows="roomRows"/>
-      <div class="settings-grid">
-        <OperationsChartCard :title="t('operationsAnalytics.hourlyActivity')" :rows="hourRows" :option="hourChart" :headers="hourHeaders"/>
-        <OperationsMetricsBreakdown :metrics="detail.metrics"/>
-      </div>
+      <OperationsUserDetails :report="report" :detail="detail" :room-identity="roomIdentity" compact/>
     </div>
   </ContentCard>
 </template>
 
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, useId, watch } from 'vue'
+import { onScopeDispose, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { EChartsCoreOption } from 'echarts/core'
-import { analyticsChartTooltip } from '@/components/analytics/analyticsChartTooltip'
 import { ApiError } from '@/apis/APIBase'
 import { OperationsAnalyticsAPI } from '@/apis/OperationsAnalyticsAPI'
 import type { OperationsAnalyticsReport, OperationsAnalyticsUserDetail } from '@/models/operationsAnalytics'
-import { formatMoney, formatNumber } from '@/utilities/format'
 import AnalyticsUserIdentity from '@/components/analytics/AnalyticsUserIdentity.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
 import CardActions from '@/components/common/CardActions.vue'
-import OperationsChartCard from './OperationsChartCard.vue'
-import OperationsDataTable from './OperationsDataTable.vue'
-import OperationsMetricsBreakdown from './OperationsMetricsBreakdown.vue'
-import OperationsSummaryCards from './OperationsSummaryCards.vue'
-import { formatShare, hourLabel, useReportChartStyle, type OperationsRoomIdentity } from './reportDisplay'
+import OperationsUserDetails from './OperationsUserDetails.vue'
+import type { OperationsRoomIdentity } from './reportDisplay'
 
 const props = defineProps<{ report: OperationsAnalyticsReport; roomIdentity: (id: string) => OperationsRoomIdentity }>()
-const emit = defineEmits<{ stale: []; close: [] }>()
+const emit = defineEmits<{ stale: []; close: []; generate: [uid: string, trigger: EventTarget | null] }>()
 const { t } = useI18n()
-const { axes, palette } = useReportChartStyle()
 const titleId = useId()
 const lookupForm = ref<HTMLFormElement>()
 const uid = defineModel<string>('uid', { required: true })
@@ -63,60 +54,6 @@ const searched = ref(false)
 const validation = ref('')
 const error = ref('')
 let controller: AbortController | undefined
-const summary = computed(() => detail.value ? [
-  { label: t('operationsAnalytics.roomCount'), value: formatNumber(detail.value.rooms.length) },
-  { label: t('operationsAnalytics.insights.payingRooms'), value: formatNumber(detail.value.rooms.filter(room => room.metrics.payingUsers > 0).length) },
-  { label: t('operationsAnalytics.insights.highestRoomRevenue'),
-    value: formatMoney(detail.value.rooms.reduce((highest, room) => Math.max(highest, room.metrics.observedAmount), 0)) },
-  { label: t('operationsAnalytics.observedRevenue'), value: formatMoney(detail.value.metrics.observedAmount) },
-] : [])
-const activitySummary = computed(() =>
-{
-  const activity = detail.value?.activity
-  if (!activity) { return [] }
-  const label = (key: string, values = {}) => t('operationsAnalytics.activity.' + key, values)
-  const revisitStatus = activity.revisitEligible ? activity.returned ? 'returned' : 'notReturned' : 'revisitUnavailable'
-  const minutes = formatNumber(props.report.query.parameters?.crossRoomWindowMinutes ?? 5)
-  return [
-    { label: label('activeDays'), value: formatNumber(activity.activeDays) },
-    { label: label('activeSessions'), value: formatNumber(activity.activeSessions) },
-    { label: label('revisitRate', { days: formatNumber(props.report.query.parameters?.revisitDays ?? 7) }), value: label(revisitStatus) },
-    { label: label('shortOverlap', { minutes }), value: label(activity.hasShortRoomOverlap ? 'recorded' : 'unrecorded') },
-    { label: label('segments'), value: formatNumber(activity.continuousSegments) },
-    { label: label('longestSpan'), value: activity.continuousSegments
-      ? label('durationMinutes', { minutes: formatNumber(activity.longestContinuousDurationMs / 60000, { maximumFractionDigits: 1 }) }) : '—' },
-  ]
-})
-const roomHeaders = computed(() => [
-  t('operationsAnalytics.room'), t('operationsAnalytics.observedRevenue'), t('operationsAnalytics.insights.userRevenueShare'),
-  t('views.analytics.ranking.superChatAmount'), t('views.analytics.ranking.giftAmount'), t('views.analytics.ranking.guardAmount'),
-  t('views.common.danmu'), t('views.common.superChat'), t('views.common.gifts'), t('views.common.guard'), t('views.common.redPocket'),
-])
-const roomRows = computed(() => (detail.value?.rooms ?? []).map(room => [
-  [props.roomIdentity(room.roomId)], formatMoney(room.metrics.observedAmount),
-  formatShare(room.metrics.observedAmount, detail.value?.metrics.observedAmount ?? 0),
-  formatMoney(room.metrics.superChatAmount), formatMoney(room.metrics.giftAmount), formatMoney(room.metrics.guardAmount),
-  formatNumber(room.metrics.danmuCount), formatNumber(room.metrics.superChatCount), formatNumber(room.metrics.giftCount),
-  formatNumber(room.metrics.guardCount), formatNumber(room.metrics.redPocketCount),
-]))
-const hourHeaders = computed(() => ['hour', 'interactionCount'].map(key => t('operationsAnalytics.' + key)))
-const hours = computed(() => detail.value && Object.values(detail.value.interactionsByHour).some(value => value > 0)
-  ? Array.from({ length: 24 }, (_, hour) => detail.value?.interactionsByHour[hour] ?? 0) : [])
-const hourRows = computed(() => hours.value.map((count, hour) => [hourLabel(hour), formatNumber(count)]))
-const hourChart = computed<EChartsCoreOption>(() => ({
-  animation: false, color: [palette.value[0]],
-  grid: { left: 8, right: 8, top: 12, bottom: 8, outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
-  tooltip: analyticsChartTooltip<{ dataIndex: number }[]>(events =>
-  {
-    const hour = events[0]?.dataIndex ?? -1
-    const count = hours.value[hour]
-    if (count === undefined) { return }
-    return { title: hourLabel(hour), rows: [{ label: t('operationsAnalytics.interactionCount'), value: formatNumber(count), color: palette.value[0] }] }
-  }, { trigger: 'axis' }),
-  xAxis: { ...axes.value, type: 'category', data: hours.value.map((_, hour) => hourLabel(hour)) },
-  yAxis: { ...axes.value, type: 'value', minInterval: 1 },
-  series: [{ type: 'bar', name: hourHeaders.value[1], barMaxWidth: 32, data: hours.value }],
-}))
 
 watch(uid, () => { validation.value = '' })
 onScopeDispose(() => controller?.abort())

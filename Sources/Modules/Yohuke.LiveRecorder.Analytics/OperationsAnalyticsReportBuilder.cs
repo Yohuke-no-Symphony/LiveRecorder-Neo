@@ -16,6 +16,13 @@ public sealed class OperationsAnalyticsReportBuilder
         cancellationToken.ThrowIfCancellationRequested();
 
         var rooms = RequireRooms(input);
+        var uid = input.Query.Uid;
+        if (uid is not null &&
+            (!long.TryParse(uid, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedUid) ||
+             parsedUid <= 0 || parsedUid.ToString(CultureInfo.InvariantCulture) != uid))
+        {
+            throw new InvalidDataException("The selection contains an invalid audience UID.");
+        }
         var zone = TimeZoneInfo.FindSystemTimeZoneById(input.TimeZone);
         var (fromUtc, toUtc) = OperationsAnalyticsCalendar.RangeUtc(input);
         var dayStartMinute = input.Query.Parameters?.OperatingDayStartMinute ?? 0;
@@ -60,7 +67,7 @@ public sealed class OperationsAnalyticsReportBuilder
                 foreach (var row in index.Rows)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (row.Date >= input.Query.StartDate && row.Date <= input.Query.EndDate)
+                    if (row.Date >= input.Query.StartDate && row.Date <= input.Query.EndDate && (uid is null || row.UserId == uid))
                     {
                         aggregation.Add(room, index, row, row.Date, null);
                     }
@@ -101,8 +108,11 @@ public sealed class OperationsAnalyticsReportBuilder
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var cursor = pending.Dequeue();
-                    aggregation.Add(cursor.Room, cursor.Index, cursor.Row, date, hour);
-                    aggregation.AddMinuteMessages(cursor, date, hour, messages, cancellationToken);
+                    if (uid is null || cursor.Row.UserId == uid)
+                    {
+                        aggregation.Add(cursor.Room, cursor.Index, cursor.Row, date, hour);
+                        aggregation.AddMinuteMessages(cursor, date, hour, messages, cancellationToken);
+                    }
                     Advance(cursor, minute);
                 }
                 aggregation.AddOrderedMessages(messages, cancellationToken);

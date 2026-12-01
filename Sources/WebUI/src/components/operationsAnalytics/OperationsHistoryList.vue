@@ -11,7 +11,9 @@
       <div v-for="item in history.items" :key="item.id" class="history-entry" role="listitem">
         <button type="button" class="history-entry-open" @click="$emit('open', item.id)">
           <span class="history-entry-details">
-            <span class="history-entry-range">{{ dateRange(item) }}</span>
+            <span class="history-entry-range">
+              <span v-if="item.query.uid">{{ t('operationsAnalytics.uid') }} {{ item.query.uid }} · </span>{{ dateRange(item) }}
+            </span>
             <span class="history-entry-rooms">
               <OperationsRoomBadge v-for="id in item.query.roomIds.slice(0, visibleRoomCount)" :key="id"
                                    :room="roomIdentity(id, item.rooms.find(room => room.id === id))"/>
@@ -47,11 +49,14 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import type { OperationsAnalyticsHistoryItem, OperationsAnalyticsHistoryPage, OperationsAnalyticsReportState,
-  OperationsAnalyticsRoom } from '@/models/operationsAnalytics'
+  OperationsAnalyticsReportType, OperationsAnalyticsRoom } from '@/models/operationsAnalytics'
 import OperationsRoomBadge from './OperationsRoomBadge.vue'
 import { reportingDate, reportingTime, type OperationsRoomIdentity } from './reportDisplay'
 
-const props = defineProps<{ roomIdentity: (id: string, saved?: OperationsAnalyticsRoom) => OperationsRoomIdentity }>()
+const props = withDefaults(defineProps<{
+  reportType?: OperationsAnalyticsReportType
+  roomIdentity: (id: string, saved?: OperationsAnalyticsRoom) => OperationsRoomIdentity
+}>(), { reportType: 'room' })
 defineEmits<{ open: [id: string] }>()
 const { t, locale } = useI18n()
 const visibleRoomCount = 4
@@ -112,7 +117,7 @@ async function load(requestPage: number): Promise<void>
   error.value = ''
   try
   {
-    const result = await OperationsAnalyticsAPI.history(requestPage, signal)
+    const result = await OperationsAnalyticsAPI.history(requestPage, props.reportType, signal)
     if (!signal.aborted)
     {
       history.value = result

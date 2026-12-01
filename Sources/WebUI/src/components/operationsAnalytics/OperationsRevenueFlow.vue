@@ -11,7 +11,7 @@ import { useDisplay } from 'vuetify'
 import type { EChartsCoreOption } from 'echarts/core'
 import { analyticsChartTooltip } from '@/components/analytics/analyticsChartTooltip'
 import type { SankeyDataType, SankeyFocusResolver } from '@/components/analytics/sankeyFocus'
-import type { OperationsAnalyticsReport, OperationsAnalyticsRevenueKind } from '@/models/operationsAnalytics'
+import type { OperationsAnalyticsMetrics, OperationsAnalyticsReport, OperationsAnalyticsRevenueKind, OperationsAnalyticsUserDetail } from '@/models/operationsAnalytics'
 import { formatMoney, formatNumber } from '@/utilities/format'
 import OperationsChartCard from './OperationsChartCard.vue'
 import { chartRoomBadges, chartRoomTooltipTitle, formatShare, useReportChartStyle, type DataRow, type OperationsRoomIdentity } from './reportDisplay'
@@ -25,19 +25,31 @@ interface RevenueFlowNode
   room?: OperationsRoomIdentity
 }
 
-const props = defineProps<{ report: OperationsAnalyticsReport; roomIdentity: (id: string) => OperationsRoomIdentity }>()
+const props = defineProps<{ report: OperationsAnalyticsReport; roomIdentity: (id: string) => OperationsRoomIdentity; user?: OperationsAnalyticsUserDetail }>()
 const { t } = useI18n()
 const { width } = useDisplay()
 const chartWidth = ref<number>()
 const narrow = computed(() => (chartWidth.value ?? width.value) <= 600)
 const { colors } = useReportChartStyle()
-const height = computed(() => Math.max(340, Math.min(640, 100 + props.report.rooms.length * 18)))
-const kindKeys: Record<OperationsAnalyticsRevenueKind, string> = { SuperChat: 'superChat', Gift: 'gifts', Guard: 'guard' }
+const roomCount = computed(() => props.user?.rooms.length ?? props.report.rooms.length)
+const height = computed(() => Math.max(340, Math.min(640, 100 + roomCount.value * 18)))
+const revenueKinds = {
+  SuperChat: { label: 'superChat', amount: 'superChatAmount' },
+  Gift: { label: 'gifts', amount: 'giftAmount' },
+  Guard: { label: 'guard', amount: 'guardAmount' },
+} as const satisfies Record<OperationsAnalyticsRevenueKind, { label: string; amount: keyof OperationsAnalyticsMetrics }>
+const kinds = Object.keys(revenueKinds) as OperationsAnalyticsRevenueKind[]
 const label = (key: string) => t('operationsAnalytics.' + key)
-const headers = computed(() =>
-  ['revenueCohort', 'room', 'category', 'observedRevenue', 'valueFlow.cohortShare', 'valueFlow.roomShare', 'valueFlow.reportShare'].map(label))
-
-const paths = computed(() => props.report.revenueFlows.map(flow => ({
+const total = computed(() => props.user?.metrics.observedAmount ?? props.report.totals.observedAmount)
+const totalShareLabel = computed(() => label(props.user ? 'insights.userRevenueShare' : 'valueFlow.reportShare'))
+const headers = computed(() => [
+  props.user ? t('views.common.user') : label('revenueCohort'), label('room'), label('category'), label('observedRevenue'),
+  ...(props.user ? [] : [label('valueFlow.cohortShare'), label('valueFlow.roomShare')]), totalShareLabel.value,
+])
+const flows = computed(() => props.user ? props.user.rooms.flatMap(({ roomId, metrics }) => kinds
+  .map(kind => ({ cohort: 'User' as const, roomId, kind, amount: metrics[revenueKinds[kind].amount] }))
+  .filter(flow => flow.amount > 0)) : props.report.revenueFlows)
+const paths = computed(() => flows.value.map(flow => ({
   nodes: ['cohort/' + flow.cohort, 'room/' + flow.roomId, 'kind/' + flow.kind] as const,
   value: flow.amount,
   flow,
@@ -46,22 +58,23 @@ const graph = computed(() => buildSankeyPathIndex(paths.value))
 const labels = computed(() =>
 {
   const style = colors.value
-  const cohortColors = { SingleRoom: style.primary, MultiRoom: style.info, Unidentified: style.warning }
+  const cohortColors = { SingleRoom: style.primary, MultiRoom: style.info, Unidentified: style.warning, User: style.primary }
   const kindColors = { SuperChat: style.info, Gift: style.success, Guard: style.warning }
   const nodes = new Map<string, RevenueFlowNode>()
   for (const { nodes: [source, roomKey, target], flow } of paths.value)
   {
-    nodes.set(source, { name: label('cohorts.' + flow.cohort), depth: 0, color: cohortColors[flow.cohort] })
+    const sourceName = flow.cohort === 'User' ? props.user?.userName || label('unknownUserName') : label('cohorts.' + flow.cohort)
+    nodes.set(source, { name: sourceName, depth: 0, color: cohortColors[flow.cohort] })
     const room = props.roomIdentity(flow.roomId)
     nodes.set(roomKey, { name: room.name, depth: 1, color: style.secondary, room })
-    nodes.set(target, { name: t('views.common.' + kindKeys[flow.kind]), depth: 2, color: kindColors[flow.kind] })
+    nodes.set(target, { name: t('views.common.' + revenueKinds[flow.kind].label), depth: 2, color: kindColors[flow.kind] })
   }
   return nodes
 })
 const rows = computed<DataRow[]>(() => paths.value.map(({ nodes: [source, room, target], value }) => [
   labels.value.get(source)!.name, [labels.value.get(room)!.room!], labels.value.get(target)!.name, formatMoney(value),
-  formatShare(value, graph.value.nodeValue(source)), formatShare(value, graph.value.nodeValue(room)),
-  formatShare(value, props.report.totals.observedAmount),
+  ...(props.user ? [] : [formatShare(value, graph.value.nodeValue(source)), formatShare(value, graph.value.nodeValue(room))]),
+  formatShare(value, total.value),
 ]))
 const resolveFocus: SankeyFocusResolver = (dataType, dataIndex) => graph.value.inspect(dataType, dataIndex)?.focus
 
@@ -106,7 +119,7 @@ function tooltipContent(inspection: SankeyInspection)
       ...(inspection.sourceValue === undefined ? [] : [
         { label: label('valueFlow.sourceShare'), value: formatShare(inspection.value, inspection.sourceValue) },
       ]),
-      { label: label('valueFlow.reportShare'), value: formatShare(inspection.value, props.report.totals.observedAmount) },
+      { label: totalShareLabel.value, value: formatShare(inspection.value, total.value) },
       ...branches,
     ],
   }
@@ -122,7 +135,7 @@ const option = computed<EChartsCoreOption | undefined>(() =>
   const badges = chartRoomBadges(rooms, style['on-surface']!, style['surface-variant']!)
   const nodeLabel = {
     color: style['on-surface'], width: compact ? 70 : 120, overflow: 'truncate', fontSize: compact ? 10 : 12, rich: badges.rich,
-    formatter: ({ name }: { name: string }) => badges.format(name, compact ? 4 : 8) ?? labels.value.get(name)?.name ?? '',
+    formatter: ({ name }: { name: string }) => badges.format(name, compact ? 4 : 8) ?? labels.value.get(name)?.name.replace(/[{}\r\n]/g, ' ') ?? '',
   }
   return {
     animation: false,
@@ -133,7 +146,7 @@ const option = computed<EChartsCoreOption | undefined>(() =>
     }, { trigger: 'item', triggerOn: 'none' }),
     series: [{
       type: 'sankey', orient: compact ? 'vertical' : 'horizontal', nodeAlign: 'justify', draggable: false,
-      nodeGap: Math.min(12, 144 / Math.max(1, props.report.rooms.length - 1)),
+      nodeGap: Math.min(12, 144 / Math.max(1, roomCount.value - 1)),
       left: compact ? 12 : 126, right: compact ? 12 : 126, top: compact ? 28 : 12, bottom: compact ? 30 : 12,
       nodeWidth: 14, emphasis: { focus: 'none', lineStyle: { opacity: .9 }, itemStyle: { opacity: 1 } },
       label: { ...nodeLabel, position: compact ? 'bottom' : 'right' },

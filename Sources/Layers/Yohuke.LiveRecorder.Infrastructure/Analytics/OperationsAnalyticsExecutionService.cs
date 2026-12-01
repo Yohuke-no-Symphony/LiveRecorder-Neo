@@ -333,7 +333,9 @@ public sealed class OperationsAnalyticsExecutionService
         try
         {
             var report = await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsReport>(path, "summary.json", cancellationToken);
-            if (report is not null && OperationsAnalyticsReportArtifact.Matches(report, input))
+            if (report is not null && OperationsAnalyticsReportArtifact.Matches(report, input) &&
+                (input.Query.Uid is not { } uid || await OperationsAnalyticsReportArtifact.MatchesUserAsync(path, uid,
+                    report.Totals?.InteractionUsers, cancellationToken)))
             {
                 return report.Coverage;
             }

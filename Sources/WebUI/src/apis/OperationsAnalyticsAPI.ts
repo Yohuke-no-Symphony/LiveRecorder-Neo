@@ -2,7 +2,7 @@ import { query, request } from './APIBase'
 import type {
   OperationsAnalyticsCombinations, OperationsAnalyticsHistoryPage, OperationsAnalyticsPreset, OperationsAnalyticsPresetRequest,
   OperationsAnalyticsPresets, OperationsAnalyticsQuery, OperationsAnalyticsRankingPage, OperationsAnalyticsRankingQuery,
-  OperationsAnalyticsReportStatus, OperationsAnalyticsRooms, OperationsAnalyticsUserDetail,
+  OperationsAnalyticsReportStatus, OperationsAnalyticsReportType, OperationsAnalyticsRooms, OperationsAnalyticsUserDetail,
 } from '@/models/operationsAnalytics'
 
 const BASE = 'operations-analytics'
@@ -20,8 +20,8 @@ export const OperationsAnalyticsAPI = {
   removePreset: (id: string, signal?: AbortSignal) => request<void>(presetPath(id), { method: 'DELETE', signal }),
   create: (scope: OperationsAnalyticsQuery, signal?: AbortSignal) =>
     request<OperationsAnalyticsReportStatus>(BASE + '/reports', { method: 'POST', body: JSON.stringify(scope), signal }),
-  history: (page: number, signal?: AbortSignal) =>
-    request<OperationsAnalyticsHistoryPage>(BASE + '/reports' + query({ page }), { signal }),
+  history: (page: number, type: OperationsAnalyticsReportType, signal?: AbortSignal) =>
+    request<OperationsAnalyticsHistoryPage>(BASE + '/reports' + query({ page, type }), { signal }),
   remove: (id: string, signal?: AbortSignal) => request<void>(reportPath(id), { method: 'DELETE', signal }),
   get: (id: string, signal?: AbortSignal) =>
     request<OperationsAnalyticsReportStatus>(reportPath(id) + query({ snapshot: true }), { signal }),

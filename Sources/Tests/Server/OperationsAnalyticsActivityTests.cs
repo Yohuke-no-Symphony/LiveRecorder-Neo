@@ -120,20 +120,82 @@ public sealed class OperationsAnalyticsActivityTests
         Assert.Equal(new OperationsAnalyticsRevisit(), Assert.IsType<OperationsAnalyticsActivityInsights>(inProgress.Report.ActivityInsights).Revisit);
     }
 
+    /// <summary>个人报表按运营日汇总目标 UID，同时保留所选归档的覆盖范围。</summary>
+    [Fact]
+    public async Task BuildsOneUsersMetricsAndEvidenceAcrossOperatingDays()
+    {
+        const string UID = "9223372036854775807";
+        var nextDay = FirstDay.AddDays(1);
+        var dayStart = LocalUtc(nextDay, 6, 0);
+        var minute = TimeSpan.FromMinutes(1);
+        var first = await IndexAsync("first", 1, dayStart.AddMinutes(-2), TimeSpan.FromMinutes(3), [
+            Danmu(1, UID, minute), Danmu(2, "7", minute),
+            Payment("selected-sc", UID, "SuperChat", 12, minute),
+            Payment("another-sc", "7", "SuperChat", 80, minute)
+        ]);
+        var second = await IndexAsync("second", 2, dayStart, TimeSpan.FromDays(1) + minute, [
+            Danmu(1, UID, TimeSpan.Zero), Payment("anonymous-gift", null, "Gift", 9, TimeSpan.Zero),
+            Payment("selected-gift", UID, "Gift", 3, minute),
+            Payment("outside", UID, "SuperChat", 99, TimeSpan.FromDays(1))
+        ]);
+
+        var result = await ReportAsync(FirstDay, nextDay, [first, second], uid: UID);
+
+        Assert.Equal(UID, result.Report.Query.Uid);
+        Assert.Equal(2, result.Report.Coverage.IndexedSessions);
+        Assert.Equal(2, result.Report.Coverage.SourceCount);
+        Assert.Equal(new[] { (FirstDay, 1L, 12m), (nextDay, 1L, 3m) },
+            result.Report.Days.Select(day => (day.Date, day.Metrics.DanmuCount, day.Metrics.ObservedAmount)));
+        Assert.Equal(15m, result.Report.Totals.ObservedAmount);
+        Assert.Equal(4L, result.Report.InteractionsByHour.Values.Sum());
+        var user = Assert.Single(result.Users);
+        Assert.Equal(UID, user.Detail.Uid);
+        Assert.Equal(new[] { ("1", 12m), ("2", 3m) }, user.Detail.Rooms.Select(room => (room.RoomId, room.Metrics.ObservedAmount)));
+        Assert.NotEmpty(user.Evidence);
+        Assert.All(user.Evidence, evidence => Assert.Equal(UID, evidence.UserId));
+        var activity = Assert.IsType<OperationsAnalyticsUserActivity>(user.Detail.Activity);
+        Assert.Equal(2, activity.ActiveDays);
+        Assert.Equal(2, activity.ActiveSessions);
+        Assert.True(activity.HasShortRoomOverlap);
+        Assert.Empty(result.Combinations);
+    }
+
+    /// <summary>索引有其他用户时，仍可发布该 UID 的空快照及归档覆盖。</summary>
+    [Fact]
+    public async Task KeepsTheArchiveCoverageWhenTheSelectedUserHasNoRecords()
+    {
+        var start = LocalUtc(FirstDay, 12, 0);
+        var index = await IndexAsync("other-user", 1, start, TimeSpan.FromMinutes(2), [
+            Danmu(1, "7", TimeSpan.Zero), Payment("another-sc", "7", "SuperChat", 80, TimeSpan.FromMinutes(1))
+        ]);
+
+        var result = await ReportAsync(FirstDay, FirstDay, [index], uid: "8");
+
+        Assert.Equal("8", result.Report.Query.Uid);
+        Assert.Equal(1, result.Report.Coverage.IndexedSessions);
+        Assert.Equal(1, result.Report.Coverage.SourceCount);
+        Assert.Equal(0L, result.Report.Totals.InteractionUsers);
+        Assert.Equal(0m, result.Report.Totals.ObservedAmount);
+        Assert.Empty(result.Report.Days);
+        Assert.Empty(result.Report.InteractionsByHour);
+        Assert.Empty(result.Users);
+    }
+
     private static async Task<OperationsAnalyticsReportData> ReportAsync(DateOnly start, DateOnly end, OperationsAnalyticsIndex[] indexes,
-        OperationsAnalyticsParameters? parameters = null, DateTime? asOfUtc = null)
+        OperationsAnalyticsParameters? parameters = null, DateTime? asOfUtc = null, string? uid = null)
     {
         var rooms = indexes.Select(index => index.RoomId).Distinct().Select(id => new OperationsAnalyticsRoom { Id = id.ToString() }).ToArray();
         var query = new OperationsAnalyticsQuery
         {
             StartDate = start, EndDate = end, RoomIds = rooms.Select(room => room.Id).ToArray(),
-            Parameters = parameters ?? new()
+            Parameters = parameters ?? new(), Uid = uid
         };
         var range = OperationsAnalyticsCalendar.RangeUtc(query, Zone);
         var sourceIndex = indexes.ToDictionary(index => index.SessionId, StringComparer.Ordinal);
         var input = new OperationsAnalyticsReportInput
         {
             Query = query, Rooms = rooms, TimeZone = Zone.Id, FromUtc = range.FromUtc, ToUtc = range.ToUtc, AsOfUtc = asOfUtc,
+            Coverage = new() { SelectedSessions = indexes.Length, IndexedSessions = indexes.Length },
             Sources = indexes.Select(index => new OperationsAnalyticsReportSource
             {
                 Id = index.SessionId, SessionId = index.SessionId, Fingerprint = index.Fingerprint, StartedAtUtc = index.StartedAtUtc
@@ -155,9 +217,9 @@ public sealed class OperationsAnalyticsActivityTests
         Kind = "Danmu", EventId = "danmu:" + sequence, Sequence = sequence, UserId = uid, OffsetMs = offset.TotalMilliseconds, Text = "hello"
     };
 
-    private static RecordedEventEnvelope Payment(string id, string uid, string kind, decimal amount, TimeSpan offset) => new()
+    private static RecordedEventEnvelope Payment(string id, string? uid, string kind, decimal amount, TimeSpan offset) => new()
     {
-        Kind = kind, EventId = id, TransactionId = id, UserId = uid, Amount = amount, OffsetMs = offset.TotalMilliseconds,
+        Kind = kind, EventId = id, TransactionId = id, UserId = uid ?? "", Amount = amount, OffsetMs = offset.TotalMilliseconds,
         Quantity = 1, PriceSource = kind == "Gift" ? "ProtocolGold" : "ProtocolPaid", CoinType = kind == "Gift" ? "Gold" : null
     };
 

@@ -84,13 +84,19 @@ const auth = useAuthStore()
 const route = useRoute()
 const administration = computed(() => props.scope === 'administration')
 const stateFromQuery = (value: unknown) => typeof value === 'string' && ['all', 'active', 'Completed', 'failed', 'Cancelled', 'Skipped'].includes(value) ? value : 'all'
+const taskTypes = computed(() => ['Clip', 'Analysis', 'LiveMarkers',
+  ...(auth.isAdmin ? ['Transcode', 'Repair', 'Merge'] : []),
+  ...(administration.value ? ['Recording', 'IndexSession'] : []),
+  ...(administration.value || auth.canViewOperationsAnalytics ? ['BuildReport', 'AudiencePreferences'] : [])])
+const typeFromQuery = (value: unknown) => typeof value === 'string' && taskTypes.value.includes(value) ? value : 'all'
+const searchFromQuery = (value: unknown) => typeof value === 'string' ? value.trim() : ''
 const state = ref(stateFromQuery(route.query.state))
-const type = ref('all')
+const type = ref(typeFromQuery(route.query.type))
 const origin = ref('all')
 const worker = ref(typeof route.query.workerId === 'string' ? route.query.workerId : 'all')
 const creator = ref('all')
-const searchDraft = ref<string | null>('')
-const search = ref('')
+const search = ref(searchFromQuery(route.query.search))
+const searchDraft = ref<string | null>(search.value)
 const filterData = ref<TaskFilters>({initiators: [], workers: []})
 const filterError = ref('')
 const filters = computed<TaskQuery>(() => ({
@@ -112,8 +118,7 @@ const stateOptions = computed(() => ['all', 'active', 'Completed', 'failed', 'Ca
   value,
   title: t(`taskHistory.states.${value}`)
 })))
-const typeOptions = computed(() => [{value: 'all', title: t('taskHistory.all')}, ...['Clip', 'Analysis', 'LiveMarkers',
-  ...(auth.isAdmin ? ['Transcode', 'Repair', 'Merge'] : []), ...(administration.value ? ['Recording', 'IndexSession'] : [])]
+const typeOptions = computed(() => [{value: 'all', title: t('taskHistory.all')}, ...taskTypes.value
   .map(value => ({value, title: taskTypeLabel(value)}))])
 const originOptions = computed(() => ['all', 'User', 'Automatic', 'Legacy'].map(value => ({
   value,
@@ -151,6 +156,14 @@ watch(() => route.query.workerId, value => {
 })
 watch(() => route.query.state, value => {
   state.value = stateFromQuery(value)
+})
+watch([() => route.query.type, taskTypes], ([value]) => {
+  type.value = typeFromQuery(value)
+})
+watch(() => route.query.search, value => {
+  clearTimeout(debounce)
+  search.value = searchFromQuery(value)
+  searchDraft.value = search.value
 })
 watch(() => [props.scope, auth.user?.id, auth.user?.role, auth.user?.status], async () => {
   const revision = ++filterRevision

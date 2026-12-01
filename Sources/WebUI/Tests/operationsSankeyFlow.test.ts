@@ -8,7 +8,7 @@ import { bindSankeyFocus } from '../src/components/analytics/sankeyFocus'
 import OperationsChartCard from '../src/components/operationsAnalytics/OperationsChartCard.vue'
 import OperationsRevenueFlow from '../src/components/operationsAnalytics/OperationsRevenueFlow.vue'
 import { buildSankeyPathIndex } from '../src/components/operationsAnalytics/sankeyPaths'
-import type { OperationsAnalyticsReport, OperationsAnalyticsRevenueFlow } from '../src/models/operationsAnalytics'
+import type { OperationsAnalyticsMetrics, OperationsAnalyticsReport, OperationsAnalyticsRevenueFlow, OperationsAnalyticsUserDetail } from '../src/models/operationsAnalytics'
 import { i18n } from '../src/plugins/i18n'
 import { formatMoney } from '../src/utilities/format'
 
@@ -102,6 +102,42 @@ describe('运营分析流水路径', () =>
       expect(content.textContent).not.toContain('礼物')
       expect(card.props('headers').slice(-3)).toEqual(['占群体流水', '占房间流水', '占报表总流水'])
       expect(card.props('rows')[0]?.slice(3)).toEqual([formatMoney(100), '71.4%', '52.6%', '43.5%'])
+    }
+    finally
+    {
+      wrapper.unmount()
+    }
+  })
+
+  it('个人价值流与数据表按个人房间拆分同一份观测金额', () =>
+  {
+    const report = { revenueFlows: flows, rooms: [], totals: { observedAmount: 230 } } as unknown as OperationsAnalyticsReport
+    const payment = (amounts: Partial<OperationsAnalyticsMetrics>) => ({
+      observedAmount: 0, superChatAmount: 0, giftAmount: 0, guardAmount: 0, ...amounts,
+    } as OperationsAnalyticsMetrics)
+    const user: OperationsAnalyticsUserDetail = {
+      uid: '9007199254740995', userName: '星河听众', interactionsByHour: {}, metrics: payment({ observedAmount: 20 }),
+      rooms: [
+        { roomId: '1', interactionsByHour: {}, metrics: payment({ observedAmount: 12, superChatAmount: 12, quotedAmount: 100 }) },
+        { roomId: '2', interactionsByHour: {}, metrics: payment({ observedAmount: 8, giftAmount: 5, guardAmount: 3 }) },
+        { roomId: '3', interactionsByHour: {}, metrics: payment({ knownRedPocketAmount: 99 }) },
+      ],
+    }
+    const wrapper = mount(OperationsRevenueFlow, {
+      props: { report, user, roomIdentity: id => ({ name: `示例主播 ${id}` }) },
+      global: { plugins: [i18n, createVuetify()], stubs: { OperationsChartCard: true } },
+    })
+    try
+    {
+      const card = wrapper.getComponent(OperationsChartCard)
+      expect(card.props('rows').map(row => [row[0], ...row.slice(3)])).toEqual([
+        ['星河听众', formatMoney(12), '60%'], ['星河听众', formatMoney(5), '25%'], ['星河听众', formatMoney(3), '15%'],
+      ])
+      expect(card.props('option')?.series).toMatchObject([{ links: [
+        { source: 'cohort/User', target: 'room/1', value: 12 }, { source: 'room/1', target: 'kind/SuperChat', value: 12 },
+        { source: 'cohort/User', target: 'room/2', value: 8 }, { source: 'room/2', target: 'kind/Gift', value: 5 },
+        { source: 'room/2', target: 'kind/Guard', value: 3 },
+      ] }])
     }
     finally
     {

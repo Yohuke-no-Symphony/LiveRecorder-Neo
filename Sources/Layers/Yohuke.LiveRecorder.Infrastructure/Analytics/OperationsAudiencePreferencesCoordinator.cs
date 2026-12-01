@@ -79,7 +79,7 @@ internal sealed class OperationsAudiencePreferencesCoordinator(IMongoContext con
         try
         {
             await reports.RequireVersionAsync(reportId, job.OwnerId, job.Snapshot.SourceFingerprint, cancellationToken,
-                job.AudienceReportArtifactSha256);
+                job.AudienceReportArtifactSha256, job.AudienceUid);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
