@@ -10,8 +10,14 @@ internal static class OperationsAudiencePreferencesParts
     internal static AiAudiencePreferencesInput[] Plan(AiAudiencePreferencesInput input)
     {
         var scope = input.Evidence.Where(evidence => evidence.Id == "m1").ToArray();
-        var topics = input.Evidence.Where(evidence => evidence.Kind == "Danmu").Chunk(TOPIC_SAMPLE_LIMIT)
-            .Select(samples => input with { Section = "Topic", Evidence = [.. scope, .. samples] });
+        var topics = input.Evidence.Where(evidence => evidence.Kind == "Danmu" ||
+                input.ArchiveSources is not null && AiAudienceArchiveQuery.IsSupportedKind(evidence.Kind))
+            .Chunk(TOPIC_SAMPLE_LIMIT)
+            .Select(samples => input with { Section = "Topic", Evidence = [.. scope, .. samples] }).ToArray();
+        if (topics.Length == 0 && input.ArchiveSources is { Count: > 0 })
+        {
+            topics = [input with { Section = "Topic", Evidence = scope }];
+        }
         return
         [
             Section("Room", "m2", "m5"),
@@ -23,7 +29,8 @@ internal static class OperationsAudiencePreferencesParts
         AiAudiencePreferencesInput Section(string type, params string[] ids) => input with
         {
             Section = type,
-            Evidence = [.. scope, .. input.Evidence.Where(evidence => ids.Contains(evidence.Id, StringComparer.Ordinal))]
+            Evidence = [.. scope, .. input.Evidence.Where(evidence => ids.Contains(evidence.Id, StringComparer.Ordinal) ||
+                input.ArchiveSources is not null && type == "Monetary" && evidence.Kind == "SuperChat")]
         };
     }
 
@@ -60,9 +67,9 @@ internal static class OperationsAudiencePreferencesParts
             .OrderBy(item => item.Part).ThenBy(item => item.Index)
             .Select(item => item.Finding).ToArray();
         var limitations = parts.SelectMany(part => part.Limitations).Select(limitation => limitation.Trim());
-        if (!input.Evidence.Any(evidence => evidence.Kind == "Danmu"))
+        if (!input.Evidence.Any(evidence => AiAudiencePreferencesValidation.IsAudienceComment(evidence.Kind)))
         {
-            limitations = limitations.Prepend(NoDanmuLimitation(input.Language));
+            limitations = limitations.Prepend(input.ArchiveSources is null ? NoDanmuLimitation(input.Language) : NoAudienceComments(input.Language));
         }
 
         var result = new AiAudiencePreferencesResult
@@ -79,5 +86,12 @@ internal static class OperationsAudiencePreferencesParts
         "en-US" => "There were no ordinary chat samples to assess topic preferences.",
         "ja-JP" => "通常のコメントのサンプルがないため、話題の傾向は判断できません。",
         _ => "缺少普通弹幕样本，无法评估话题偏好。"
+    };
+
+    private static string NoAudienceComments(string language) => language switch
+    {
+        "en-US" => "The evidence contains no audience messages or Super Chat text to support topic preferences.",
+        "ja-JP" => "視聴者コメントやスーパーチャットの本文がなく、話題の傾向は判断できません。",
+        _ => "缺少观众弹幕或 SC 正文，无法评估话题偏好。"
     };
 }

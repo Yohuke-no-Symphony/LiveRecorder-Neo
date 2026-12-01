@@ -23,13 +23,17 @@ internal sealed class AiExecutionTransport : IAiExecutionTransport, IDisposable
     public Task<AiExecutionSpecification> GetExecutionAsync(AiAssignment assignment, CancellationToken cancellationToken) =>
         client.GetJsonAsync<AiExecutionSpecification>(Lease(assignment), "execution", cancellationToken);
 
+    public Task<AiAudienceArchivePage> ReadAudienceArchiveAsync(AiAssignment assignment, AiAudienceArchiveQuery query, CancellationToken cancellationToken) =>
+        PostAsync<AiAudienceArchiveQuery, AiAudienceArchivePage>(assignment, "audience-archive", query, cancellationToken);
+
     public Task<AiCheckpointAcknowledgement> CheckpointAsync(AiAssignment assignment, AiExecutionCheckpoint payload, CancellationToken cancellationToken) =>
-        PostAsync(assignment, "checkpoint", payload, cancellationToken);
+        PostAsync<AiExecutionCheckpoint, AiCheckpointAcknowledgement>(assignment, "checkpoint", payload, cancellationToken);
 
     public Task<AiCheckpointAcknowledgement> CompleteAsync(AiAssignment assignment, AiExecutionResult payload, CancellationToken cancellationToken) =>
-        PostAsync(assignment, "complete", payload, cancellationToken);
+        PostAsync<AiExecutionResult, AiCheckpointAcknowledgement>(assignment, "complete", payload, cancellationToken);
 
-    private async Task<AiCheckpointAcknowledgement> PostAsync<T>(AiAssignment assignment, string endpoint, T payload, CancellationToken cancellationToken)
+    private async Task<TResponse> PostAsync<TRequest, TResponse>(AiAssignment assignment, string endpoint, TRequest payload, CancellationToken cancellationToken)
+        where TResponse : class
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, WorkerProtocol.JsonOptions);
         var limit = uploadLimit();
@@ -40,8 +44,8 @@ internal sealed class AiExecutionTransport : IAiExecutionTransport, IDisposable
         await client.RequireSuccessAsync(request, response, cancellationToken);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
-        return await response.Content.ReadFromJsonAsync<AiCheckpointAcknowledgement>(WorkerProtocol.JsonOptions, timeout.Token)
-            ?? throw new InvalidDataException("The coordinator returned an empty AI acknowledgement.");
+        return await response.Content.ReadFromJsonAsync<TResponse>(WorkerProtocol.JsonOptions, timeout.Token)
+            ?? throw new InvalidDataException("The coordinator returned an empty AI response.");
     }
 
     public async Task DownloadAsync(AiAssignment assignment, AiInputSource source, string destination, long bytesPerSecond, CancellationToken cancellationToken)

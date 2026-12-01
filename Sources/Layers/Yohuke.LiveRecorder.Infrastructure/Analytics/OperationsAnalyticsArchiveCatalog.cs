@@ -124,7 +124,7 @@ internal sealed class OperationsAnalyticsArchiveCatalog(
         }, pathsById, session.Title);
     }
 
-    private static DateTime StartOfDateUtc(DateOnly date, TimeZoneInfo zone)
+    internal static DateTime StartOfDateUtc(DateOnly date, TimeZoneInfo zone)
     {
         var midnight = date.ToDateTime(TimeOnly.MinValue);
         while (zone.IsInvalidTime(midnight))

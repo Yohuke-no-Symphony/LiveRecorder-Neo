@@ -186,7 +186,7 @@ internal sealed class OperationsAudiencePreferencesCoordinator(IMongoContext con
             return;
         }
 
-        var result = Assemble(input, parts, expected);
+        var result = Assemble(input, parts, expected, out var archiveEvidence);
         if (result is null)
         {
             await StopAsync(root, "Failed", "AI_AUDIENCE_RESULT_INVALID", cancellationToken);
@@ -202,6 +202,7 @@ internal sealed class OperationsAudiencePreferencesCoordinator(IMongoContext con
             return;
         }
 
+        root.AudienceResultEvidence = archiveEvidence;
         var finishedAt = Finish(root, "Completed", null, result);
         OperationsAudiencePreferencesStages.Complete(root, OperationsAudiencePreferencesStages.REPORTING, finishedAt);
         await PersistRootAsync(root, cancellationToken);
@@ -383,6 +384,7 @@ internal sealed class OperationsAudiencePreferencesCoordinator(IMongoContext con
                 .Set(job => job.ErrorCode, root.ErrorCode).Set(job => job.AudienceStopState, root.AudienceStopState)
                 .Set(job => job.CancelRequested, root.CancelRequested)
                 .Set(job => job.Context, root.Context).Set(job => job.Result, root.Result).Set(job => job.Progress, root.Progress)
+                .Set(job => job.AudienceResultEvidence, root.AudienceResultEvidence)
                 .Set(job => job.Stages, root.Stages)
                 .Set(job => job.PromptTokens, root.PromptTokens).Set(job => job.CompletionTokens, root.CompletionTokens)
                 .Set(job => job.EstimatedTokens, root.EstimatedTokens).Set(job => job.ModelRequests, root.ModelRequests)
@@ -398,19 +400,41 @@ internal sealed class OperationsAudiencePreferencesCoordinator(IMongoContext con
     }
 
     private static AiAudiencePreferencesResult? Assemble(AiAudiencePreferencesInput input, IReadOnlyList<AiAnalysisJob> parts,
-        IReadOnlyList<AiAudiencePreferencesInput> expected)
+        IReadOnlyList<AiAudiencePreferencesInput> expected, out List<AiAudienceEvidence> archiveEvidence)
     {
+        archiveEvidence = [];
+        var byId = new Dictionary<string, AiAudienceEvidence>(StringComparer.Ordinal);
+        foreach (var item in input.Evidence)
+        {
+            if (!byId.TryAdd(item.Id, item))
+            {
+                return null;
+            }
+        }
         var results = new List<AiAudiencePreferencesResult>(parts.Count);
         foreach (var part in parts)
         {
             var result = part.Result.AudiencePreferences;
-            if (!part.Result.IsComplete || result is null || !AiAudiencePreferencesValidation.IsValid(result, expected[part.AudiencePartIndex]))
+            var partInput = expected[part.AudiencePartIndex];
+            if (!part.Result.IsComplete || result is null || !AiAudiencePreferencesValidation.IsValid(result,
+                    partInput with { Evidence = [.. partInput.Evidence, .. part.AudienceResultEvidence] }))
             {
                 return null;
             }
+            foreach (var item in part.AudienceResultEvidence)
+            {
+                if (byId.TryAdd(item.Id, item))
+                {
+                    archiveEvidence.Add(item);
+                }
+                else if (byId[item.Id] != item)
+                {
+                    return null;
+                }
+            }
             results.Add(result);
         }
-        return OperationsAudiencePreferencesParts.Assemble(input, results);
+        return OperationsAudiencePreferencesParts.Assemble(input with { Evidence = [.. input.Evidence, .. archiveEvidence] }, results);
     }
 
     private static bool MatchesPart(AiAnalysisJob root, AiAnalysisJob part, IReadOnlyList<AiAudiencePreferencesInput> expected) =>
@@ -420,7 +444,9 @@ internal sealed class OperationsAudiencePreferencesCoordinator(IMongoContext con
         && part.Snapshot.SourceFingerprint == root.Snapshot.SourceFingerprint && part.AudienceInput is { } partInput
         && partInput.Section == expected[part.AudiencePartIndex].Section && partInput.Scope == expected[part.AudiencePartIndex].Scope
         && partInput.Language == expected[part.AudiencePartIndex].Language && partInput.UsesOriginalDanmu == expected[part.AudiencePartIndex].UsesOriginalDanmu
-        && partInput.Evidence.SequenceEqual(expected[part.AudiencePartIndex].Evidence);
+        && partInput.Evidence.SequenceEqual(expected[part.AudiencePartIndex].Evidence)
+        && (partInput.ArchiveSources is null ? expected[part.AudiencePartIndex].ArchiveSources is null :
+            expected[part.AudiencePartIndex].ArchiveSources is { } sources && partInput.ArchiveSources.SequenceEqual(sources));
 
     private static FilterDefinition<AiAnalysisJob> ActiveRoot(string id) => ActiveRoots & Filters.Eq(job => job.Id, id);
     private static FilterDefinition<AiAnalysisJob> OpenRoot(string id) => OpenRoots & Filters.Eq(job => job.Id, id);

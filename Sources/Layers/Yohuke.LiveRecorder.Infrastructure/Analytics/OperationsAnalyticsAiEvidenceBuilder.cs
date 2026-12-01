@@ -9,7 +9,7 @@ using Yohuke.LiveRecorder.Infrastructure.Files;
 namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 
 internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader reader, OperationsAnalyticsReportService reports,
-    OperationsAnalyticsArchiveCatalog archives, OperationsAnalyticsIndexStore indexes)
+    OperationsAnalyticsArchiveCatalog archives, OperationsAnalyticsIndexStore indexes, OperationsAudienceArchiveReader archiveReader)
 {
     private const int GROUP_SAMPLE_LIMIT = 96;
     private const int USER_SAMPLE_LIMIT = 24;
@@ -19,6 +19,7 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
     internal async Task<AiAudiencePreferencesInput> BuildAsync(OperationsAnalyticsJob job, OperationsAnalyticsReport report,
         string? uid, string language, CancellationToken cancellationToken)
     {
+        var ownerId = job.OwnerId ?? throw new InfrastructureException(MessageCode.OPERATIONS_ANALYTICS_REPORT_NOT_FOUND, 404);
         var input = await reports.ReadInputAsync(job, cancellationToken);
         var aliases = OperationsAnalyticsAiEvidenceMetrics.RoomAliases(report, language);
         var path = indexes.IndexPath(job);
@@ -41,17 +42,38 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
         }
 
         var zone = TimeZoneInfo.FindSystemTimeZoneById(report.TimeZone);
-        var samples = await ReadSamplesAsync(input, report, references, user?.Uid, aliases, zone, cancellationToken);
+        var sources = await archiveReader.DescribeAsync(input, aliases, cancellationToken);
+        var samples = await ReadSamplesAsync(input, report, references, user?.Uid, aliases, sources, zone, cancellationToken);
+        var supplemental = await archiveReader.SampleAsync(input, sources, ownerId, user?.Uid, cancellationToken);
         var evidence = OperationsAnalyticsAiEvidenceMetrics.Build(report, user, combinations, aliases, language);
         evidence.AddRange(samples);
-        return new() { Scope = user is null ? "Group" : "User", Language = language, Evidence = evidence, UsesOriginalDanmu = true };
+        foreach (var kind in supplemental.GroupBy(item => item.Kind, StringComparer.Ordinal))
+        {
+            var remaining = user is null ? GROUP_SAMPLE_CHARACTER_LIMIT : USER_SAMPLE_CHARACTER_LIMIT;
+            foreach (var item in kind)
+            {
+                if (item.Text.Length <= remaining)
+                {
+                    evidence.Add(item);
+                    remaining -= item.Text.Length;
+                }
+            }
+        }
+        return new()
+        {
+            Scope = user is null ? "Group" : "User", Language = language, Evidence = evidence,
+            UsesOriginalDanmu = true, ArchiveSources = sources
+        };
     }
 
     private async Task<AiAudienceEvidence[]> ReadSamplesAsync(OperationsAnalyticsReportInput input, OperationsAnalyticsReport report,
         OperationsAnalyticsEvidenceReference[] references, string? uid, IReadOnlyDictionary<string, string> aliases,
-        TimeZoneInfo zone, CancellationToken cancellationToken)
+        IReadOnlyList<AiAudienceArchiveSource> sources, TimeZoneInfo zone, CancellationToken cancellationToken)
     {
         var versions = input.Sources.ToDictionary(source => source.SessionId, source => source.Fingerprint, StringComparer.Ordinal);
+        var byId = sources.ToDictionary(source => source.Id, StringComparer.Ordinal);
+        var bySession = input.Sources.Where(source => byId.ContainsKey(source.Id))
+            .ToDictionary(source => source.SessionId, source => byId[source.Id], StringComparer.Ordinal);
         var candidates = references.Take(uid is null ? GROUP_SAMPLE_LIMIT : USER_SAMPLE_LIMIT)
             .Select((reference, position) => (Reference: reference, Position: position))
             .Where(item => item.Reference?.Sample is not null && aliases.ContainsKey(item.Reference.RoomId) &&
@@ -83,13 +105,16 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
 
             remainingCharacters -= text.Length;
             var sample = item.Reference.Sample;
+            var source = bySession.GetValueOrDefault(item.Reference.SessionId);
             var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(sample.OccurredAtUtc, DateTimeKind.Utc), zone);
             evidence.Add(new()
             {
                 Id = "d" + (evidence.Count + 1).ToString(CultureInfo.InvariantCulture),
                 Kind = "Danmu",
                 Label = aliases[item.Reference.RoomId] + " · " + local.ToString("yyyy-MM-dd HH':00'", CultureInfo.InvariantCulture),
-                Text = text
+                Text = text,
+                SourceId = source?.Id,
+                OffsetMs = source is null ? null : (sample.OccurredAtUtc - source.StartedAtUtc).TotalMilliseconds
             });
         }
         return evidence.ToArray();

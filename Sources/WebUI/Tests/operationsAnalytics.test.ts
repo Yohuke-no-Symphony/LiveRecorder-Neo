@@ -74,6 +74,15 @@ const viewStubs = {
   VProgressLinear: true, VIcon: true, VDivider: true, VChip: container, UserAvatar: true, ConfirmDialog: true,
 }
 const stageStubs = { ...viewStubs, VProgressCircular: true, VTooltip: { template: '<slot name="activator" :props="{}" />' } }
+const preferencesDialog = defineComponent({
+  props: { modelValue: Boolean },
+  emits: ['update:modelValue'],
+  setup: (props, { emit, slots }) => () => [
+    slots.activator?.({ props: { 'aria-haspopup': 'dialog', onClick: () => emit('update:modelValue', true) } }),
+    props.modelValue ? h('div', { role: 'dialog' }, slots.default?.()) : null,
+  ],
+})
+const preferencesStubs = { ...stageStubs, VTabs: container, VTab: button, VDialog: preferencesDialog, VCardText: container }
 
 function report(id: string, roomIds = scope.roomIds): OperationsAnalyticsReport
 {
@@ -483,7 +492,52 @@ describe('运营分析报表', () =>
 
 describe('AI 偏好任务', () =>
 {
-  it('显示证据、分析、组装和发布步骤并可查看所选步骤的错误', async () =>
+  it('运行中用单个圆环打开节点和取消操作，结束后仍可查看详情', async () =>
+  {
+    const stages = [
+      { id: 'Preparing', state: 'Completed', progress: 100, metrics: [] },
+      { id: 'Analyzing', state: 'Running', progress: 12.1, elapsedMs: 11000, metrics: [] },
+      { id: 'Summarizing', state: 'Pending', metrics: [] },
+      { id: 'Reporting', state: 'Pending', metrics: [] },
+    ]
+    ai.status.mockResolvedValue({ ...view, job: { ...aiJob('preferences', 'Running'), stages } })
+    ai.cancel.mockResolvedValue({ ...view, job: { ...aiJob('preferences', 'Cancelled'),
+      stages: stages.map(stage => stage.state === 'Running' ? { ...stage, state: 'Cancelled' } : stage) } })
+    const pinia = createPinia()
+    useAuthStore(pinia).user = { id: 'owner', email: 'owner@example.test', displayName: '运营', role: 'User',
+      status: 'Active', permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.viewOperationsAnalytics, PERMISSIONS.generateAnalytics] }
+    const wrapper = mount(OperationsPreferencesPanel, {
+      props: { report: report('preferences-report'), roomIdentity: id => ({ name: id }) },
+      global: { plugins: [i18n, pinia], stubs: preferencesStubs },
+    })
+    mounted.push(wrapper)
+    await flushPromises()
+    const trigger = wrapper.get('button[aria-label="分析详情"]')
+    expect(wrapper.findAll('v-progress-circular-stub')).toHaveLength(1)
+    expect(trigger.get('v-progress-circular-stub').attributes('indeterminate')).toBeDefined()
+    expect(wrapper.get('[role="status"]').classes()).toContain('d-sr-only')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(wrapper.find('[data-stage-id]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('取消分析')
+
+    await trigger.trigger('click')
+    const dialog = wrapper.get('[role="dialog"]')
+    expect(dialog.findAll('.stage-node-name').map(stage => stage.text())).toEqual(['准备证据', '分析', '组装结果', '发布'])
+    expect(dialog.get('[data-stage-id="Analyzing"]').attributes('aria-pressed')).toBe('true')
+    expect(dialog.text()).toContain('12.1%')
+    expect(dialog.text()).toContain('00:00:11')
+    await dialog.findAll('button').find(item => item.text() === '取消分析')!.trigger('click')
+    await flushPromises()
+    expect(ai.cancel).toHaveBeenCalledWith('preferences-report', 'preferences', expect.any(AbortSignal))
+    expect(dialog.get('[role="status"]').text()).toBe('已取消')
+    await dialog.findAll('button').find(item => item.text() === '关闭')!.trigger('click')
+    expect(trigger.find('v-progress-circular-stub').exists()).toBe(false)
+    expect(wrapper.find('[data-stage-id]').exists()).toBe(false)
+    await trigger.trigger('click')
+    expect(wrapper.get('[role="dialog"]').findAll('[data-stage-id]')).toHaveLength(4)
+  })
+
+  it('在弹窗查看中断节点的错误并切换节点', async () =>
   {
     ai.status.mockResolvedValue({ ...view, job: { ...aiJob('preferences', 'Interrupted'), error: '分析已中断', stages: [
       { id: 'Preparing', state: 'Completed', progress: 100, metrics: [] },
@@ -493,16 +547,20 @@ describe('AI 偏好任务', () =>
     ] } })
     const wrapper = mount(OperationsPreferencesPanel, {
       props: { report: report('preferences-report'), roomIdentity: id => ({ name: id }) },
-      global: { plugins: [i18n, createPinia()], stubs: { ...stageStubs, VTabs: container, VTab: button } },
+      global: { plugins: [i18n, createPinia()], stubs: preferencesStubs },
     })
     mounted.push(wrapper)
     await flushPromises()
-    expect(wrapper.findAll('.stage-node-name').map(stage => stage.text())).toEqual(['准备证据', '分析', '组装结果', '发布'])
+    expect(wrapper.find('[data-stage-id]').exists()).toBe(false)
     expect(wrapper.text()).toContain('分析已中断')
     expect(wrapper.text()).not.toContain('模型请求超时')
-    await wrapper.get('button[data-stage-id="Analyzing"]').trigger('click')
-    expect(wrapper.get('[data-stage-id="Analyzing"]').attributes('aria-pressed')).toBe('true')
-    expect(wrapper.text()).toContain('模型请求超时')
+    await wrapper.get('button[aria-label="分析详情"]').trigger('click')
+    const dialog = wrapper.get('[role="dialog"]')
+    expect(dialog.get('[data-stage-id="Analyzing"]').attributes('aria-pressed')).toBe('true')
+    expect(dialog.text()).toContain('模型请求超时')
+    await dialog.get('button[data-stage-id="Preparing"]').trigger('click')
+    expect(dialog.get('[data-stage-id="Preparing"]').attributes('aria-pressed')).toBe('true')
+    expect(dialog.text()).not.toContain('模型请求超时')
   })
 
   it('保留归档修订前的偏好结果并限制历史快照生成', async () =>

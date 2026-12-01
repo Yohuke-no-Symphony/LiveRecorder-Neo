@@ -15,6 +15,7 @@ public static class OperationsAnalyticsServiceCollectionExtensions
     public static IServiceCollection AddOperationsAnalytics(this IServiceCollection services)
     {
         services.AddSingleton<OperationsAnalyticsArchiveCatalog>();
+        services.AddSingleton<OperationsAudienceArchiveReader>();
         services.AddSingleton<OperationsAnalyticsIndexStore>();
         services.AddSingleton<OperationsAnalyticsUserNames>();
         services.AddSingleton(provider => new OperationsAnalyticsScheduler(
@@ -48,6 +49,7 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<ISettingsStore>(),
             provider.GetRequiredService<OperationsAnalyticsReportService>(),
             provider.GetRequiredService<OperationsAnalyticsAiEvidenceBuilder>(),
+            provider.GetRequiredService<OperationsAudienceArchiveReader>(),
             provider.GetRequiredService<TimeProvider>(),
             provider.GetService<TaskEventLogStore>()));
         services.AddSingleton(provider => new OperationsAnalyticsExecutionService(

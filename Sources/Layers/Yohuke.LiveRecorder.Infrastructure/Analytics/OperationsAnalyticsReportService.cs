@@ -403,7 +403,7 @@ public sealed class OperationsAnalyticsReportService
         return rooms.Values.OrderBy(room => room.Name, StringComparer.OrdinalIgnoreCase).ThenBy(room => room.Id).ToArray();
     }
 
-    private async Task<OperationsAnalyticsJob> RequireOwnedAsync(string id, string ownerId, CancellationToken cancellationToken) =>
+    internal async Task<OperationsAnalyticsJob> RequireOwnedAsync(string id, string ownerId, CancellationToken cancellationToken) =>
         await Jobs.Find(value => value.Id == id && value.Kind == OperationsAnalyticsAssignment.BUILD_REPORT && value.OwnerId == ownerId
                 && value.State != OperationsAnalyticsHistoryService.DELETED_STATE)
             .FirstOrDefaultAsync(cancellationToken) ?? throw new InfrastructureException(MessageCode.OPERATIONS_ANALYTICS_REPORT_NOT_FOUND, 404);

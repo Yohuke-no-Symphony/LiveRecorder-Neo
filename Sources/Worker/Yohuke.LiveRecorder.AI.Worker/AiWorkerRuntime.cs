@@ -29,7 +29,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
     private string? configurationError;
     private readonly WorkerCapabilities capabilities = new()
     {
-        AiExecutionVersion = AiAudiencePreferencesInput.SECTION_EXECUTION_VERSION, OperatingSystem = RuntimeInformation.OSDescription,
+        AiExecutionVersion = AiAudiencePreferencesInput.ARCHIVE_EXECUTION_VERSION, OperatingSystem = RuntimeInformation.OSDescription,
         Architecture = RuntimeInformation.ProcessArchitecture.ToString(), ToolVersion = typeof(AiWorkerRuntime).Assembly.GetName().Version?.ToString() ?? "1"
     };
 
@@ -379,7 +379,8 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
             }
             if (specification.AudienceInput is { } audienceInput)
             {
-                await new AiAudiencePreferencesRunner(client).RunAsync(job, audienceInput, specification.ApiKey, checkpoint, token);
+                await new AiAudiencePreferencesRunner(client).RunAsync(job, audienceInput, specification.ApiKey, checkpoint, token,
+                    (query, cancellationToken) => transfer.ReadAudienceArchiveAsync(assignment, query, cancellationToken));
             }
             else
             {

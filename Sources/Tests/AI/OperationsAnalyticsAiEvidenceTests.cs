@@ -128,6 +128,10 @@ public sealed class OperationsAnalyticsAiEvidenceTests
         var aggregateResult = result with { Findings = [finding with { Category = "Time", EvidenceIds = ["m1"] }] };
         Assert.False(AiAudiencePreferencesValidation.IsValid(aggregateResult, aggregateOnly));
         Assert.True(AiAudiencePreferencesValidation.IsValid(aggregateResult with { Limitations = ["暂无有效弹幕样本"] }, aggregateOnly));
+
+        var historicResult = result with { Findings = [finding with { Category = "Monetary" }] };
+        Assert.True(AiAudiencePreferencesValidation.IsValid(historicResult, input));
+        Assert.False(AiAudiencePreferencesValidation.IsValid(historicResult, input with { ArchiveSources = [] }));
     }
 
     private static RecordedEventEnvelope Danmu(long sequence, double offsetMs, string uid, string text) => new()

@@ -25,6 +25,8 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
     AiLiveMarkerPublisher liveMarkers, AiInputManifestFactory manifests, AiConnectionTestCoordinator probes,
     OperationsAudiencePreferencesService? audience = null, TaskEventLogStore? events = null)
 {
+    private const int MAX_ARCHIVE_PAGES = 24;
+
     private IMongoCollection<AiAnalysisJob> Jobs => context.Collection<AiAnalysisJob>("ai_analysis_jobs");
     private IMongoCollection<AiAnalysisJob> CurrentJobs => Jobs.WithReadPreference(ReadPreference.Primary);
     private static FilterDefinitionBuilder<AiAnalysisJob> Filters => Builders<AiAnalysisJob>.Filter;
@@ -103,6 +105,78 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         return new(path, source.Length);
     }
 
+    /// <summary>在当前分片的租约内读取并确认一页固定范围的原始资料。</summary>
+    public async Task<AiAudienceArchivePage> ReadAudienceArchiveAsync(string workerId, string jobId, int attempt, string token,
+        AiAudienceArchiveQuery query, CancellationToken cancellationToken)
+    {
+        if (!AiAudienceArchiveQuery.IsSupportedKind(query.Kind) || query.SourceId is not { Length: > 0 and <= 32 } ||
+            !double.IsFinite(query.FromMs) || !double.IsFinite(query.ToMs) || query.ToMs <= query.FromMs ||
+            query.ToMs - query.FromMs > AiAudienceArchiveQuery.MAXIMUM_WINDOW_MS ||
+            query.Limit is < 1 or > AiAudienceArchiveQuery.MAXIMUM_PAGE_SIZE || query.Cursor < 0 ||
+            query.Search?.Length > AiAudienceArchiveQuery.MAXIMUM_SEARCH_LENGTH)
+        {
+            return new() { Error = "REQUEST_INVALID" };
+        }
+        query = query with
+        {
+            Search = string.IsNullOrWhiteSpace(query.Search) ? null : query.Search.Trim(),
+            Cursor = query.Cursor == 0 ? null : query.Cursor
+        };
+        var key = Hash(query);
+        var windowKey = Hash(query with { Cursor = null, Limit = 0 });
+        while (true)
+        {
+            var job = await RequireAsync(workerId, jobId, attempt, token, cancellationToken);
+            var source = job.AudienceInput?.ArchiveSources?.FirstOrDefault(item => item.Id == query.SourceId);
+            if (job.AudienceParentId is null || job.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES || source is null ||
+                query.FromMs < source.FromMs || query.ToMs > source.ToMs)
+            {
+                return new() { Error = "REQUEST_INVALID" };
+            }
+            if (job.AudienceArchiveReads.FirstOrDefault(receipt => receipt.Key == key) is { } recorded)
+            {
+                await RequireActiveAudienceParentAsync(job, cancellationToken);
+                return recorded.Page;
+            }
+            if (job.AudienceArchiveReads.Count >= MAX_ARCHIVE_PAGES)
+            {
+                return new() { Error = "AI_CALL_LIMIT_REACHED" };
+            }
+            var previous = query.Cursor is null ? null : job.AudienceArchiveReads.LastOrDefault(receipt =>
+                receipt.WindowKey == windowKey && receipt.Page.NextCursor == query.Cursor);
+            if (query.Cursor.HasValue && previous is null)
+            {
+                return new() { Error = "REQUEST_INVALID" };
+            }
+
+            AiAudienceArchivePage page;
+            try
+            {
+                page = await audience!.ReadArchiveAsync(job, source, query, cancellationToken);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException ||
+                error is InfrastructureException { StatusCode: 404 or 409 or 410 })
+            {
+                return new() { Error = "AI_SOURCE_UNAVAILABLE" };
+            }
+            if (page.Error is not null)
+            {
+                return page;
+            }
+            if (page.Items.Count > query.Limit || page.NextCursor is { } next && next <= (query.Cursor ?? 0) ||
+                previous is not null && previous.Page.Revision != page.Revision)
+            {
+                return new() { Error = "AI_SOURCE_UNAVAILABLE" };
+            }
+            if (await TryUpdateAsync(job, AiJobStateUpdates.Current(job) & AiJobStateUpdates.ValidLease,
+                    Updates.Push(value => value.AudienceArchiveReads, new AiAudienceArchiveReceipt(key, windowKey, page)), cancellationToken))
+            {
+                await RequireActiveAudienceParentAsync(job, cancellationToken);
+                return page;
+            }
+        }
+    }
+
     /// <summary>严格按序幂等确认进度，只有持有当前执行代次的节点可以推进检查点。</summary>
     public async Task<AiCheckpointAcknowledgement> CheckpointAsync(string workerId, string jobId, int attempt, string token,
         AiExecutionCheckpoint checkpoint, CancellationToken cancellationToken)
@@ -126,7 +200,7 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
             }
             return new() { Sequence = job.CheckpointSequence, State = job.ReportOnlyRecovery ? "ReportOnly" : job.State };
         }
-        Validate(job, checkpoint.Execution, checkpoint.Sequence);
+        Validate(job, checkpoint.Execution, checkpoint.Sequence, checkpoint.Memory);
         if (parent is not null)
         {
             ValidateAudienceRound(job, checkpoint.Execution, checkpoint.Memory);
@@ -169,7 +243,7 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         }
         job = await RequireAsync(workerId, jobId, attempt, token, cancellationToken);
         var expected = CheckpointFence(job);
-        Validate(job, result.Execution, result.Sequence);
+        Validate(job, result.Execution, result.Sequence, result.Memory);
         await using var parentLock = await LockAudienceParentAsync(job, cancellationToken);
         if (job.AudienceParentId is not null)
         {
@@ -596,8 +670,9 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         }
     }
 
-    private static int AudienceExecutionVersion(AiAnalysisJob job) => job.AudienceParentId is null
-        ? 2 : AiAudiencePreferencesInput.SECTION_EXECUTION_VERSION;
+    internal static int AudienceExecutionVersion(AiAnalysisJob job) => job.AudienceInput?.ArchiveSources is not null
+        ? AiAudiencePreferencesInput.ARCHIVE_EXECUTION_VERSION
+        : job.AudienceCoordinator || job.AudienceParentId is not null ? AiAudiencePreferencesInput.SECTION_EXECUTION_VERSION : 2;
 
     private async Task<FileStream?> LockAudienceParentAsync(AiAnalysisJob job, CancellationToken cancellationToken) =>
         job.AudienceParentId is { } parentId ? await LockAsync(parentId, cancellationToken) : null;
@@ -647,7 +722,7 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
 
     private static bool HasCompleteResult(AiAnalysisJob job) => job.Result.IsComplete &&
         (job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES
-            ? job.AudienceInput is { } input && AiAudiencePreferencesValidation.IsValid(job.Result.AudiencePreferences, input)
+            ? job.AudienceInput is { } input && AiAudiencePreferencesValidation.IsValid(job.Result.AudiencePreferences, WithArchiveResultEvidence(job, input))
             : job.Context.Segments.Count > 0 && job.Context.Segments.All(value => value.State is "Completed" or "ReviewedNoTopics" or "Empty"));
 
     private static void RequireIdentity(AiAnalysisJob job, string workerId, int attempt, string token)
@@ -672,7 +747,7 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         return false;
     }
 
-    private static void Validate(AiAnalysisJob job, AiExecutionState execution, long sequence)
+    private static void Validate(AiAnalysisJob job, AiExecutionState execution, long sequence, AiAnalysisMemory? memory)
     {
         if (sequence != job.CheckpointSequence + 1 || execution.JobId != job.Id || execution.SessionId != job.SessionId
             || execution.Purpose != job.Purpose || execution.Snapshot.SessionId != job.SessionId
@@ -690,13 +765,44 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
         {
             throw AiErrors.CreateException("AI_JOB_CONFLICT", 409);
         }
-        if (job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES && (execution.Result.Topics.Count != 0 ||
-            execution.Result.LiveMarkers.Count != 0 || execution.Result.AudiencePreferences is { } preferences &&
-                (job.AudienceInput is null || !AiAudiencePreferencesValidation.IsValid(preferences, job.AudienceInput))))
+        if (job.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES)
+        {
+            return;
+        }
+        if (execution.Result.Topics.Count != 0 || execution.Result.LiveMarkers.Count != 0)
+        {
+            throw AiErrors.CreateException("AI_AUDIENCE_RESULT_INVALID", 409);
+        }
+        if (execution.Result.AudiencePreferences is { } preferences)
+        {
+            ValidateAudienceResult(job, preferences, memory);
+        }
+    }
+
+    private static void ValidateAudienceResult(AiAnalysisJob job, AiAudiencePreferencesResult result, AiAnalysisMemory? memory)
+    {
+        if (job.AudienceInput is not { } input)
+        {
+            throw AiErrors.CreateException("AI_AUDIENCE_RESULT_INVALID", 409);
+        }
+        if (input.ArchiveSources is not null && result.Findings is { } findings)
+        {
+            var fixedIds = input.Evidence.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+            var requiredIds = findings.Where(finding => finding?.EvidenceIds is not null).SelectMany(finding => finding.EvidenceIds)
+                .Where(id => !fixedIds.Contains(id)).ToHashSet(StringComparer.Ordinal);
+            var reported = memory?.AudienceSection?.ArchiveEvidence ?? job.AudienceResultEvidence;
+            var returned = job.AudienceArchiveReads.SelectMany(receipt => receipt.Page.Items).ToLookup(item => item.Id, StringComparer.Ordinal);
+            job.AudienceResultEvidence = reported.Where(item => item is not null && requiredIds.Contains(item.Id) && returned[item.Id].Contains(item))
+                .DistinctBy(item => item.Id, StringComparer.Ordinal).ToList();
+        }
+        if (!AiAudiencePreferencesValidation.IsValid(result, WithArchiveResultEvidence(job, input)))
         {
             throw AiErrors.CreateException("AI_AUDIENCE_RESULT_INVALID", 409);
         }
     }
+
+    private static AiAudiencePreferencesInput WithArchiveResultEvidence(AiAnalysisJob job, AiAudiencePreferencesInput input) =>
+        job.AudienceResultEvidence.Count == 0 ? input : input with { Evidence = [.. input.Evidence, .. job.AudienceResultEvidence] };
 
     private static void Apply(AiAnalysisJob job, AiExecutionState execution)
     {
@@ -736,6 +842,10 @@ public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore 
             .Set(value => value.ModelRequests, job.ModelRequests).Set(value => value.RequestRetries, job.RequestRetries).Set(value => value.ToolCalls, job.ToolCalls)
             .Set(value => value.ReportOnlyRecovery, job.ReportOnlyRecovery).Set(value => value.LastProgressAtUtc, job.LastProgressAtUtc)
             .Set(value => value.CheckpointSequence, sequence).Set(value => value.CheckpointHash, hash);
+        if (job.AudienceInput?.ArchiveSources is not null)
+        {
+            update = update.Set(value => value.AudienceResultEvidence, job.AudienceResultEvidence);
+        }
         if (completing)
         {
             update = update.Set(value => value.State, job.State).Set(value => value.PublicationStarted, job.PublicationStarted);

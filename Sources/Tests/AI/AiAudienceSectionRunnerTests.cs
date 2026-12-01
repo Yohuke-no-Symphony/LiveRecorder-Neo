@@ -85,6 +85,238 @@ public sealed class AiAudienceSectionRunnerTests
         Assert.Equal("Topic", finding.Category);
         Assert.Equal("观众讨论了下午的活动", finding.Summary);
         Assert.Equal(3, job.ToolCalls);
+        Assert.DoesNotContain("list_audience_archives", client.ToolNames);
+        Assert.DoesNotContain("read_audience_archive", client.ToolNames);
+    }
+
+    [Fact]
+    public async Task ChoosesArchivedSessionsAndKindsAndCitesOnlyDeliveredAudienceComments()
+    {
+        var job = CreateJob();
+        var input = CreateArchiveInput(5) with
+        {
+            Evidence =
+            [
+                .. Enumerable.Range(1, 4).Select(index => new AiAudienceEvidence
+                {
+                    Id = "m" + index, Kind = "Metrics", Label = "互动次数", Text = "统计"
+                }),
+                new() { Id = "optional", Kind = "Danmu", Label = "预览", Text = "可选的原文预览" }
+            ]
+        };
+        var translation = ArchiveEvidence("a123456789012345678901234", "Translation", "source5", "同传记录");
+        var comment = ArchiveEvidence("a223456789012345678901234", "SuperChat", "source5", "讨论晚间活动") with { Amount = 30m };
+        var checkpoint = new AiTestCheckpoint();
+        var queries = new List<AiAudienceArchiveQuery>();
+        var client = new AiTestChatClient((request, messages) =>
+        {
+            switch (request)
+            {
+                case 1:
+                    Assert.Equal(4, Handoff(messages)["requiredEvidenceCount"]!.GetValue<int>());
+                    return UseTool("read_audience_evidence", "{}");
+                case 2:
+                    Assert.Equal(4, ToolResponse(messages)["nextCursor"]!.GetValue<int>());
+                    return UseTool("list_audience_archives", "{}");
+                case 3:
+                    Assert.Equal(4, ToolResponse(messages)["items"]!.AsArray().Count);
+                    Assert.Equal(4, ToolResponse(messages)["nextCursor"]!.GetValue<int>());
+                    return UseTool("list_audience_archives", """{"cursor":4}""");
+                case 4:
+                    Assert.Equal("source5", Assert.Single(ToolResponse(messages)["items"]!.AsArray())!["id"]!.GetValue<string>());
+                    return SubmitTopic(comment.Id);
+                case 5:
+                    Assert.Equal("evidenceIds", ToolResponse(messages)["field"]!.GetValue<string>());
+                    return ReadArchive("source5", "Translation");
+                case 6:
+                    Assert.Equal(translation.Id, ToolResponse(messages)["items"]![0]!["id"]!.GetValue<string>());
+                    Assert.Null(ToolResponse(messages)["revision"]);
+                    return SubmitTopic(translation.Id);
+                case 7:
+                    Assert.Equal("evidenceIds", ToolResponse(messages)["field"]!.GetValue<string>());
+                    return UseTool("read_audience_archive",
+                        """{"sourceId":"source5","kind":"SuperChat","fromMs":1000,"toMs":5000,"search":" 活动 ","limit":2}""");
+                case 8:
+                    Assert.Equal(comment.Amount, ToolResponse(messages)["items"]![0]!["amount"]!.GetValue<decimal>());
+                    Assert.Equal("source5", ToolResponse(messages)["items"]![0]!["sourceId"]!.GetValue<string>());
+                    return SubmitTopic(comment.Id, translation.Id);
+                case 9:
+                    return UseTool("finish_audience_section", """{"overview":"有观众提到了晚间活动。","limitations":[]}""");
+                default:
+                    throw new InvalidOperationException("Unexpected model request.");
+            }
+        });
+
+        await new AiAudiencePreferencesRunner(client).RunAsync(job, input, "", checkpoint, default, (query, _) =>
+        {
+            queries.Add(query);
+            return Task.FromResult(new AiAudienceArchivePage
+            {
+                Items = [query.Kind == "Translation" ? translation : comment], Revision = "source5-revision"
+            });
+        });
+
+        Assert.Equal("Completed", job.State);
+        Assert.Contains("list_audience_archives", client.ToolNames);
+        Assert.Contains("read_audience_archive", client.ToolNames);
+        Assert.Equal(new[] { comment.Id, translation.Id }, Assert.Single(job.Result.AudiencePreferences!.Findings).EvidenceIds);
+        Assert.Equal(7, job.ToolCalls);
+        Assert.Equal(4, checkpoint.Memories[^1].AudienceSection!.EvidenceReadCount);
+        Assert.Collection(queries, query => Assert.Equal("Translation", query.Kind), query =>
+        {
+            Assert.Equal("SuperChat", query.Kind);
+            Assert.Equal("活动", query.Search);
+            Assert.Equal(2, query.Limit);
+            Assert.Equal(1000, query.FromMs);
+            Assert.Equal(5000, query.ToMs);
+        });
+    }
+
+    [Fact]
+    public async Task ContinuesThroughEmptyArchivePagesAndAllowsChangingThePageSize()
+    {
+        var job = CreateJob();
+        var comment = ArchiveEvidence("a123456789012345678901234", "Danmu", "source1", "终于找到一条相关弹幕");
+        var queries = new List<AiAudienceArchiveQuery>();
+        var checkpoint = new AiTestCheckpoint();
+        var client = new AiTestChatClient((request, messages) =>
+        {
+            if (request == 1)
+            {
+                return UseTool("read_audience_evidence", "{}");
+            }
+            if (request == 2)
+            {
+                return ReadArchive("source1", "Danmu", 0);
+            }
+            var response = ToolResponse(messages);
+            if (response["nextCursor"] is { } next)
+            {
+                Assert.Empty(response["items"]!.AsArray());
+                return ReadArchive("source1", "Danmu", next.GetValue<int>(), 2);
+            }
+            return response["items"] is not null
+                ? SubmitTopic(comment.Id)
+                : UseTool("finish_audience_section", """{"overview":"有限的普通弹幕提到了活动。","limitations":["匹配样本有限。"]}""");
+        });
+
+        await new AiAudiencePreferencesRunner(client).RunAsync(job, CreateArchiveInput(), "", checkpoint, default, (query, _) =>
+        {
+            queries.Add(query);
+            var cursor = query.Cursor ?? 0;
+            return Task.FromResult(cursor < 8
+                ? new AiAudienceArchivePage { NextCursor = cursor + 2, Revision = "stable" }
+                : new AiAudienceArchivePage { Items = [comment], Revision = "stable" });
+        });
+
+        Assert.Equal("Completed", job.State);
+        Assert.Equal(new int?[] { null, 2, 4, 6, 8 }, queries.Select(query => query.Cursor));
+        Assert.Equal(new[] { 4, 2, 2, 2, 2 }, queries.Select(query => query.Limit));
+        Assert.Equal(0, job.Context.ProgressRecoveries);
+        Assert.Equal(comment, Assert.Single(checkpoint.Memories[^1].AudienceSection!.ArchiveEvidence!));
+    }
+
+    [Fact]
+    public async Task RedeliversDiscardedArchivePageFromItsCursorAndRestoresFinishedEvidence()
+    {
+        var job = CreateJob();
+        var input = CreateArchiveInput();
+        var comment = ArchiveEvidence("a123456789012345678901234", "Danmu", "source1", "讨论晚间活动");
+        var checkpoint = new AiTestCheckpoint();
+        var queries = new List<AiAudienceArchiveQuery>();
+        var client = new AiTestChatClient((request, messages) =>
+        {
+            switch (request)
+            {
+                case 1:
+                    return UseTool("read_audience_evidence", "{}");
+                case 2:
+                    return ReadArchive("source1", "Danmu");
+                case 3:
+                    Assert.Equal(7, ToolResponse(messages)["nextCursor"]!.GetValue<int>());
+                    return ReadArchive("source1", "Danmu", 7);
+                case 4:
+                case 5:
+                    throw new AiProviderException("AI_CONTEXT_LENGTH_EXCEEDED");
+                case 6:
+                    Assert.Equal(2, messages.Count);
+                    Assert.Equal(7, Handoff(messages)["archive"]!["retryQuery"]!["cursor"]!.GetValue<int>());
+                    Assert.Null(checkpoint.Memories[^1].AudienceSection!.ArchiveEvidence);
+                    return SubmitTopic(comment.Id);
+                case 7:
+                    Assert.Equal("evidenceIds", ToolResponse(messages)["field"]!.GetValue<string>());
+                    return ReadArchive("source1", "Danmu", 7);
+                case 8:
+                    Assert.Equal(comment.Id, ToolResponse(messages)["items"]![0]!["id"]!.GetValue<string>());
+                    return SubmitTopic(comment.Id);
+                case 9:
+                    return UseTool("finish_audience_section", """{"overview":"普通弹幕提到了活动。","limitations":[]}""");
+                default:
+                    throw new InvalidOperationException("Unexpected model request.");
+            }
+        });
+
+        await new AiAudiencePreferencesRunner(client).RunAsync(job, input, "", checkpoint, default, (query, _) =>
+        {
+            queries.Add(query);
+            return Task.FromResult(query.Cursor is null
+                ? new AiAudienceArchivePage { NextCursor = 7, Revision = "stable" }
+                : new AiAudienceArchivePage { Items = [comment], Revision = "stable" });
+        });
+
+        Assert.Equal("Completed", job.State);
+        Assert.Equal(new int?[] { null, 7, 7 }, queries.Select(query => query.Cursor));
+        Assert.Equal(queries[1] with { Limit = 2 }, queries[2]);
+        Assert.Equal(comment, Assert.Single(checkpoint.Memories[^1].AudienceSection!.ArchiveEvidence!));
+        Assert.Null(checkpoint.Memories[^1].AudienceSection!.PendingArchiveRead);
+
+        job.State = "Running";
+        var afterRestart = new AiTestChatClient((_, _) => throw new InvalidOperationException("A finished section must be restored without a model request."));
+        await new AiAudiencePreferencesRunner(afterRestart).RunAsync(job, input, "", checkpoint, default);
+        Assert.Equal("Completed", job.State);
+        Assert.Equal(0, afterRestart.Calls);
+    }
+
+    [Fact]
+    public async Task OversizedSingleArchiveRecordLetsTheModelFinishWithoutRereadingTheSamePage()
+    {
+        var job = CreateJob();
+        var input = CreateArchiveInput();
+        var reads = 0;
+        var checkpoint = new AiTestCheckpoint();
+        var client = new AiTestChatClient((request, messages) =>
+        {
+            switch (request)
+            {
+                case 1:
+                    return UseTool("read_audience_evidence", "{}");
+                case 2:
+                    return ReadArchive("source1", "Danmu", limit: 1);
+                case 3:
+                case 4:
+                    throw new AiProviderException("AI_CONTEXT_LENGTH_EXCEEDED");
+                case 5:
+                    Assert.Equal("AI_CONTEXT_LENGTH_EXCEEDED", Handoff(messages)["archive"]!["error"]!.GetValue<string>());
+                    return ReadArchive("source1", "Danmu", limit: 1);
+                case 6:
+                    Assert.Equal("AI_CONTEXT_LENGTH_EXCEEDED", ToolResponse(messages)["error"]!.GetValue<string>());
+                    return UseTool("finish_audience_section", """{"overview":"仅完成统计核对。","limitations":["正文超出当前上下文容量。"]}""");
+                default:
+                    throw new InvalidOperationException("The same oversized page must not lead to another model round.");
+            }
+        });
+        await new AiAudiencePreferencesRunner(client).RunAsync(job, input, "", checkpoint, default, (_, _) =>
+        {
+            reads++;
+            return Task.FromResult(new AiAudienceArchivePage
+            {
+                Items = [ArchiveEvidence("a123456789012345678901234", "Danmu", "source1", "完整正文")], Revision = "stable"
+            });
+        });
+
+        Assert.Equal(1, reads);
+        Assert.Equal("Completed", job.State);
+        Assert.Null(checkpoint.Memories[^1].AudienceSection!.ArchiveEvidence);
     }
 
     [Fact]
@@ -196,6 +428,34 @@ public sealed class AiAudienceSectionRunnerTests
     {
         Section = "Time", Evidence = [new() { Id = "m1", Kind = "Metrics", Label = "午间", Text = "午间有 30 次互动" }]
     };
+
+    private static AiAudiencePreferencesInput CreateArchiveInput(int sources = 1) => CreateInput() with
+    {
+        Section = "Topic",
+        ArchiveSources = Enumerable.Range(1, sources).Select(index => new AiAudienceArchiveSource
+        {
+            Id = "source" + index, Room = "直播间 " + index, StartedAtUtc = DateTime.UnixEpoch, ToMs = 60_000
+        }).ToArray()
+    };
+
+    private static AiAudienceEvidence ArchiveEvidence(string id, string kind, string sourceId, string text) => new()
+    {
+        Id = id, Kind = kind, Label = "归档样本", Text = text, SourceId = sourceId, OffsetMs = 2000
+    };
+
+    private static AiCompletion ReadArchive(string sourceId, string kind, int? cursor = null, int limit = 4) =>
+        UseTool("read_audience_archive", new JsonObject
+        {
+            ["sourceId"] = sourceId, ["kind"] = kind, ["fromMs"] = 1000, ["toMs"] = 5000,
+            ["cursor"] = cursor, ["limit"] = limit
+        }.ToJsonString());
+
+    private static AiCompletion SubmitTopic(params string[] evidenceIds) =>
+        UseTool("submit_audience_finding", new JsonObject
+        {
+            ["summary"] = "样本提到了晚间活动",
+            ["evidenceIds"] = new JsonArray(evidenceIds.Select(id => JsonValue.Create(id)).ToArray())
+        }.ToJsonString());
 
     private static JsonNode Handoff(JsonArray messages) => JsonNode.Parse(messages[1]!["content"]!.GetValue<string>())!;
 

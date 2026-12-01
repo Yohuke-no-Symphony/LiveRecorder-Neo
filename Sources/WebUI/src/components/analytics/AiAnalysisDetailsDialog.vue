@@ -1,5 +1,8 @@
 <template>
   <v-dialog v-model="opened" max-width="680" scrollable :aria-labelledby="titleId">
+    <template v-if="$slots.activator" #activator="{ props: activatorProps }">
+      <slot name="activator" :props="activatorProps"/>
+    </template>
     <ContentCard :title="title" :title-id="titleId" class="ai-analysis-details">
       <v-alert v-if="error" type="error" class="mb-4">{{ error }}<v-btn variant="text" size="small" :disabled="busy || loading" @click="emit('refresh')">{{
           t('views.common.retry') }}</v-btn>
@@ -12,17 +15,17 @@
         <p v-if="job.title" class="text-body-2 mb-4">{{ job.title }}</p>
         <div class="details-row mb-4">
           <span role="status">{{ stateLabel }}</span>
-          <span v-if="hasLegacyProgress && job.state === 'Running' && job.phase && job.phase !== 'Publishing'"
+          <span v-if="!isAudiencePreferences && hasLegacyProgress && job.state === 'Running' && job.phase && job.phase !== 'Publishing'"
                 class="text-caption muted">{{ t(`replay.phases.${job.phase}`) }}</span>
           <span v-if="hasLegacyProgress" class="text-caption muted">{{ t('replay.progress', { value: formatNumber(progress, { maximumFractionDigits: 1 }) }) }}</span>
         </div>
-        <TaskStages v-if="stages.length" :stages="stages" :task-type="taskType" :selected-id="stage?.id" expanded
+        <TaskStages v-if="stages.length" :stages="stages" :task-type="taskType" :selected-id="stage?.id" expanded :compact="isAudiencePreferences"
                     @select="selectedStageId = $event"/>
-        <TaskStageDetails v-if="stage" :stage="stage" :task-type="taskType" :error="stageError"/>
+        <TaskStageDetails v-if="stage" :stage="stage" :task-type="taskType" :error="stageError" :compact="isAudiencePreferences"/>
         <v-progress-linear v-else-if="hasLegacyProgress && job.state === 'Running'" :model-value="progress"
-                           color="primary" class="mb-4"
+                           :indeterminate="isAudiencePreferences && progress <= 0" color="primary" class="mb-4"
                            :aria-label="t('replay.progress', { value: formatNumber(progress, { maximumFractionDigits: 1 }) })"/>
-        <div v-if="stage?.id === 'Analyzing' || hasLegacyProgress" class="usage-row text-body-2"
+        <div v-if="!isAudiencePreferences && (stage?.id === 'Analyzing' || hasLegacyProgress)" class="usage-row text-body-2"
              :class="{ 'mt-4': stage }">
           <div v-if="job.totalSegments">
             <p>{{ t('replay.segments', { completed: job.completedSegments ?? 0, total: job.totalSegments }) }}</p>
@@ -83,15 +86,16 @@ const props = withDefaults(defineProps<{
   loading: boolean;
   busy: boolean;
   error: string;
-  ended: boolean;
+  ended?: boolean;
   canCancel: boolean
-}>(), {canGenerate: undefined})
+}>(), {canGenerate: undefined, ended: true})
 const emit = defineEmits<{ refresh: []; cancel: [] }>()
 const {t} = useI18n()
 const titleId = useId()
 const job = computed(() => props.job ?? props.status?.currentJob)
 const taskType = computed(() => job.value?.purpose ?? props.purpose ?? 'Analysis')
 const isLiveMarkers = computed(() => taskType.value === 'LiveMarkers')
+const isAudiencePreferences = computed(() => taskType.value === 'AudiencePreferences')
 const title = computed(() => t(isLiveMarkers.value ? 'liveMarkers.generationDetails' : 'replay.details'))
 const running = computed(() => job.value?.state === 'Queued' || job.value?.state === 'Running')
 const progress = computed(() => Math.max(0, Math.min(100, job.value?.progress ?? 0)))
@@ -112,6 +116,9 @@ const stage = computed(() => {
     ?? stages.value[0]
 })
 const stateLabel = computed(() => {
+  if (isAudiencePreferences.value && running.value && job.value?.cancelRequested) {
+    return t('taskHistory.cancelling')
+  }
   if (job.value?.state === 'Running') {
     if (job.value.phase === 'Publishing') {
       return t('replay.phases.Publishing')

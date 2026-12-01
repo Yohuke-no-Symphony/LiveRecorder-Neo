@@ -83,6 +83,13 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             Telemetry = new() { FreeBytes = long.MaxValue }
         }, cancellationToken);
         Assert.Empty(legacyState.AiAssignments);
+        var sectionOnlyState = await coordinator.HeartbeatAsync(legacy.Id, new()
+        {
+            AppliedConfigurationRevision = legacy.ConfigurationRevision,
+            Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.SECTION_EXECUTION_VERSION },
+            Telemetry = new() { FreeBytes = long.MaxValue }
+        }, cancellationToken);
+        Assert.Empty(sectionOnlyState.AiAssignments);
 
         var requests = new ConcurrentQueue<JsonObject>();
         var logs = new ConcurrentQueue<string>();
@@ -90,6 +97,7 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var truncateRoom = 0;
         var invalidReference = 0;
+        var preferArchive = 0;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var otherLifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         var runtime = await StartWorkerAsync(fixture, port, node, secret, settings, logs, RespondAsync, lifetime.Token);
@@ -130,9 +138,18 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             Assert.DoesNotContain(group.Id, await genericList.Content.ReadAsStringAsync(cancellationToken), StringComparison.Ordinal);
 
             await StopWorkerAsync(otherLifetime, otherRuntime);
+            Volatile.Write(ref preferArchive, 1);
             var personal = await QueueAsync(fixture.Admin, basePath, "42", false);
             Assert.NotEqual(group.Id, personal.Id);
-            await WaitAsync(fixture.Admin, basePath, personal.Id, "Completed", logs, cancellationToken);
+            var personalResult = await WaitAsync(fixture.Admin, basePath, personal.Id, "Completed", logs, cancellationToken);
+            Volatile.Write(ref preferArchive, 0);
+            var topic = Assert.Single(personalResult.Result!.Findings, finding => finding.Category == "Topic");
+            var rawId = Assert.Single(topic.EvidenceIds);
+            Assert.StartsWith("a", rawId, StringComparison.Ordinal);
+            var raw = Assert.Single(personalResult.Evidence!, item => item.Id == rawId);
+            Assert.Equal("Danmu", raw.Kind);
+            Assert.NotNull(raw.SourceId);
+            Assert.NotNull(raw.OffsetMs);
             var personalParts = await WaitForPartsAsync(jobs, personal.Id, items => items.All(item => item.State == "Completed"), cancellationToken);
             Assert.All(personalParts, part => Assert.Equal(node.Id, part.WorkerId));
             var samples = requests.SelectMany(request => request["messages"]!.AsArray())
@@ -214,7 +231,7 @@ internal static class OperationsAudiencePreferencesHttpVerifier
                 await release.Task.WaitAsync(token);
                 return Respond("submit_audience_finding", "{\"summary\":\"incomplete", "length", 2048);
             }
-            return RespondToSection(payload, Volatile.Read(ref invalidReference) != 0);
+            return RespondToSection(payload, Volatile.Read(ref invalidReference) != 0, Volatile.Read(ref preferArchive) != 0);
         }
     }
 
@@ -229,6 +246,29 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         var state = specification.Execution;
         var memory = new AiAnalysisMemory { JobId = state.JobId, SessionId = state.SessionId };
         Assert.Equal("Room", specification.AudienceInput?.Section);
+        var source = specification.AudienceInput!.ArchiveSources![0];
+        var query = new AiAudienceArchiveQuery
+        {
+            SourceId = source.Id, Kind = "Danmu", FromMs = source.FromMs, ToMs = source.ToMs, Limit = 1
+        };
+        var outside = await execution.ReadAudienceArchiveAsync(first.Id, assignment.JobId, assignment.Attempt, assignment.LeaseToken,
+            query with { ToMs = source.ToMs + 1 }, cancellationToken);
+        Assert.Equal("REQUEST_INVALID", outside.Error);
+        var page = await execution.ReadAudienceArchiveAsync(first.Id, assignment.JobId, assignment.Attempt, assignment.LeaseToken, query, cancellationToken);
+        var fetched = Assert.Single(page.Items);
+        var replayed = await execution.ReadAudienceArchiveAsync(first.Id, assignment.JobId, assignment.Attempt, assignment.LeaseToken, query, cancellationToken);
+        Assert.Equal(page.Items.ToArray(), replayed.Items.ToArray());
+        Assert.Equal(page.NextCursor, replayed.NextCursor);
+        state.Result.AudiencePreferences = new()
+        {
+            Overview = "归档正文测试",
+            Findings = [new() { Category = "Room", Summary = "引用应来自已交付原文", EvidenceIds = [fetched.Id] }]
+        };
+        memory.AudienceSection = new() { ArchiveEvidence = [fetched with { Text = "伪造正文" }] };
+        var forged = await Assert.ThrowsAsync<InfrastructureException>(() => CheckpointAsync(first.Id, assignment, 1, state, memory));
+        Assert.Equal("AI_AUDIENCE_RESULT_INVALID", forged.Code);
+        state.Result.AudiencePreferences = null;
+        memory.AudienceSection = null;
         state.ModelRequests = 1;
         state.RequestInFlight = true;
         state.ReservedTokens = 2073;
@@ -292,7 +332,7 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             var heartbeat = await coordinator.HeartbeatAsync(worker.Id, new()
             {
                 AppliedConfigurationRevision = worker.ConfigurationRevision,
-                Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.SECTION_EXECUTION_VERSION },
+                Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.ARCHIVE_EXECUTION_VERSION },
                 Telemetry = new() { FreeBytes = long.MaxValue }
             }, cancellationToken);
             return Assert.Single(heartbeat.AiAssignments);
@@ -386,7 +426,7 @@ internal static class OperationsAudiencePreferencesHttpVerifier
 
     private static JsonNode SectionPrompt(JsonObject request) => JsonNode.Parse((string)request["messages"]![1]!["content"]!)!;
 
-    private static HttpResponseMessage RespondToSection(JsonObject request, bool invalidReference)
+    private static HttpResponseMessage RespondToSection(JsonObject request, bool invalidReference, bool preferArchive)
     {
         var messages = request["messages"]!.AsArray();
         var assistant = messages.LastOrDefault(message => (string?)message?["role"] == "assistant");
@@ -401,6 +441,21 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         if (tool == "read_audience_evidence" && result["nextCursor"] is { } cursor)
         {
             return Respond("read_audience_evidence", new JsonObject { ["cursor"] = cursor.DeepClone() }.ToJsonString());
+        }
+        if (preferArchive && section == "Topic" && tool == "read_audience_evidence")
+        {
+            var item = result["items"]!.AsArray().First(item => (string?)item?["kind"] == "Danmu")!;
+            var offset = (double)item["offsetMs"]!;
+            return Respond("read_audience_archive", JsonSerializer.Serialize(new
+            {
+                sourceId = (string)item["sourceId"]!, kind = "Danmu", fromMs = Math.Max(0, offset - 1),
+                toMs = offset + 1, search = "喜欢直播配乐", limit = 1
+            }));
+        }
+        if (tool == "read_audience_archive")
+        {
+            var id = (string)Assert.Single(result["items"]!.AsArray())!["id"]!;
+            return Respond("submit_audience_finding", JsonSerializer.Serialize(new { summary = "该用户讨论了配乐。", evidenceIds = new[] { id } }));
         }
         if (tool == "read_audience_evidence" || invalidReference && section == "Room")
         {

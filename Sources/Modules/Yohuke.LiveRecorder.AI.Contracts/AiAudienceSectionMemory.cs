@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Yohuke.LiveRecorder.AI.Contracts;
 
 namespace Yohuke.LiveRecorder.Domain;
@@ -12,4 +13,16 @@ public sealed class AiAudienceSectionMemory
     public int SubmissionLength { get; set; } = 280;
     public int RetryCount { get; set; }
     public DateTimeOffset? RetryAfterUtc { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AiAudienceEvidence>? ArchiveEvidence { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AiAudienceArchiveRead>? ArchiveReads { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AiAudienceArchiveRead? PendingArchiveRead { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AiAudienceArchiveQuery? ArchiveRetryQuery { get; set; }
 }

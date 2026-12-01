@@ -23,17 +23,20 @@ public sealed class OperationsAudiencePreferencesService
     private readonly ISettingsStore settingsStore;
     private readonly OperationsAnalyticsReportService reports;
     private readonly OperationsAnalyticsAiEvidenceBuilder evidenceBuilder;
+    private readonly OperationsAudienceArchiveReader archiveReader;
     private readonly TimeProvider timeProvider;
     private readonly OperationsAudiencePreferencesCoordinator coordinator;
 
     internal OperationsAudiencePreferencesService(IMongoContext context, IAppPaths paths, ISettingsStore settingsStore,
-        OperationsAnalyticsReportService reports, OperationsAnalyticsAiEvidenceBuilder evidenceBuilder, TimeProvider timeProvider, TaskEventLogStore? events)
+        OperationsAnalyticsReportService reports, OperationsAnalyticsAiEvidenceBuilder evidenceBuilder, OperationsAudienceArchiveReader archiveReader,
+        TimeProvider timeProvider, TaskEventLogStore? events)
     {
         this.context = context;
         this.paths = paths;
         this.settingsStore = settingsStore;
         this.reports = reports;
         this.evidenceBuilder = evidenceBuilder;
+        this.archiveReader = archiveReader;
         this.timeProvider = timeProvider;
         coordinator = new(context, paths, settingsStore, reports, timeProvider, events);
     }
@@ -82,7 +85,7 @@ public sealed class OperationsAudiencePreferencesService
         }
         var locale = language is "zh-CN" or "en-US" or "ja-JP" ? language : "zh-CN";
         var identity = AiArchiveDataSource.Identity(report.Fingerprint, settings,
-            AiJobPurposes.AUDIENCE_PREFERENCES + ":Sections:" + locale + ":" + reportJob.IndexSha256);
+            AiJobPurposes.AUDIENCE_PREFERENCES + ":Archive:" + locale + ":" + reportJob.IndexSha256);
         if (!force && await Jobs.Find(Owned(reportId, ownerId) & Builders<AiAnalysisJob>.Filter.Where(value =>
                 value.AudienceUid == subject && value.Identity == identity && value.State == "Completed"))
                 .SortByDescending(value => value.CreatedAtUtc).FirstOrDefaultAsync(cancellationToken) is { } saved)
@@ -143,6 +146,19 @@ public sealed class OperationsAudiencePreferencesService
     internal Task RequireExecutionAsync(AiAnalysisJob job, CancellationToken cancellationToken) =>
         coordinator.RequireExecutionAsync(job, cancellationToken);
 
+    internal async Task<AiAudienceArchivePage> ReadArchiveAsync(AiAnalysisJob job, AiAudienceArchiveSource source,
+        AiAudienceArchiveQuery query, CancellationToken cancellationToken)
+    {
+        var report = await reports.RequireOwnedAsync(job.OperationsReportId!, job.OwnerId, cancellationToken);
+        if (report.State != "Completed" || report.Fingerprint != job.Snapshot.SourceFingerprint ||
+            report.IndexSha256 != job.AudienceReportArtifactSha256)
+        {
+            return new() { Error = "AI_SOURCE_UNAVAILABLE" };
+        }
+        var input = await reports.ReadInputAsync(report, cancellationToken);
+        return await archiveReader.ReadAsync(input, source, query, job.OwnerId, job.AudienceUid, job.AudienceInput!.Language, cancellationToken);
+    }
+
     internal Task ReconcileAsync(CancellationToken cancellationToken) => coordinator.ReconcileAsync(cancellationToken);
 
     internal static string ActiveKey(AiAnalysisJob job) => job.AudienceParentId is null
@@ -153,15 +169,16 @@ public sealed class OperationsAudiencePreferencesService
     {
         var settings = (await settingsStore.GetAsync(cancellationToken)).Ai;
         var seenAfter = timeProvider.GetUtcNow().UtcDateTime.AddSeconds(-30);
-        var executionVersion = job is { AudienceCoordinator: false, State: "Queued" or "Running" }
-            ? 2 : AiAudiencePreferencesInput.SECTION_EXECUTION_VERSION;
+        var executionVersion = job is { State: "Queued" or "Running" }
+            ? AiJobExecutionService.AudienceExecutionVersion(job) : AiAudiencePreferencesInput.ARCHIVE_EXECUTION_VERSION;
         var available = await context.Collection<TranscodeWorker>("transcodeWorkers").Find(worker => worker.Kind == "AI" && worker.Enabled &&
             worker.Capabilities.AiExecutionVersion >= executionVersion && worker.LastSeenAtUtc >= seenAfter && worker.ConfigurationError == null &&
             worker.AppliedConfigurationRevision == worker.ConfigurationRevision && worker.Configuration.TempDirectory != "").AnyAsync(cancellationToken);
         var summary = job is null ? null : AiAnalysisJobSummary.From(job) with { Stages = TaskSummaryMapper.PublicAiStages(job) };
         var result = job is { State: "Completed" } ? job.Result.AudiencePreferences : null;
         var identifiers = result?.Findings.SelectMany(finding => finding.EvidenceIds).ToHashSet(StringComparer.Ordinal);
-        var evidence = identifiers is null ? null : job!.AudienceInput?.Evidence.Where(item => identifiers.Contains(item.Id)).ToArray();
+        var evidence = identifiers is null ? null : job!.AudienceInput?.Evidence.Concat(job.AudienceResultEvidence)
+            .Where(item => identifiers.Contains(item.Id)).ToArray();
         return new(settings.Enabled, available, summary, result, evidence);
     }
 

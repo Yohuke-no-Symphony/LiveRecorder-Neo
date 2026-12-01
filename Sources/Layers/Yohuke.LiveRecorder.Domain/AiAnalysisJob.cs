@@ -14,6 +14,8 @@ public sealed class AiAnalysisJob : Entity
     public string? OperationsReportId { get; set; }
     public string? AudienceUid { get; set; }
     public AiAudiencePreferencesInput? AudienceInput { get; set; }
+    public List<AiAudienceArchiveReceipt> AudienceArchiveReads { get; set; } = [];
+    public List<AiAudienceEvidence> AudienceResultEvidence { get; set; } = [];
     public bool AudienceCoordinator { get; set; }
     public string? AudienceStopState { get; set; }
     public string? AudienceParentId { get; set; }

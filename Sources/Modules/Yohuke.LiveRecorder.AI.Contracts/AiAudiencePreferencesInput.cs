@@ -6,6 +6,7 @@ namespace Yohuke.LiveRecorder.AI.Contracts;
 public sealed record AiAudiencePreferencesInput
 {
     public const int SECTION_EXECUTION_VERSION = 3;
+    public const int ARCHIVE_EXECUTION_VERSION = 4;
 
     public string Scope { get; init; } = "Group";
     public string Language { get; init; } = "zh-CN";
@@ -17,4 +18,8 @@ public sealed record AiAudiencePreferencesInput
     /// <summary>指定新版执行分片的类别，空值对应历史整份报表协议。</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Section { get; init; }
+
+    /// <summary>支持独立归档读取的场次目录。旧任务保留原有分页和请求内容。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AiAudienceArchiveSource>? ArchiveSources { get; init; }
 }

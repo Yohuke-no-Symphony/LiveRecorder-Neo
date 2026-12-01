@@ -3,7 +3,10 @@ import type { AiAnalysisJob } from './aiAnalysis'
 export interface OperationsAiEvidence
 {
   id: string
-  kind: 'Metrics' | 'Danmu'
+  kind: 'Metrics' | 'Danmu' | 'LiveMarker' | 'Translation' | 'SuperChat'
+  sourceId?: string
+  offsetMs?: number
+  amount?: number
   label: string
   text: string
 }

@@ -44,6 +44,12 @@ public static class AiWorkerEndpoints
         worker.MapPost("/checkpoint", async (string jobId, AiExecutionCheckpoint checkpoint, HttpContext http,
             AiJobExecutionService service, CancellationToken ct) =>
             Results.Ok(await service.CheckpointAsync(WorkerId(http), jobId, Attempt(http), Token(http), checkpoint, ct)));
+        worker.MapPost("/audience-archive", async (string jobId, AiAudienceArchiveQuery query, HttpContext http,
+            AiJobExecutionService service, CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(await service.ReadAudienceArchiveAsync(WorkerId(http), jobId, Attempt(http), Token(http), query, ct));
+        });
         worker.MapPost("/complete", async (string jobId, AiExecutionResult result, HttpContext http,
             AiJobExecutionService service, CancellationToken ct) =>
             Results.Ok(await service.CompleteAsync(WorkerId(http), jobId, Attempt(http), Token(http), result, ct)));
