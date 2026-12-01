@@ -16,6 +16,26 @@ internal sealed class WorkerConsoleLifetime : IDisposable
             termination = PosixSignalRegistration.Create(PosixSignal.SIGTERM, OnTermination);
         }
         Console.CancelKeyPress += OnCancelKeyPress;
+        if (Console.IsInputRedirected && Environment.GetEnvironmentVariable("YLR_STANDALONE_PARENT_PIPE") == "1")
+        {
+            _ = Task.Run(ObserveParentAsync);
+        }
+    }
+
+    private async Task ObserveParentAsync()
+    {
+        try
+        {
+            using var input = Console.OpenStandardInput();
+            _ = await input.ReadAsync(new byte[1]);
+        }
+        catch (IOException)
+        {
+        }
+        finally
+        {
+            Cancel();
+        }
     }
 
     internal CancellationToken Token => cancellation.Token;

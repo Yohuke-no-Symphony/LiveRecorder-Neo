@@ -48,7 +48,8 @@ internal static class WorkerArtifactStore
 
     internal static string Resolve(string root, string relative)
     {
-        if (Path.IsPathFullyQualified(relative))
+        relative = relative.Replace('\\', '/');
+        if (Path.IsPathRooted(relative) || (relative.Length >= 2 && relative[1] == ':'))
         {
             throw new InvalidDataException("Checkpoint artifacts must use relative paths.");
         }
@@ -57,6 +58,13 @@ internal static class WorkerArtifactStore
         if (!path.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
         {
             throw new InvalidDataException("A checkpoint artifact escaped its workspace.");
+        }
+        for (var current = path; current.Length >= prefix.Length; current = Path.GetDirectoryName(current)!)
+        {
+            if (new FileInfo(current).LinkTarget is not null)
+            {
+                throw new InvalidDataException("A checkpoint artifact must not follow a symbolic link.");
+            }
         }
         return path;
     }

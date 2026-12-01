@@ -1,0 +1,98 @@
+{
+  "osx-arm64": [
+    {
+      "cache": "mongodb/8.0.38",
+      "url": "https://fastdl.mongodb.org/osx/mongodb-macos-arm64-8.0.38.tgz",
+      "sha256": "5c372533187a7789b6b2f4d7856f0651557dfbed572dbe5f4c23f43578fc74df",
+      "prefix": "mongodb-macos-aarch64--8.0.38/",
+      "files": {
+        "bin/mongod": "mongodb/mongod",
+        "LICENSE-Community.txt": "licenses/mongodb/LICENSE-Community.txt",
+        "THIRD-PARTY-NOTICES": "licenses/mongodb/THIRD-PARTY-NOTICES",
+        "MPL-2": "licenses/mongodb/MPL-2"
+      }
+    },
+    {
+      "cache": "mongodb/100.15.0",
+      "url": "https://fastdl.mongodb.org/tools/db/mongodb-database-tools-macos-arm64-100.15.0.zip",
+      "sha256": "82fe367c2e080c384cf67ff81cfd5c0ddb4d877cc6553e6539f3fa28b9ce5c3e",
+      "prefix": "mongodb-database-tools-macos-arm64-100.15.0/",
+      "files": {
+        "bin/mongodump": "mongodb/mongodump",
+        "bin/mongorestore": "mongodb/mongorestore",
+        "LICENSE.md": "licenses/database-tools/LICENSE.md",
+        "THIRD-PARTY-NOTICES": "licenses/database-tools/THIRD-PARTY-NOTICES"
+      }
+    },
+    {
+      "cache": "ffmpeg/9.1",
+      "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip",
+      "sha256": "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1",
+      "prefix": "",
+      "files": { "ffmpeg": "media/ffmpeg" }
+    },
+    {
+      "cache": "ffmpeg/9.1",
+      "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffprobe.zip",
+      "sha256": "6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd",
+      "prefix": "",
+      "files": { "ffprobe": "media/ffprobe" }
+    }
+  ],
+  "win-x64": [
+    {
+      "cache": "mongodb/8.0.38",
+      "url": "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.0.38.zip",
+      "sha256": "85147ae32f9bb9a2e5a0a3875b0ffcc4423ab7a49bc4f75cb4bbc9811883d3de",
+      "prefix": "mongodb-win32-x86_64-windows-8.0.38/",
+      "files": {
+        "bin/mongod.exe": "mongodb/mongod.exe",
+        "LICENSE-Community.txt": "licenses/mongodb/LICENSE-Community.txt",
+        "THIRD-PARTY-NOTICES": "licenses/mongodb/THIRD-PARTY-NOTICES",
+        "MPL-2": "licenses/mongodb/MPL-2"
+      }
+    },
+    {
+      "cache": "mongodb/100.15.0",
+      "url": "https://fastdl.mongodb.org/tools/db/mongodb-database-tools-windows-x86_64-100.15.0.zip",
+      "sha256": "7f62ec54c773ddd14f14f376f2335e6e7acd5d2357be24fec53610ee35019736",
+      "prefix": "mongodb-database-tools-windows-x86_64-100.15.0/",
+      "files": {
+        "bin/mongodump.exe": "mongodb/mongodump.exe",
+        "bin/mongorestore.exe": "mongodb/mongorestore.exe",
+        "LICENSE.md": "licenses/database-tools/LICENSE.md",
+        "THIRD-PARTY-NOTICES": "licenses/database-tools/THIRD-PARTY-NOTICES"
+      }
+    },
+    {
+      "cache": "msvc/14.51.36231",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/3984a6ef-2ffc-4c07-962e-bf9e9b862819/24a1c8dba0376d9b008ac2ba430d13c06664fc6f163511fd7866485030e289af/Microsoft.VC.14.51.CRT.Redist.X64.base.vsix",
+      "sha256": "24a1c8dba0376d9b008ac2ba430d13c06664fc6f163511fd7866485030e289af",
+      "prefix": "Contents/VC/Redist/MSVC/14.51.36231/x64/Microsoft.VC145.CRT/",
+      "files": {
+        "msvcp140.dll": "mongodb/msvcp140.dll",
+        "msvcp140_1.dll": "mongodb/msvcp140_1.dll",
+        "vcruntime140.dll": "mongodb/vcruntime140.dll",
+        "vcruntime140_1.dll": "mongodb/vcruntime140_1.dll"
+      }
+    },
+    {
+      "cache": "ffmpeg/9.1",
+      "url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip",
+      "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+      "prefix": "ffmpeg-9.1-essentials_build/",
+      "files": {
+        "bin/ffmpeg.exe": "media/ffmpeg.exe",
+        "bin/ffprobe.exe": "media/ffprobe.exe",
+        "LICENSE": "licenses/ffmpeg/LICENSE",
+        "README.txt": "licenses/ffmpeg/README.txt"
+      }
+    },
+    {
+      "cache": "webview2/1.3.319.41",
+      "url": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/58f85fae-b5f5-4443-9b8d-6d4cf627d6f6/MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
+      "sha256": "45769d66809a9652050f8a91ab5329881b65cc4123fe7c733841deefbef91bf6",
+      "installer": true
+    }
+  ]
+}

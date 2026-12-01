@@ -86,6 +86,7 @@ x86/
 
 # .NET build artifacts
 /Artifacts/
+/.denpendcy/
 
 # Publish output
 publish/

@@ -1,6 +1,7 @@
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
+using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Storage;
@@ -51,7 +52,7 @@ public sealed class StorageUsageMetadataService(IMongoContext context, IAppPaths
             var trashBytes = trashDirectories.GetValueOrDefault("recordings:.trash/" + entry.Id);
             if (entry.Kind is "Session" or "Segment")
             {
-                var directory = entry.OriginalRelativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0];
+                var directory = entry.OriginalRelativePath.Split('/', '\\')[0];
                 if (string.IsNullOrEmpty(directory) || directory.StartsWith('.'))
                 {
                     continue;
@@ -60,7 +61,7 @@ public sealed class StorageUsageMetadataService(IMongoContext context, IAppPaths
                 room.TrashBytes += trashBytes;
                 room.RetainedInPlace |= entry.Kind == "Segment"
                     ? entry.RetainedInPlace
-                    : Directory.Exists(Path.Combine(paths.RecordsDirectory, entry.OriginalRelativePath));
+                    : Directory.Exists(MediaPaths.Resolve(paths.RecordsDirectory, entry.OriginalRelativePath));
             }
             else if (entry.Kind == "Clip" && trashBytes > 0 && !string.IsNullOrEmpty(entry.OwnerId))
             {
@@ -76,7 +77,7 @@ public sealed class StorageUsageMetadataService(IMongoContext context, IAppPaths
                     users.Add(entry.OwnerId, user);
                 }
                 user.TrashBytes += trashBytes;
-                var directory = entry.OriginalRelativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0];
+                var directory = entry.OriginalRelativePath.Split('/', '\\')[0];
                 if (!string.IsNullOrEmpty(directory) && !directory.StartsWith('.'))
                 {
                     GetOrAddRoom(rooms, directory).TrashBytes += trashBytes;

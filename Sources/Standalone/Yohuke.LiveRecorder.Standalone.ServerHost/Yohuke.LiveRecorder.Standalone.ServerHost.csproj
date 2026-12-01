@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+    </PropertyGroup>
+    <ItemGroup>
+        <Compile Include="../Shared/*.cs" Link="Shared/%(Filename)%(Extension)" />
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
+        <ProjectReference Include="../../Yohuke.LiveRecorder.Server/Yohuke.LiveRecorder.Server.csproj" AdditionalProperties="BuildWebUI=false" />
+        <ProjectReference Include="../../Worker/Yohuke.LiveRecorder.Worker.Common/Yohuke.LiveRecorder.Worker.Common.csproj" />
+        <InternalsVisibleTo Include="Yohuke.LiveRecorder.Standalone.Tests" />
+    </ItemGroup>
+</Project>

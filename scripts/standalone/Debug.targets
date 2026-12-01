@@ -1,0 +1,30 @@
+<Project>
+  <PropertyGroup>
+    <StandaloneDebugAssets>$(MSBuildThisFileDirectory)../../Artifacts/standalone-debug/$(NETCoreSdkRuntimeIdentifier)/</StandaloneDebugAssets>
+    <StandaloneDebugPrepared Condition="'$(Configuration)' == 'Debug' and Exists('$(StandaloneDebugAssets)prepared.sha256')">true</StandaloneDebugPrepared>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(StandaloneDebugPrepared)' == 'true'">
+    <_StandaloneChild Include="../Yohuke.LiveRecorder.Standalone.ServerHost/Yohuke.LiveRecorder.Standalone.ServerHost.csproj" BundleDirectory="server" />
+    <_StandaloneChild Include="../../Worker/Yohuke.LiveRecorder.Recording.Worker/Yohuke.LiveRecorder.Recording.Worker.csproj" BundleDirectory="workers/recording" />
+    <_StandaloneChild Include="../../Worker/Yohuke.LiveRecorder.Transcoding.Worker/Yohuke.LiveRecorder.Transcoding.Worker.csproj" BundleDirectory="workers/transcoding" />
+    <_StandaloneChild Include="../../Worker/Yohuke.LiveRecorder.Clipping.Worker/Yohuke.LiveRecorder.Clipping.Worker.csproj" BundleDirectory="workers/clip" />
+    <_StandaloneChild Include="../../Worker/Yohuke.LiveRecorder.Analytics.Worker/Yohuke.LiveRecorder.Analytics.Worker.csproj" BundleDirectory="workers/analytics" />
+    <_StandaloneChild Include="../../Worker/Yohuke.LiveRecorder.AI.Worker/Yohuke.LiveRecorder.AI.Worker.csproj" BundleDirectory="workers/ai" />
+    <ProjectReference Include="@(_StandaloneChild)" ReferenceOutputAssembly="false" Private="false" />
+  </ItemGroup>
+
+  <Target Name="StageStandaloneDebugRuntime" AfterTargets="Build"
+          Condition="'$(StandaloneDebugPrepared)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <Error Condition="!Exists('../../WebUI/dist/index.html')" Text="请在仓库根目录运行 pwsh ./debug-build.ps1 生成桌面调试资源。" />
+    <MSBuild Projects="%(_StandaloneChild.FullPath)" Targets="Publish"
+             Properties="Configuration=Debug;TargetFramework=$(TargetFramework);NoBuild=true;SelfContained=false;PublishSingleFile=false;BuildWebUI=false;PublishDir=$(TargetDir)%(_StandaloneChild.BundleDirectory)/" />
+    <ItemGroup>
+      <_DesktopNative Include="$(StandaloneDebugAssets)mongodb/**/*" BundleDirectory="mongodb" />
+      <_DesktopNative Include="$(StandaloneDebugAssets)media/**/*" BundleDirectory="media" />
+      <_DesktopWeb Include="../../WebUI/dist/**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_DesktopNative)" DestinationFiles="@(_DesktopNative->'$(TargetDir)%(BundleDirectory)/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_DesktopWeb)" DestinationFiles="@(_DesktopWeb->'$(TargetDir)server/webui/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

@@ -1,0 +1,100 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:mdi="using:Material.Icons.Avalonia" xmlns:local="using:Yohuke.LiveRecorder.Standalone"
+        x:Class="Yohuke.LiveRecorder.Standalone.MainWindow"
+        Title="夜半录播" Width="1220" Height="800" MinWidth="440" MinHeight="400"
+        WindowStartupLocation="CenterScreen" Icon="/Assets/yohuke-logo.png">
+  <Grid RowDefinitions="Auto,*,Auto">
+    <local:DesktopTitleBar Name="ShellBar">
+      <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="7">
+        <StackPanel Name="Brand" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Image Source="/Assets/yohuke-logo.png" Width="25" Height="25" />
+          <TextBlock Name="BrandText" Text="夜半录播" FontWeight="SemiBold" VerticalAlignment="Center" />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Name="NavigationBar" IsVisible="False" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+          <Button Name="BackButton" Classes="icon" ToolTip.Tip="返回上一页" AutomationProperties.Name="返回上一页" Click="GoBack">
+            <mdi:MaterialIcon Kind="ArrowLeft" />
+          </Button>
+          <Button Name="ForwardButton" Classes="icon" ToolTip.Tip="前进一页" AutomationProperties.Name="前进一页" Click="GoForward">
+            <mdi:MaterialIcon Kind="ArrowRight" />
+          </Button>
+          <Button Classes="icon" ToolTip.Tip="刷新网页" AutomationProperties.Name="刷新网页" Click="RefreshPage">
+            <mdi:MaterialIcon Kind="Refresh" />
+          </Button>
+        </StackPanel>
+        <StackPanel Grid.Column="2" Name="StatusBar" IsVisible="False" Orientation="Horizontal" Spacing="8" Margin="6,0" VerticalAlignment="Center">
+          <Border Name="StateDot" Classes="state-dot" Width="8" Height="8" CornerRadius="4" />
+          <TextBlock Name="ShellState" Classes="detail optional-title" VerticalAlignment="Center" />
+        </StackPanel>
+        <Button Grid.Column="3" Name="UpdateButton" IsVisible="False" Classes="icon" AutomationProperties.Name="有新版本，查看更新" ToolTip.Tip="有新版本，查看更新" Click="OpenUpdates">
+          <mdi:MaterialIcon Kind="DownloadOutline" Classes="primary" />
+        </Button>
+        <Button Grid.Column="4" Name="SettingsButton" IsVisible="False" Classes="quiet" ToolTip.Tip="桌面设置" AutomationProperties.Name="桌面设置" Click="OpenSettings">
+          <StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="CogOutline" /><TextBlock Text="设置" Classes="optional-title" /></StackPanel>
+        </Button>
+      </Grid>
+    </local:DesktopTitleBar>
+    <ContentControl Grid.Row="1" Name="BrowserHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+    <ScrollViewer Grid.Row="1" Name="SetupSurface" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Center">
+      <Border Classes="wizard" MaxWidth="590" Margin="16,24" HorizontalAlignment="Stretch" VerticalAlignment="Center">
+        <StackPanel Spacing="20">
+          <StackPanel Spacing="7">
+            <TextBlock Name="SetupTitle" Classes="heading" Text="设置桌面版" />
+            <TextBlock Name="SetupDescription" Classes="detail" Text="选择保存录像与应用数据的目录。选择已有桌面版的数据目录即可恢复安装。" />
+          </StackPanel>
+          <ProgressBar Name="StartupProgress" Height="5" Foreground="{DynamicResource DeskPrimary}" IsIndeterminate="True" IsVisible="False" />
+          <Border Name="ActivityPanel" IsVisible="False" Classes="tonal activity">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+              <mdi:MaterialIcon Name="ActivityIcon" Kind="InformationOutline" Classes="activity" VerticalAlignment="Top" />
+              <SelectableTextBlock Grid.Column="1" Name="ProgressText" TextWrapping="Wrap" />
+            </Grid>
+          </Border>
+          <StackPanel Name="SetupInputs" Spacing="16">
+            <StackPanel Spacing="7">
+              <TextBlock Text="数据目录" Classes="field-label" />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBox Name="FolderInput" PlaceholderText="选择或输入完整路径" AutomationProperties.Name="数据目录" TextChanged="FolderChanged" />
+                <Button Grid.Column="1" Click="BrowseSetup"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="FolderOpenOutline" /><TextBlock Text="浏览" /></StackPanel></Button>
+              </Grid>
+            </StackPanel>
+            <Border Classes="divider" />
+            <StackPanel Spacing="8">
+              <ToggleButton Name="NetworkOptions" Classes="disclosure" HorizontalAlignment="Stretch" AutomationProperties.Name="展开或收起网络设置" IsCheckedChanged="ExpandNetwork">
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+                  <mdi:MaterialIcon Kind="Lan" Classes="secondary" />
+                  <TextBlock Grid.Column="1" Text="网络设置" FontWeight="SemiBold" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2" Name="NetworkSummary" Classes="detail" Text="仅本机 · 9089" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  <mdi:MaterialIcon Grid.Column="3" Name="NetworkChevron" Kind="ChevronDown" Classes="secondary" />
+                </Grid>
+              </ToggleButton>
+              <Border Name="NetworkControls" Classes="tonal" IsVisible="False">
+                <StackPanel Spacing="8">
+                  <CheckBox Name="LanInput" Content="允许局域网设备访问网页" IsCheckedChanged="NetworkInputChanged" />
+                  <CheckBox Name="DynamicInput" Content="启动时自动分配网页端口" IsCheckedChanged="DynamicChanged" />
+                  <Grid ColumnDefinitions="*,100" ColumnSpacing="8">
+                    <TextBlock Text="固定网页端口" VerticalAlignment="Center" />
+                    <NumericUpDown Grid.Column="1" Name="PortInput" AutomationProperties.Name="固定网页端口" ValueChanged="NetworkInputChanged"
+                                   Minimum="1" Maximum="65535" Value="9089" FormatString="0" Increment="1" />
+                  </Grid>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </StackPanel>
+          <WrapPanel Name="WizardActions" HorizontalAlignment="Right">
+            <Button Name="RetryButton" Classes="accent" IsVisible="False" Click="RetrySetup" Margin="0,0,0,4"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="Refresh" /><TextBlock Text="重新连接" /></StackPanel></Button>
+            <Button Name="StartButton" Classes="accent" IsDefault="True" Click="StartSetup" Margin="0,0,0,4">
+              <StackPanel Orientation="Horizontal" Spacing="8"><TextBlock Name="StartLabel" Text="启动夜半录播" /><mdi:MaterialIcon Kind="ArrowRight" /></StackPanel>
+            </Button>
+          </WrapPanel>
+        </StackPanel>
+      </Border>
+    </ScrollViewer>
+    <Border Name="NoticePanel" Grid.Row="2" Padding="12,4" Background="{DynamicResource DeskInfoTone}" IsVisible="False">
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+        <mdi:MaterialIcon Kind="InformationOutline" Foreground="{DynamicResource DeskInfo}" />
+        <TextBlock Grid.Column="1" Name="Notice" TextWrapping="Wrap" VerticalAlignment="Center" />
+        <Button Grid.Column="2" Classes="icon" ToolTip.Tip="关闭提示" AutomationProperties.Name="关闭提示" Click="DismissNotice"><mdi:MaterialIcon Kind="Close" /></Button>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

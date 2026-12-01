@@ -8,9 +8,9 @@ namespace Yohuke.LiveRecorder.Server.StartupFlows;
 
 internal static class InstanceStorageStartupFlow
 {
-    internal static (string WebRoot, CurrentInstanceStorage CurrentStorage) Prepare(WebApplicationBuilder builder)
+    internal static (string WebRoot, CurrentInstanceStorage CurrentStorage) Prepare(WebApplicationBuilder builder, bool managedPortableStorage)
     {
-        var startupConfiguration = new StartupConfigurationStore(builder.Configuration["config"]);
+        var startupConfiguration = new StartupConfigurationStore(builder.Configuration["config"], managedPortableStorage);
         var webRoot = Path.Combine(AppContext.BaseDirectory, "webui");
         if (!Directory.Exists(webRoot) && builder.Environment.IsDevelopment())
         {
@@ -20,7 +20,7 @@ internal static class InstanceStorageStartupFlow
         webUi.EnsurePrivate(startupConfiguration.ConfigFile);
         webUi.EnsurePrivate(startupConfiguration.ResolvedDataDirectory);
         webUi.EnsurePrivate(startupConfiguration.ResolvedRecordsDirectory);
-        var storageFactory = new InstanceStorageFactory();
+        var storageFactory = new InstanceStorageFactory(managedPortableStorage);
         var initialStorage = storageFactory.CreateInitial(startupConfiguration.ResolvedDataDirectory, startupConfiguration.ResolvedRecordsDirectory, startupConfiguration.IsConfigured);
         var currentStorage = new CurrentInstanceStorage(initialStorage);
         builder.Services.AddSingleton(webUi);

@@ -136,7 +136,7 @@ public static class ManagementEndpoints
                                   Path.TrimEndingDirectorySeparator(
                                       startupConfiguration.ResolveRecordsDirectory(records)), comparison);
         return new(paths.DataDirectory, paths.RecordsDirectory, paths.CacheDirectory, startupConfiguration.ConfigFile,
-            configured.DataDirectory, records, restartRequired);
+            configured.DataDirectory, records, restartRequired) { ManagedByHost = startupConfiguration.PathsManagedByHost };
     }
 
     private static ServerSettings Redact(ServerSettings value)

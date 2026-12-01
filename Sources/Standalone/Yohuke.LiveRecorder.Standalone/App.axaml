@@ -1,0 +1,69 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mdi="using:Material.Icons.Avalonia"
+             x:Class="Yohuke.LiveRecorder.Standalone.App" RequestedThemeVariant="Default">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="DeskBackground">#F3F4F7</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskSurface">#FFFFFF</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskRaised">#E9ECF2</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskStroke">#DBDEE6</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskText">#242A34</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskMuted">#596476</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskPrimary">#D94E38</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskPrimaryFill">#BD412D</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskOnPrimary">#FFFFFF</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskPrimaryTone">#FCE9E4</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskOnPrimaryTone">#A63627</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskSuccess">#21835C</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskSuccessTone">#E1F2E9</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskWarning">#9B6619</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskWarningTone">#FBF0DB</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskError">#BB2E40</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskErrorTone">#FBE6E9</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskInfo">#3973B9</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskInfoTone">#E8EFFA</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskSecondary">#5D6B8A</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskOther">#7D8899</SolidColorBrush>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="DeskBackground">#101216</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskSurface">#191C23</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskRaised">#242A34</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskStroke">#2B303B</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskText">#F3F4F7</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskMuted">#A6B0C4</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskPrimary">#FF765E</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskPrimaryFill">#FF765E</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskOnPrimary">#171419</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskPrimaryTone">#392722</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskOnPrimaryTone">#FF9D89</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskSuccess">#80D7AB</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskSuccessTone">#20372F</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskWarning">#F0C580</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskWarningTone">#3B3325</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskError">#FF858C</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskErrorTone">#3B272E</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskInfo">#91B9F7</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskInfoTone">#243246</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskSecondary">#A6B4D4</SolidColorBrush>
+          <SolidColorBrush x:Key="DeskOther">#8993A6</SolidColorBrush>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+      <FontFamily x:Key="DeskFont">avares://Avalonia.Fonts.Inter/Assets#Inter, PingFang SC, Microsoft YaHei, sans-serif</FontFamily>
+      <FontFamily x:Key="DeskMono">SFMono-Regular, Consolas, PingFang SC, Microsoft YaHei, monospace</FontFamily>
+    </ResourceDictionary>
+  </Application.Resources>
+  <Application.Styles>
+    <FluentTheme>
+      <FluentTheme.Palettes>
+        <ColorPaletteResources x:Key="Light" Accent="#D94E38" />
+        <ColorPaletteResources x:Key="Dark" Accent="#FF765E" />
+      </FluentTheme.Palettes>
+    </FluentTheme>
+    <mdi:MaterialIconStyles />
+    <StyleInclude Source="avares://Yohuke.LiveRecorder.Standalone/Styles/DesktopControls.axaml" />
+  </Application.Styles>
+</Application>

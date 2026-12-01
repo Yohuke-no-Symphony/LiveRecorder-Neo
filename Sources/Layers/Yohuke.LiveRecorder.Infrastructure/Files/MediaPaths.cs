@@ -57,32 +57,36 @@ public static class MediaPaths
     /// <summary>解析存储根内的相对路径，拒绝越界和符号链接。</summary>
     public static string Resolve(string root, string relativePath)
     {
-        var fullRoot = Path.GetFullPath(root);
-        if (Path.IsPathRooted(relativePath))
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        if (relativePath.StartsWith('/') || relativePath.StartsWith('\\') || relativePath.Contains(':') || Path.IsPathRooted(relativePath))
         {
             throw new InfrastructureException(MessageCode.PATH_ABSOLUTE_MEDIA_FORBIDDEN, 400);
         }
-        var result = Path.GetFullPath(Path.Combine(fullRoot, relativePath));
+        var path = NativeSeparators(relativePath);
+        var result = Path.GetFullPath(Path.Combine(fullRoot, path));
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (!result.StartsWith(Path.TrimEndingDirectorySeparator(fullRoot) + Path.DirectorySeparatorChar, comparison))
+        var prefix = Path.EndsInDirectorySeparator(fullRoot) ? fullRoot : fullRoot + Path.DirectorySeparatorChar;
+        if (string.Equals(result, fullRoot, comparison) || !result.StartsWith(prefix, comparison))
         {
             throw new InfrastructureException(MessageCode.PATH_MEDIA_OUTSIDE_STORAGE, 400);
         }
         var current = Path.GetDirectoryName(result);
         while (current is not null && !string.Equals(current, fullRoot, comparison))
         {
-            if (Directory.Exists(current) && new DirectoryInfo(current).LinkTarget is not null)
+            if (new DirectoryInfo(current).LinkTarget is not null)
             {
                 throw new InfrastructureException(MessageCode.PATH_MEDIA_DIRECTORY_SYMLINK, 400);
             }
             current = Path.GetDirectoryName(current);
         }
-        if (File.Exists(result) && new FileInfo(result).LinkTarget is not null)
+        if (new FileInfo(result).LinkTarget is not null)
         {
             throw new InfrastructureException(MessageCode.PATH_MEDIA_FILE_SYMLINK, 400);
         }
         return result;
     }
+
+    internal static string NativeSeparators(string path) => path.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
 
     /// <summary>解析原始片段或归组片段的稳定文件引用。</summary>
     public static string ResolveSegment(string storageRoot, string sessionDirectory, Yohuke.LiveRecorder.Domain.RecordingSegment segment)

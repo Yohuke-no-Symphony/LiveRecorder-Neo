@@ -21,6 +21,24 @@ public sealed class MediaPathsTests
         Assert.Throws<InfrastructureException>(() => MediaPaths.Resolve(Path.GetTempPath(), "../outside.flv"));
     }
 
+    [Theory]
+    [InlineData("recording/part.flv")]
+    [InlineData(@"recording\part.flv")]
+    public void ResolvesArchivedMediaOnEitherPlatform(string path)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "recorder-media");
+        Assert.Equal(Path.Combine(root, "recording", "part.flv"), MediaPaths.Resolve(root, path));
+    }
+
+    [Theory]
+    [InlineData(@"..\private.txt")]
+    [InlineData(@"C:\outside.flv")]
+    [InlineData(@"\\host\share\recording.flv")]
+    public void RejectsForeignAbsoluteAndEscapingPaths(string path)
+    {
+        Assert.Throws<InfrastructureException>(() => MediaPaths.Resolve(Path.GetTempPath(), path));
+    }
+
     [Fact]
     public void LongUnicodeTitlesLeaveRoomForTimestampAndStableId()
     {

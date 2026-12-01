@@ -128,6 +128,7 @@ export interface ServerPaths
   configuredDataDirectory: string
   configuredRecordsDirectory: string
   restartRequired: boolean
+  managedByHost?: boolean
 }
 
 export const QUALITY_OPTIONS = [

@@ -28,19 +28,31 @@ public sealed class TranscodeWorkerService(IMongoContext context, IAppPaths path
     /// <summary>Creates an independently authenticated Worker for the requested task kind.</summary>
     public async Task<(TranscodeWorker Worker, string Secret)> CreateAsync(string name, string kind, CancellationToken cancellationToken)
     {
+        var secret = NewSecret();
+        var worker = await CreateAsync(name, kind, Guid.NewGuid(), secret, cancellationToken);
+        return (worker, secret);
+    }
+
+    /// <summary>使用宿主已持久化的唯一标识和随机密钥登记节点，便于中断后按原身份恢复。</summary>
+    public async Task<TranscodeWorker> CreateAsync(string name, string kind, Guid id, string secret, CancellationToken cancellationToken)
+    {
         ValidateName(name);
+        if (id == Guid.Empty || secret.Length != 64 || !secret.All(char.IsAsciiHexDigit))
+        {
+            throw new ArgumentException("Worker 的标识或随机凭据无效。");
+        }
         if (kind is not ("Transcoding" or "Clipping" or "Recording" or "AI" or "Analytics"))
         {
             throw new InfrastructureException("Worker 类型无效。");
         }
-        var secret = NewSecret();
         var worker = new TranscodeWorker
         {
+            Id = id.ToString("N"),
             Name = name.Trim(), Kind = kind, SecretHash = SecretHash(secret),
             Configuration = WorkerConfigurationProjection.Default(kind)
         };
         await Workers.InsertOneAsync(worker, cancellationToken: cancellationToken);
-        return (worker, secret);
+        return worker;
     }
 
     /// <summary>按配置版本保存后台变更，停用节点立即撤销其租约。</summary>

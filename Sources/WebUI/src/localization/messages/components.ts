@@ -60,6 +60,7 @@ export const componentsZh = {
   },
   dataDirectories: {
     title: '存储目录', data: '数据目录', records: '录像目录',
+    managed: '请在桌面应用设置中迁移数据目录。',
     description: '所有后台配置保存在同一个 JSON 配置文件中。数据目录保存密钥、缓存和安装状态，录像目录可独立设置。安装时会创建缺少的目录。',
     active: '当前数据目录', activeRecords: '当前录像目录', configFile: '配置文件', save: '保存目录配置', saved: '目录配置已保存',
     relativePath: '两个目录的相对路径均以配置文件所在目录为基准。',
@@ -182,6 +183,7 @@ export const componentsEn: MessageSchema<typeof componentsZh> = {
   },
   dataDirectories: {
     title: 'Storage directories', data: 'Data directory', records: 'Recordings directory',
+    managed: 'Move the data directory in the desktop app settings.',
     description: 'All server configuration is stored in one JSON file. The data directory stores keys, cache, and installation state. Recordings can use a separate directory. Setup creates missing directories.',
     active: 'Current data directory', activeRecords: 'Current recordings directory', configFile: 'Configuration file', save: 'Save directory configuration', saved: 'Directory configuration saved',
     relativePath: 'Relative paths for both directories are resolved from the directory containing the configuration file.',
@@ -306,6 +308,7 @@ export const componentsJa: MessageSchema<typeof componentsZh> = {
   },
   dataDirectories: {
     title: '保存ディレクトリ', data: 'データディレクトリ', records: '録画ディレクトリ',
+    managed: 'デスクトップアプリの設定でデータディレクトリを移動してください。',
     description: 'すべてのサーバー設定を1つの JSON ファイルに保存します。データディレクトリには鍵、キャッシュ、インストール状態を保存し、録画は別のディレクトリを指定できます。インストール時に存在しないディレクトリを作成します。',
     active: '現在のデータディレクトリ', activeRecords: '現在の録画ディレクトリ', configFile: '設定ファイル', save: 'ディレクトリ設定を保存', saved: 'ディレクトリ設定を保存しました',
     relativePath: '両方のディレクトリの相対パスは、設定ファイルがあるディレクトリを基準に解決します。',

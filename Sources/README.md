@@ -102,6 +102,33 @@ Linux systemd 示例：[live-recorder.service](https://github.com/Yohuke-no-Symp
 
 旧版 `--DataDirectory` 和 `LIVE_RECORDER_DATA_DIR` 已停用，改用 `--config`。旧数据目录中的 `bootstrap.json`、安装令牌和 `keys/` 原样保留，旧 `Data/settings.json` 或数据库全局设置可在恢复时导入。
 
+## 独立桌面版调试
+
+在 Windows x64 或 Apple Silicon macOS 安装 PowerShell 7、对应架构的 .NET 10 SDK、Node.js 和 pnpm。首次准备或更改 WebUI 后，在仓库根目录执行：
+
+```powershell
+pwsh ./debug-build.ps1
+```
+
+用 Rider 打开 `Sources/Yohuke.LiveRecorder.sln`，选择 Debug 构建和 `Yohuke.LiveRecorder.Standalone: 桌面启动器` 运行配置，然后启动调试。首次选择一个用于调试的空数据目录。也可以在运行配置添加 `--config "<数据目录>/settings.json"`。调试版独立记忆上次选择的目录。
+
+脚本复用发布清单及下载缓存，准备本机 MongoDB、数据库工具、FFmpeg 和 WebUI。Windows 缺少 WebView2 时会使用已校验的离线安装器补装。之后每次构建桌面项目，MSBuild 会同步 ServerHost、五种 Worker、调试符号和已生成的网页资源。在 Rider 的「附加到进程」中选择 `Yohuke.LiveRecorder.Standalone.ServerHost` 或相应的 `ylr-*-worker` 即可调试子进程。
+
+## 独立桌面版发布
+
+在 macOS 安装 PowerShell 7、.NET 10 SDK、Node.js、pnpm 和 NSIS 3 后，可以从仓库根目录运行以下命令。macOS 默认构建两个目标，Windows 默认构建 Windows x64 安装包。
+
+```powershell
+pwsh ./release-standalone.ps1
+pwsh ./release-standalone.ps1 -All -Version 1.2.3
+pwsh ./release-standalone.ps1 -RuntimeIdentifier win-x64 -NsisPath "/path to NSIS/makensis" -Version 1.2.3
+pwsh ./release-standalone.ps1 -RuntimeIdentifier osx-arm64 -Version 1.2.3
+```
+
+`-Runtime` 是 `-RuntimeIdentifier` 的兼容别名。Windows x64 安装程序可在 macOS 或 Windows 构建，脚本自动查找 NSIS，也可以通过 `-NsisPath` 指定编译器。安装程序按当前用户安装，检测到系统缺少 WebView2 时调用包内离线安装程序。macOS arm64 磁盘映像需在 macOS 构建，默认使用临时签名。传入 `-MacCodeSignIdentity` 可使用本机 Developer ID Application 证书。当前 MongoDB 版本面向 Windows 11 x64 与 macOS 15 及以上的 Apple Silicon 设备。
+
+产物位于 `Artifacts/standalone/<版本>/`，文件名为 `standalone-<版本>-win-x64-setup.exe` 和 `standalone-<版本>-osx-arm64.dmg`。发布脚本按清单下载并校验依赖，之后可复用本地缓存。MongoDB 缓存位于 `.denpendcy/mongodb/<版本>/<RID>/`。分发时，请在安装包下载位置提供第三方许可与对应源码的链接。[依赖清单](../scripts/standalone/dependencies.json) · [第三方许可与对应源码](../scripts/standalone/THIRD-PARTY.md)
+
 ## 分布式转码
 
 转码需要独立 Worker。主站通过 TCP 下发任务，Worker 通过 HTTP/HTTPS 下载原片、上传 HLS 成品，无需共享磁盘或连接 MongoDB。

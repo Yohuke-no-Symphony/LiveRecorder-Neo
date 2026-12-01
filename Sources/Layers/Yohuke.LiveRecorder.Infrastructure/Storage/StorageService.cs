@@ -110,7 +110,7 @@ public sealed class StorageService(IMongoContext context, ISettingsStore setting
                 Bytes = clip.Bytes
             };
             entry.PurgeAtUtc = TrashRetentionPolicy.GetPurgeAtUtc(entry, settings);
-            entry.TrashRelativePath = Path.Combine(".trash", entry.Id, Path.GetFileName(clip.RelativePath));
+            entry.TrashRelativePath = Path.Combine(".trash", entry.Id, Path.GetFileName(MediaPaths.Resolve(paths.RecordsDirectory, clip.RelativePath)));
             await context.Collection<TrashEntry>("trash").InsertOneAsync(entry, cancellationToken: cancellationToken);
             await CompleteMoveAsync(entry, cancellationToken);
         }

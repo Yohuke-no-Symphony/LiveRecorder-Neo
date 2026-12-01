@@ -16,6 +16,7 @@ public sealed class StartupConfigurationStore
     private bool isConfigured;
 
     public string ConfigFile { get; }
+    public bool PathsManagedByHost { get; }
     public string DataDirectory => Volatile.Read(ref configuration).DataDirectory;
     public string RecordsDirectory => RecordsPath(Volatile.Read(ref configuration));
     public string ResolvedDataDirectory => ResolveDataDirectory(DataDirectory);
@@ -25,8 +26,14 @@ public sealed class StartupConfigurationStore
     private static StringComparison PathComparison => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>读取指定设置文件；不存在时使用相对文件目录的 Data 和 Data/records，并保持未配置状态。</summary>
-    public StartupConfigurationStore(string? configFile = null)
+    public StartupConfigurationStore(string? configFile = null) : this(configFile, false)
     {
+    }
+
+    /// <summary>读取指定设置文件，并指定数据目录是否由外部宿主迁移。</summary>
+    public StartupConfigurationStore(string? configFile, bool pathsManagedByHost)
+    {
+        PathsManagedByHost = pathsManagedByHost;
         ConfigFile = Path.GetFullPath(configFile ?? Path.Combine(AppContext.BaseDirectory, "settings.json"));
         if (Directory.Exists(ConfigFile))
         {
@@ -87,8 +94,14 @@ public sealed class StartupConfigurationStore
     }
 
     /// <summary>只更新两个目录，保留所有全局参数和未知字段，不切换当前运行实例。</summary>
-    public Task SaveAsync(string dataDirectory, string recordsDirectory, CancellationToken cancellationToken = default) =>
-        WriteAsync(dataDirectory, recordsDirectory, null, cancellationToken);
+    public Task SaveAsync(string dataDirectory, string recordsDirectory, CancellationToken cancellationToken = default)
+    {
+        if (PathsManagedByHost)
+        {
+            throw new InfrastructureException(MessageCode.SETTINGS_DATA_DIRECTORY_MANAGED_BY_HOST, 409);
+        }
+        return WriteAsync(dataDirectory, recordsDirectory, null, cancellationToken);
+    }
 
     /// <summary>只更新全局参数，保留最新配置中的目录和未知字段。</summary>
     public Task SaveSettingsAsync(ServerSettings settings, CancellationToken cancellationToken = default) =>

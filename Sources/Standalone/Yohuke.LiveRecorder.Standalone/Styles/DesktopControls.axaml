@@ -1,0 +1,182 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:mdi="using:Material.Icons.Avalonia"
+        xmlns:chrome="using:Avalonia.Controls.Chrome" xmlns:local="using:Yohuke.LiveRecorder.Standalone">
+  <Style Selector="Window">
+    <Setter Property="ExtendClientAreaToDecorationsHint" Value="True" />
+    <Setter Property="ExtendClientAreaTitleBarHeightHint" Value="44" />
+    <Setter Property="WindowDecorations" Value="Full" />
+    <Setter Property="Background" Value="{DynamicResource DeskBackground}" />
+    <Setter Property="Foreground" Value="{DynamicResource DeskText}" />
+    <Setter Property="FontFamily" Value="{StaticResource DeskFont}" />
+    <Setter Property="FontSize" Value="14" />
+  </Style>
+  <Style Selector="local|DesktopTitleBar">
+    <Setter Property="Background" Value="{DynamicResource DeskSurface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource DeskStroke}" />
+    <Setter Property="BorderThickness" Value="0,0,0,1" />
+  </Style>
+  <Style Selector="chrome|WindowDrawnDecorations /template/ Panel#PART_TitleTextPanel">
+    <Setter Property="Opacity" Value="0" />
+  </Style>
+  <Style Selector="chrome|WindowDrawnDecorations /template/ Button#PART_FullScreenButton">
+    <Setter Property="IsVisible" Value="False" />
+    <Setter Property="MaxWidth" Value="0" />
+    <Setter Property="IsHitTestVisible" Value="False" />
+    <Setter Property="Focusable" Value="False" />
+  </Style>
+  <Style Selector="TextBlock.heading">
+    <Setter Property="FontSize" Value="28" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="TextBlock.section">
+    <Setter Property="FontSize" Value="16" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="TextBlock.field-label">
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="TextBlock.detail, SelectableTextBlock.detail">
+    <Setter Property="Foreground" Value="{DynamicResource DeskMuted}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="FontSize" Value="13" />
+  </Style>
+  <Style Selector="SelectableTextBlock.path">
+    <Setter Property="FontFamily" Value="{StaticResource DeskMono}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="FontSize" Value="13" />
+  </Style>
+  <Style Selector="Border.card">
+    <Setter Property="Background" Value="{DynamicResource DeskSurface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource DeskStroke}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="16" />
+    <Setter Property="Padding" Value="16" />
+  </Style>
+  <Style Selector="Border.wizard">
+    <Setter Property="Background" Value="{DynamicResource DeskSurface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource DeskStroke}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="22" />
+    <Setter Property="Padding" Value="32" />
+  </Style>
+  <Style Selector="Border.tonal">
+    <Setter Property="Background" Value="{DynamicResource DeskRaised}" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Padding" Value="12,10" />
+  </Style>
+  <Style Selector="Border.divider">
+    <Setter Property="Height" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource DeskStroke}" />
+  </Style>
+  <Style Selector="Border.state-dot"><Setter Property="Background" Value="{DynamicResource DeskSuccess}" /></Style>
+  <Style Selector="Border.state-dot.warning"><Setter Property="Background" Value="{DynamicResource DeskWarning}" /></Style>
+  <Style Selector="Border.activity"><Setter Property="Background" Value="{DynamicResource DeskInfoTone}" /></Style>
+  <Style Selector="Border.activity.error"><Setter Property="Background" Value="{DynamicResource DeskErrorTone}" /></Style>
+  <Style Selector="mdi|MaterialIcon.activity"><Setter Property="Foreground" Value="{DynamicResource DeskInfo}" /></Style>
+  <Style Selector="mdi|MaterialIcon.activity.error"><Setter Property="Foreground" Value="{DynamicResource DeskError}" /></Style>
+  <Style Selector="TextBox, NumericUpDown">
+    <Setter Property="Background" Value="{DynamicResource DeskSurface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource DeskStroke}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="MinHeight" Value="38" />
+  </Style>
+  <Style Selector="NumericUpDown"><Setter Property="ShowButtonSpinner" Value="False" /></Style>
+  <Style Selector="ToggleButton.disclosure">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource DeskText}" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="4,7" />
+    <Setter Property="CornerRadius" Value="8" />
+  </Style>
+  <Style Selector="ToggleButton.disclosure:checked /template/ ContentPresenter#PART_ContentPresenter, ToggleButton.disclosure /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource DeskText}" />
+  </Style>
+  <Style Selector="ToggleButton.disclosure:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource DeskRaised}" />
+  </Style>
+  <Style Selector="Button">
+    <Setter Property="chrome:WindowDecorationProperties.ElementRole" Value="User" />
+    <Setter Property="Background" Value="{DynamicResource DeskRaised}" />
+    <Setter Property="Foreground" Value="{DynamicResource DeskText}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="13,7" />
+    <Setter Property="MinHeight" Value="34" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.accent">
+    <Setter Property="Background" Value="{DynamicResource DeskPrimaryFill}" />
+    <Setter Property="Foreground" Value="{DynamicResource DeskOnPrimary}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="Button.tonal">
+    <Setter Property="Background" Value="{DynamicResource DeskPrimaryTone}" />
+    <Setter Property="Foreground" Value="{DynamicResource DeskOnPrimaryTone}" />
+  </Style>
+  <Style Selector="Button.quiet, Button.icon">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.icon">
+    <Setter Property="Width" Value="34" />
+    <Setter Property="Height" Value="34" />
+    <Setter Property="Padding" Value="6" />
+  </Style>
+  <Style Selector="Button.danger">
+    <Setter Property="Background" Value="{DynamicResource DeskErrorTone}" />
+    <Setter Property="Foreground" Value="{DynamicResource DeskError}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="Button.accent:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.accent:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource DeskPrimaryFill}" />
+    <Setter Property="Foreground" Value="{DynamicResource DeskOnPrimary}" />
+  </Style>
+  <Style Selector="Button.icon:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.quiet:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource DeskRaised}" />
+  </Style>
+  <Style Selector="mdi|MaterialIcon">
+    <Setter Property="Width" Value="18" />
+    <Setter Property="Height" Value="18" />
+    <Setter Property="IsHitTestVisible" Value="False" />
+  </Style>
+  <Style Selector="mdi|MaterialIcon.primary">
+    <Setter Property="Foreground" Value="{DynamicResource DeskPrimary}" />
+  </Style>
+  <Style Selector="mdi|MaterialIcon.secondary">
+    <Setter Property="Foreground" Value="{DynamicResource DeskMuted}" />
+  </Style>
+  <Style Selector="TabItem">
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="Padding" Value="12,10" />
+    <Setter Property="FontWeight" Value="Medium" />
+  </Style>
+  <Style Selector="TabItem TextBlock"><Setter Property="FontSize" Value="14" /></Style>
+  <Style Selector="TabItem:selected">
+    <Setter Property="Foreground" Value="{DynamicResource DeskOnPrimaryTone}" />
+  </Style>
+  <Style Selector="StackPanel.page">
+    <Setter Property="Spacing" Value="14" />
+    <Setter Property="Margin" Value="0,16,8,12" />
+  </Style>
+  <Style Selector="Window.compact Border.wizard">
+    <Setter Property="Padding" Value="20" />
+    <Setter Property="CornerRadius" Value="16" />
+  </Style>
+  <Style Selector="Window.compact TabItem">
+    <Setter Property="Padding" Value="7,8" />
+  </Style>
+  <Style Selector="Window.compact mdi|MaterialIcon.tab-icon">
+    <Setter Property="IsVisible" Value="False" />
+  </Style>
+  <Style Selector="Window.compact TextBlock.optional-title">
+    <Setter Property="IsVisible" Value="False" />
+  </Style>
+</Styles>

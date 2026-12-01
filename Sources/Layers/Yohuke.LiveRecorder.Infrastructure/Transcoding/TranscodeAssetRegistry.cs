@@ -142,21 +142,27 @@ public sealed class TranscodeAssetRegistry(IMongoContext context, IAppPaths path
     private async Task BindReferencesAsync(MediaAsset asset, string segmentId, CancellationToken cancellationToken)
     {
         var segments = context.Collection<RecordingSegment>("segments");
-        await segments.UpdateManyAsync(x => x.Id == segmentId || x.RootRelativePath == asset.SourceRelativePath,
+        var sources = SeparatorVariants(asset.SourceRelativePath);
+        await segments.UpdateManyAsync(x => x.Id == segmentId || x.RootRelativePath != null && sources.Contains(x.RootRelativePath),
             Builders<RecordingSegment>.Update.Set(x => x.AssetId, asset.Id), cancellationToken: cancellationToken);
+        var source = MediaPaths.NativeSeparators(asset.SourceRelativePath);
         var directories = new List<string>();
-        for (var directory = Path.GetDirectoryName(asset.SourceRelativePath); !string.IsNullOrEmpty(directory); directory = Path.GetDirectoryName(directory))
+        for (var directory = Path.GetDirectoryName(source); !string.IsNullOrEmpty(directory); directory = Path.GetDirectoryName(directory))
         {
-            directories.Add(directory);
+            directories.AddRange(SeparatorVariants(directory));
         }
         var owners = await context.Collection<BroadcastSession>("sessions").Find(x => directories.Contains(x.DirectoryPath)).ToListAsync(cancellationToken);
         foreach (var owner in owners)
         {
-            var relative = Path.GetRelativePath(owner.DirectoryPath, asset.SourceRelativePath);
-            await segments.UpdateManyAsync(x => x.SessionId == owner.Id && x.RelativePath == relative && x.RootRelativePath == null,
+            var relative = Path.GetRelativePath(MediaPaths.NativeSeparators(owner.DirectoryPath), source);
+            var paths = SeparatorVariants(relative);
+            await segments.UpdateManyAsync(x => x.SessionId == owner.Id && paths.Contains(x.RelativePath) && x.RootRelativePath == null,
                 Builders<RecordingSegment>.Update.Set(x => x.AssetId, asset.Id), cancellationToken: cancellationToken);
         }
     }
+
+    private static string[] SeparatorVariants(string path) =>
+        new[] { path, path.Replace('\\', '/'), path.Replace('/', '\\') }.Distinct(StringComparer.Ordinal).ToArray();
 
     private static string RelativePath(BroadcastSession session, RecordingSegment segment) =>
         segment.RootRelativePath ?? Path.Combine(session.DirectoryPath, segment.RelativePath);

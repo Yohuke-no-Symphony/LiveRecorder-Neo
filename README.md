@@ -69,6 +69,16 @@
 
 ## 快速部署
 
+### 单机桌面版
+
+Windows 11 x64 使用 `standalone-*-win-x64-setup.exe` 安装。macOS 15 及以上的 Apple Silicon 电脑打开 `standalone-*-osx-arm64.dmg`，将应用拖入 Applications 后启动。
+
+首次打开只需选择一个空的数据目录。应用会准备自带的 MongoDB 和媒体工具，创建管理员，启动五个本机 Worker，并自动登录窗口内的录播库。默认网页地址为 `http://127.0.0.1:9089`。在窗口的「设置」中可以启用局域网访问、查看管理员凭据或迁移数据。
+
+恢复以前的安装时，选择原来的完整数据目录。跨 Windows 与 macOS 搬机前请正常退出应用，等数据库备份完成，再复制整个目录。目录中包含录像、数据库、Worker 检查点和恢复凭据所需的密钥。持有完整副本的人可以恢复管理员访问。
+
+### 独立服务器
+
 支持 Linux、Windows 和 macOS。发布包自带 .NET 运行时，运行时不需要 Node.js。
 
 1. 准备 MongoDB 8.x、FFmpeg 和 ffprobe，将媒体工具加入 `PATH`，或在安装向导中填写绝对路径。

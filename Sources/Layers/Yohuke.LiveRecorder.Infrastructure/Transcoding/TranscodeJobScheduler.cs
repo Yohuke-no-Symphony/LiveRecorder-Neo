@@ -272,7 +272,7 @@ public sealed class TranscodeJobScheduler(IMongoContext context, ISettingsStore 
                 JobId = job.Id, Attempt = job.Attempt, CheckpointGeneration = job.CheckpointGeneration, LeaseToken = token,
                 AssetId = asset.Id, SourceVersion = asset.SourceVersion, RecipeHash = job.RecipeHash,
                 SourceLength = asset.CommittedBytes, SourceDurationMs = asset.DurationMs,
-                SourceETag = "\"" + asset.SourceVersion + "\"", SourceFileName = Path.GetFileName(asset.SourceRelativePath), Profile = job.Profile
+                SourceETag = "\"" + asset.SourceVersion + "\"", SourceFileName = Path.GetFileName(assets.SourcePath(asset)), Profile = job.Profile
             });
         }
         catch (InvalidOperationException)

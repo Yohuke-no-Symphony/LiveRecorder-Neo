@@ -1,0 +1,110 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:mdi="using:Material.Icons.Avalonia" xmlns:local="using:Yohuke.LiveRecorder.Standalone"
+        x:Class="Yohuke.LiveRecorder.Standalone.SettingsWindow"
+        Title="桌面设置" Width="720" Height="625" MinWidth="440" MinHeight="390"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Grid RowDefinitions="Auto,*,Auto">
+    <local:DesktopTitleBar><StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+      <mdi:MaterialIcon Kind="CogOutline" Classes="secondary"/><TextBlock Text="桌面设置" FontWeight="SemiBold" />
+    </StackPanel></local:DesktopTitleBar>
+    <TabControl Grid.Row="1" Name="Tabs" Margin="16,6,16,0" SelectionChanged="TabChanged">
+      <TabControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate></TabControl.ItemsPanel>
+      <TabItem AutomationProperties.Name="数据"><TabItem.Header><StackPanel Orientation="Horizontal" Spacing="6"><mdi:MaterialIcon Kind="FolderOutline" Classes="tab-icon"/><TextBlock Text="数据" /></StackPanel></TabItem.Header>
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled"><StackPanel Classes="page">
+          <Border Classes="card"><StackPanel Spacing="12">
+<StackPanel Orientation="Horizontal" Spacing="9"><mdi:MaterialIcon Kind="FolderOutline" Classes="primary"/><TextBlock Classes="section" Text="数据目录" /></StackPanel>
+              <SelectableTextBlock Name="RootText" Classes="path" />
+              <WrapPanel><Button Click="OpenDirectory" Margin="0,0,8,4"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="FolderOpenOutline" /><TextBlock Text="打开目录" /></StackPanel></Button><Button Click="ChangeDirectory" Classes="tonal" Margin="0,0,0,4"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="FolderSwapOutline" /><TextBlock Text="更换目录" /></StackPanel></Button></WrapPanel>
+              <SelectableTextBlock Name="PreviousText" Classes="detail" IsVisible="False" />
+              <Button Click="CleanOldCopy" Name="CleanupButton" Classes="danger" HorizontalAlignment="Left" IsVisible="False"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="TrashCanOutline" /><TextBlock Text="清理旧副本" /></StackPanel></Button>
+            </StackPanel></Border>
+          <Border Classes="card"><StackPanel Spacing="12">
+<Grid ColumnDefinitions="*,Auto"><StackPanel Orientation="Horizontal" Spacing="9"><mdi:MaterialIcon Kind="ChartDonut" Classes="primary"/><TextBlock Classes="section" Text="空间占用" /></StackPanel><Button Click="ScanUsage" Classes="icon" ToolTip.Tip="重新统计空间占用" AutomationProperties.Name="重新统计空间占用" Grid.Column="1" Name="ScanButton"><mdi:MaterialIcon Kind="Refresh" /></Button></Grid>
+              <TextBlock Name="UsageSummary" Classes="detail" />
+              <Border Height="7" CornerRadius="3.5" ClipToBounds="True" Background="{DynamicResource DeskRaised}"><Grid Name="UsageBar" /></Border>
+              <StackPanel Name="UsageList" Spacing="7" />
+            </StackPanel></Border>
+        </StackPanel></ScrollViewer>
+      </TabItem>
+      <TabItem AutomationProperties.Name="管理员"><TabItem.Header><StackPanel Orientation="Horizontal" Spacing="6"><mdi:MaterialIcon Kind="ShieldAccountOutline" Classes="tab-icon"/><TextBlock Text="管理员" /></StackPanel></TabItem.Header>
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled"><StackPanel Classes="page">
+          <Border Classes="card"><StackPanel Spacing="12">
+<StackPanel Orientation="Horizontal" Spacing="9"><mdi:MaterialIcon Kind="ShieldAccountOutline" Classes="primary"/><TextBlock Classes="section" Text="管理员凭据" /></StackPanel>
+              <TextBlock Classes="detail" Text="桌面会自动登录。通过其他浏览器访问时，请使用下方的邮箱与密码。" />
+              <TextBlock Classes="field-label" Text="登录邮箱" />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="5">
+                <TextBox Name="EmailInput" IsReadOnly="True" AutomationProperties.Name="管理员邮箱" /><Button Click="CopyEmail" Classes="icon" ToolTip.Tip="复制管理员邮箱" AutomationProperties.Name="复制管理员邮箱" Grid.Column="1"><mdi:MaterialIcon Kind="ContentCopy" /></Button>
+              </Grid>
+              <TextBlock Classes="field-label" Text="管理员密码" />
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="5">
+                <TextBox Name="PasswordInput" IsReadOnly="True" PasswordChar="●" AutomationProperties.Name="管理员密码" />
+                <Button Name="RevealButton" Grid.Column="1" Classes="icon" ToolTip.Tip="显示密码" AutomationProperties.Name="显示密码" Click="RevealPassword"><mdi:MaterialIcon Kind="EyeOutline" Name="RevealIcon"/></Button>
+                <Button Click="CopyPassword" Classes="icon" ToolTip.Tip="复制管理员密码" AutomationProperties.Name="复制管理员密码" Grid.Column="2" Name="CopyPasswordButton"><mdi:MaterialIcon Kind="ContentCopy" /></Button>
+              </Grid>
+              <TextBlock Name="AccountHint" Classes="detail" IsVisible="False" />
+            </StackPanel></Border>
+          <Border Classes="card"><StackPanel Spacing="12">
+<StackPanel Orientation="Horizontal" Spacing="9"><mdi:MaterialIcon Kind="KeyChange" Classes="primary"/><TextBlock Classes="section" Text="重置密码" /></StackPanel>
+              <TextBlock Classes="detail" Text="生成新的随机密码，其他浏览器中的管理员需要重新登录。" />
+              <Button Click="ResetPassword" Classes="danger" HorizontalAlignment="Left"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="KeyChange" /><TextBlock Text="重置密码" /></StackPanel></Button>
+            </StackPanel></Border>
+        </StackPanel></ScrollViewer>
+      </TabItem>
+      <TabItem AutomationProperties.Name="网络"><TabItem.Header><StackPanel Orientation="Horizontal" Spacing="6"><mdi:MaterialIcon Kind="Lan" Classes="tab-icon"/><TextBlock Text="网络" /></StackPanel></TabItem.Header>
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled"><StackPanel Classes="page">
+          <Border Classes="card"><StackPanel Spacing="12">
+<StackPanel Orientation="Horizontal" Spacing="9"><mdi:MaterialIcon Kind="Lan" Classes="primary"/><TextBlock Classes="section" Text="网页访问" /></StackPanel>
+              <CheckBox Name="LanInput" Content="允许局域网设备访问网页" />
+              <CheckBox Name="DynamicInput" Content="启动时自动分配网页端口" IsCheckedChanged="DynamicChanged" />
+              <Grid ColumnDefinitions="*,120" ColumnSpacing="8"><TextBlock Text="固定网页端口" VerticalAlignment="Center" />
+                <NumericUpDown Name="PortInput" Grid.Column="1" AutomationProperties.Name="固定网页端口" Minimum="1" Maximum="65535" Value="9089" FormatString="0" Increment="1" />
+              </Grid>
+              <Button Click="ApplyNetwork" Classes="accent" HorizontalAlignment="Right"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="Check" /><TextBlock Text="应用设置" /></StackPanel></Button>
+            </StackPanel></Border>
+          <Border Classes="card"><StackPanel Spacing="12">
+<StackPanel Orientation="Horizontal" Spacing="9"><mdi:MaterialIcon Kind="NetworkOutline" Classes="primary"/><TextBlock Classes="section" Text="当前访问地址" /></StackPanel>
+              <StackPanel Name="Addresses" Spacing="8" />
+            </StackPanel></Border>
+        </StackPanel></ScrollViewer>
+      </TabItem>
+      <TabItem AutomationProperties.Name="Worker"><TabItem.Header><StackPanel Orientation="Horizontal" Spacing="6"><mdi:MaterialIcon Kind="ServerNetwork" Classes="tab-icon"/><TextBlock Text="Worker" /></StackPanel></TabItem.Header>
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled"><StackPanel Classes="page">
+          <Border Classes="card"><StackPanel Spacing="12">
+<StackPanel Orientation="Horizontal" Spacing="9"><mdi:MaterialIcon Kind="ServerNetwork" Classes="primary"/><TextBlock Classes="section" Text="本机服务" /></StackPanel>
+              <TextBlock Name="ServerState" Classes="detail" />
+              <WrapPanel><Button Click="RetryServer" Margin="0,0,8,4"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="Refresh" /><TextBlock Text="重启主站" /></StackPanel></Button><Button Click="RetryDatabase" Margin="0,0,0,4"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="Refresh" /><TextBlock Text="重启数据库" /></StackPanel></Button></WrapPanel>
+            </StackPanel></Border>
+          <Border Classes="card"><StackPanel Spacing="12">
+<StackPanel Orientation="Horizontal" Spacing="9"><mdi:MaterialIcon Kind="MonitorDashboard" Classes="primary"/><TextBlock Classes="section" Text="本机 Worker" /></StackPanel>
+              <StackPanel Name="WorkersList" Spacing="4" />
+            </StackPanel></Border>
+        </StackPanel></ScrollViewer>
+      </TabItem>
+      <TabItem AutomationProperties.Name="更新"><TabItem.Header><StackPanel Orientation="Horizontal" Spacing="6"><mdi:MaterialIcon Kind="Update" Classes="tab-icon"/><TextBlock Text="更新" /></StackPanel></TabItem.Header>
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled"><StackPanel Classes="page">
+          <Border Classes="card"><StackPanel Spacing="12">
+<Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                <Image Source="/Assets/yohuke-logo.png" Width="44" Height="44" />
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                  <TextBlock Classes="section" Text="夜半录播桌面版" /><TextBlock Name="VersionText" Classes="detail" />
+                </StackPanel>
+              </Grid>
+            </StackPanel></Border>
+          <Border Classes="card"><StackPanel Spacing="12">
+<StackPanel Orientation="Horizontal" Spacing="9"><mdi:MaterialIcon Kind="Update" Classes="primary"/><TextBlock Classes="section" Text="版本更新" /></StackPanel>
+              <CheckBox Name="AutoUpdates" Content="每天自动检查新版本" IsCheckedChanged="SetAutoUpdates" />
+              <TextBlock Name="UpdateState" Classes="detail" />
+              <WrapPanel><Button Click="CheckUpdates" Name="CheckButton" Margin="0,0,8,4"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="Refresh" /><TextBlock Text="检查更新" /></StackPanel></Button><Button Click="OpenRelease" Name="ReleaseButton" Classes="tonal" IsVisible="False" Margin="0,0,0,4"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="OpenInNew" /><TextBlock Text="查看发布页" /></StackPanel></Button></WrapPanel>
+            </StackPanel></Border>
+        </StackPanel></ScrollViewer>
+      </TabItem>
+    </TabControl>
+    <Border Grid.Row="2" Padding="18,8" Background="{DynamicResource DeskSurface}" BorderBrush="{DynamicResource DeskStroke}" BorderThickness="0,1,0,0">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+        <SelectableTextBlock Name="Feedback" Classes="detail" VerticalAlignment="Center" MaxHeight="74" />
+        <Button Click="CloseDialog" Grid.Column="1" Name="CloseButton" Classes="tonal" IsCancel="True"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="Check" /><TextBlock Text="完成" /></StackPanel></Button>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

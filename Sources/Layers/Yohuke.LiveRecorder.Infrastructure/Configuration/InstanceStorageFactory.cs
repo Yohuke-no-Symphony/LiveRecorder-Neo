@@ -5,9 +5,14 @@ using Yohuke.LiveRecorder.Infrastructure.Persistence;
 namespace Yohuke.LiveRecorder.Infrastructure.Configuration;
 
 /// <summary>为启动实例和隔离的安装候选分别创建标准密钥提供者与本地存储。</summary>
-public sealed class InstanceStorageFactory
+public sealed class InstanceStorageFactory(bool portableKeys)
 {
     private const string APPLICATION_NAME = "Yohuke.LiveRecorder";
+
+    /// <summary>使用常规服务部署的操作系统密钥保护策略。</summary>
+    public InstanceStorageFactory() : this(false)
+    {
+    }
 
     /// <summary>未安装时使用纯内存保护器；只为已经验证的已安装实例修复目录并启用持久化密钥。</summary>
     public InstanceStorageContext CreateInitial(string resolvedDataDirectory, string resolvedRecordsDirectory, bool isConfigured)
@@ -56,7 +61,8 @@ public sealed class InstanceStorageFactory
         return new(paths, provider, protector, bootstrap, new MongoContext(bootstrap), false);
     }
 
-    private static IDataProtectionProvider CreateProvider(AppPaths paths, bool writable)
+    /// <summary>创建与当前存储策略一致的实例密钥环，供安装阶段与宿主的专用保护器使用。</summary>
+    public IDataProtectionProvider CreateProvider(AppPaths paths, bool writable)
     {
         var directory = new DirectoryInfo(paths.KeysDirectory);
         return DataProtectionProvider.Create(directory, builder =>
@@ -72,7 +78,7 @@ public sealed class InstanceStorageFactory
             {
                 builder.DisableAutomaticKeyGeneration();
             }
-            if (OperatingSystem.IsWindows())
+            if (!portableKeys && OperatingSystem.IsWindows())
             {
                 builder.ProtectKeysWithDpapi();
             }

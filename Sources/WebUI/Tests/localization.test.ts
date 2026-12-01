@@ -9,6 +9,8 @@ import StatusChip from '../src/components/common/StatusChip.vue'
 import EventMessageRow from '../src/components/events/EventMessageRow.vue'
 import CaptchaChallenge from '../src/components/accounts/CaptchaChallenge.vue'
 import DataDirectoryInfo from '../src/components/common/DataDirectoryInfo.vue'
+import DataDirectorySettings from '../src/components/common/DataDirectorySettings.vue'
+import { MediaAPI } from '../src/apis/MediaAPI'
 import type { RecordedEvent } from '../src/models/media'
 
 const mounted: VueWrapper[] = []
@@ -76,6 +78,44 @@ describe('运行时界面语言', () =>
       expect(wrapper.text()).toContain(dataLabel)
       expect(wrapper.text()).toContain(recordsLabel)
       expect(wrapper.findAll('input').map(input => input.element.value)).toEqual(['/srv/Data', '/srv/Data/records'])
+    }
+  })
+
+  it('桌面接管后只显示实际路径和迁移入口说明，已有编辑也不能提交', async () =>
+  {
+    const paths = {
+      dataDirectory: '/srv/data', recordsDirectory: '/srv/data/records', cacheDirectory: '/srv/data/cache',
+      configFile: '/srv/data/settings.json', configuredDataDirectory: '.', configuredRecordsDirectory: 'records',
+      restartRequired: false,
+    }
+    const save = vi.spyOn(MediaAPI, 'updateSettingsPaths').mockResolvedValue(paths)
+    try
+    {
+      const wrapper = mount(DataDirectorySettings, { props: { paths }, global: { plugins: [i18n], stubs: {
+        VTextField: { props: ['modelValue'], emits: ['update:modelValue'], template: '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />' },
+        VBtn: { template: '<button><slot /></button>' }, VAlert: true, VSnackbar: true,
+      } } })
+      mounted.push(wrapper)
+      await wrapper.get('input:not([readonly])').setValue('/another')
+      expect(wrapper.get('button').element.disabled).toBe(false)
+
+      await wrapper.setProps({ paths: { ...paths, managedByHost: true } })
+      expect(wrapper.find('button').exists()).toBe(false)
+      expect(wrapper.findAll('input:not([readonly])')).toHaveLength(0)
+      expect(wrapper.findAll('input').map(field => field.element.value)).toEqual([paths.dataDirectory, paths.recordsDirectory, paths.configFile])
+      for (const language of ['zh-CN', 'en-US', 'ja-JP'] as const)
+      {
+        i18n.global.locale.value = language
+        await nextTick()
+        expect(wrapper.text()).toContain(i18n.global.t('components.dataDirectories.managed'))
+      }
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(save).not.toHaveBeenCalled()
+    }
+    finally
+    {
+      save.mockRestore()
     }
   })
 

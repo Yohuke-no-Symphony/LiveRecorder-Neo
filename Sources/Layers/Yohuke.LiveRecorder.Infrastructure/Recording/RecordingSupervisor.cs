@@ -871,7 +871,7 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                 {
                     segment.AssetId = TranscodeAssetRegistry.AssetId(manifest.Session, segment);
                     var relative = segment.RootRelativePath ?? Path.Combine(manifest.Session.DirectoryPath, segment.RelativePath);
-                    if (manifest.Captures.Any(value => value.IsLocal && relative.StartsWith(value.DirectoryPath + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
+                    if (IsLocalCapturePath(manifest, relative))
                     {
                         segment.IsClosed = true;
                     }
@@ -887,13 +887,20 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
         await grouping.ReconcileUnderLibraryLockAsync(cancellationToken);
     }
 
+    private static bool IsLocalCapturePath(SessionManifest manifest, string relative)
+    {
+        var path = MediaPaths.NativeSeparators(relative);
+        return manifest.Captures.Any(capture => capture.IsLocal &&
+            path.StartsWith(MediaPaths.NativeSeparators(capture.DirectoryPath) + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+    }
+
     private async Task RestoreLocalActivityAsync(SessionManifest manifest, CancellationToken cancellationToken)
     {
         var received = manifest.Session.LastMediaReceivedAtUtc;
         foreach (var segment in manifest.Segments.Where(value => value.DurationMs > 0))
         {
             var relative = segment.RootIndexRelativePath ?? Path.Combine(manifest.Session.DirectoryPath, segment.IndexRelativePath);
-            if (!manifest.Captures.Any(value => value.IsLocal && relative.StartsWith(value.DirectoryPath + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
+            if (!IsLocalCapturePath(manifest, relative))
             {
                 continue;
             }

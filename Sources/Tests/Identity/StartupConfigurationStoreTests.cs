@@ -10,6 +10,26 @@ namespace Yohuke.LiveRecorder.Identity.Tests;
 /// <summary>验证启动配置的路径基准、额外字段和私有配置边界。</summary>
 public sealed class StartupConfigurationStoreTests
 {
+    [Fact]
+    public async Task HostedPathsCanBeCommittedAtInstallButCannotBeReplacedByWebSettings()
+    {
+        var directory = Directory.CreateTempSubdirectory("lr-managed-settings-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "settings.json");
+            var settings = new StartupConfigurationStore(path, pathsManagedByHost: true);
+            await settings.SaveForInstallationAsync(".", "records", new());
+            var contents = await File.ReadAllTextAsync(path);
+            var error = await Assert.ThrowsAsync<InfrastructureException>(() => settings.SaveAsync("other", "other/records"));
+            Assert.Equal("SETTINGS_DATA_DIRECTORY_MANAGED_BY_HOST", error.Code);
+            Assert.Equal(contents, await File.ReadAllTextAsync(path));
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
     [Theory]
     [InlineData("settings.json", "settings.json", "records")]
     [InlineData("settings.json", "settings.json/data", "records")]

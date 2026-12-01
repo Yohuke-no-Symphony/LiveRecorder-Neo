@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "桌面启动器": {
+      "commandName": "Project",
+      "launchBrowser": false
+    }
+  }
+}
