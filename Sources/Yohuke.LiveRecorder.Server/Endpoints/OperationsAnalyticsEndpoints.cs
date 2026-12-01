@@ -69,7 +69,11 @@ public static class OperationsAnalyticsEndpoints
             var user = await reports.LookupAsync(id, UserId(http), lookup.Uid, ct, snapshot ?? false);
             return user is null ? Results.NoContent() : Results.Ok(user);
         });
+        api.MapPost("/reports/{id}/multi-room-shares", async (string id, OperationsAnalyticsMultiRoomSharesQuery query, bool? snapshot,
+            HttpContext http, OperationsAnalyticsRankingService rankings, CancellationToken ct) =>
+            Results.Ok(await rankings.ReadMultiRoomSharesAsync(id, UserId(http), query, ct, snapshot ?? false)));
         var ai = api.MapGroup("/reports/{id}/ai");
+        ai.MapQuestions();
         ai.MapPost("", async (string id, OperationsAudiencePreferencesRequest request, HttpContext http,
             OperationsAudiencePreferencesService preferences, CancellationToken ct) =>
         {

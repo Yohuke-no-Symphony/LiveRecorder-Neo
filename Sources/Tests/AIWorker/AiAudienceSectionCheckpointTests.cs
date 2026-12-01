@@ -18,7 +18,7 @@ public sealed class AiAudienceSectionCheckpointTests : IDisposable
         var store = new AiCheckpointStore(directory, new() { JobId = "section", Attempt = 1 });
         var lease = new AiExecutionLease();
         lease.Renew(90);
-        var checkpoint = new AiRemoteCheckpoint(store, lease, new AiTestTransport()) { IsAudienceSection = true };
+        var checkpoint = new AiRemoteCheckpoint(store, lease, new AiTestTransport()) { RequiresConfirmedSettlement = true };
         var provider = new AiTestChatClient
         {
             Handler = () => throw new AiProviderException("AI_OUTPUT_LIMIT_REACHED", true, 75, 2048)
@@ -35,7 +35,7 @@ public sealed class AiAudienceSectionCheckpointTests : IDisposable
         var reportingLease = new AiExecutionLease();
         reportingLease.Renew(90, true);
         var transport = new AiTestTransport();
-        var recovery = new AiRemoteCheckpoint(persisted, reportingLease, transport) { IsAudienceSection = true };
+        var recovery = new AiRemoteCheckpoint(persisted, reportingLease, transport) { RequiresConfirmedSettlement = true };
         var recovered = recovery.PrepareRecovery(new() { Execution = AiExecutionMapper.ToExecution(job) });
         Assert.Equal(0, recovered.ModelRequests);
         recovered.ModelRequests++;
@@ -73,7 +73,7 @@ public sealed class AiAudienceSectionCheckpointTests : IDisposable
         var lease = new AiExecutionLease();
         lease.Renew(90);
         var transfer = new AiTestTransport();
-        var checkpoint = new AiRemoteCheckpoint(store, lease, transfer) { IsAudienceSection = true };
+        var checkpoint = new AiRemoteCheckpoint(store, lease, transfer) { RequiresConfirmedSettlement = true };
         var provider = new AiTestChatClient();
         var job = new AiAnalysisJob { Id = "section", State = "Running", ModelRequests = 1, RequestInFlight = true };
         await checkpoint.SaveAsync(job, default);
@@ -89,7 +89,7 @@ public sealed class AiAudienceSectionCheckpointTests : IDisposable
         var reportingLease = new AiExecutionLease();
         reportingLease.Renew(90, true);
         var transport = new AiTestTransport();
-        var recovery = new AiRemoteCheckpoint(store, reportingLease, transport) { IsAudienceSection = true };
+        var recovery = new AiRemoteCheckpoint(store, reportingLease, transport) { RequiresConfirmedSettlement = true };
         var recovered = recovery.PrepareRecovery(new() { Execution = AiExecutionMapper.ToExecution(job) });
         await recovery.FlushRecoveredSettlementAsync(default);
 
@@ -107,7 +107,7 @@ public sealed class AiAudienceSectionCheckpointTests : IDisposable
         var lease = new AiExecutionLease();
         lease.Renew(90);
         var transfer = new AiTestTransport();
-        var checkpoint = new AiRemoteCheckpoint(store, lease, transfer) { IsAudienceSection = true };
+        var checkpoint = new AiRemoteCheckpoint(store, lease, transfer) { RequiresConfirmedSettlement = true };
         var provider = new AiTestChatClient();
         var job = new AiAnalysisJob { Id = "section", State = "Running", ModelRequests = 1, RequestInFlight = true };
         await checkpoint.SaveAsync(job, default);
@@ -145,7 +145,7 @@ public sealed class AiAudienceSectionCheckpointTests : IDisposable
                 ? new() { Sequence = payload.Sequence - 1, State = AiCheckpointAcknowledgement.CALL_LIMIT_REACHED }
                 : new() { Sequence = payload.Sequence, State = payload.Execution.State }
         };
-        var checkpoint = new AiRemoteCheckpoint(store, lease, transport) { IsAudienceSection = true };
+        var checkpoint = new AiRemoteCheckpoint(store, lease, transport) { RequiresConfirmedSettlement = true };
         job.ModelRequests++;
         job.RequestRetries++;
         job.ReservedTokens = 3000;
@@ -184,7 +184,7 @@ public sealed class AiAudienceSectionCheckpointTests : IDisposable
                 ? new() { Sequence = payload.Sequence - 1, State = AiCheckpointAcknowledgement.CALL_CAPACITY_BUSY }
                 : new() { Sequence = payload.Sequence, State = payload.Execution.State }
         };
-        var checkpoint = new AiRemoteCheckpoint(store, lease, transfer) { IsAudienceSection = true };
+        var checkpoint = new AiRemoteCheckpoint(store, lease, transfer) { RequiresConfirmedSettlement = true };
         var job = new AiAnalysisJob { Id = "section", State = "Running", ModelRequests = 1, RequestInFlight = true };
 
         await checkpoint.SaveAsync(job, default);

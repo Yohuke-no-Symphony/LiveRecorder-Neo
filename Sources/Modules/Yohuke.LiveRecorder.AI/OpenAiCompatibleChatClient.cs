@@ -10,7 +10,7 @@ namespace Yohuke.LiveRecorder.AI;
 
 /// <summary>支持 function calling 的有界 Chat Completions 客户端。</summary>
 [method: ActivatorUtilitiesConstructor]
-public sealed class OpenAiCompatibleChatClient(HttpClient http, TimeProvider timeProvider) : IAiChatClient
+public sealed class OpenAiCompatibleChatClient(HttpClient http, TimeProvider timeProvider) : IAiChatClient, IAiTextStreamingClient
 {
     private const int MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
     private const int MAX_ERROR_BYTES = 16 * 1024;
@@ -24,32 +24,10 @@ public sealed class OpenAiCompatibleChatClient(HttpClient http, TimeProvider tim
     public async Task<AiCompletion> CompleteAsync(AiSettings settings, string apiKey, JsonArray messages,
         JsonArray tools, int maxOutputTokens, CancellationToken cancellationToken)
     {
-        var payload = new JsonObject
-        {
-            ["model"] = settings.Model,
-            ["messages"] = messages.DeepClone(),
-            ["tools"] = tools.DeepClone(),
-            ["tool_choice"] = settings.Provider == "DeepSeek" && settings.ThinkingMode != "Disabled" ? "auto" : "required",
-            ["stream"] = false,
-            [settings.Provider == "OpenAI" ? "max_completion_tokens" : "max_tokens"] = maxOutputTokens
-        };
-        if (settings.Provider == "DeepSeek")
-        {
-            if (settings.ThinkingMode != "Default")
-            {
-                payload["thinking"] = new JsonObject { ["type"] = settings.ThinkingMode.ToLowerInvariant() };
-            }
-            if (settings.ThinkingMode != "Disabled" && settings.ReasoningEffort != "Default")
-            {
-                payload["reasoning_effort"] = settings.ReasoningEffort.ToLowerInvariant();
-            }
-        }
-        using var request = new HttpRequestMessage(HttpMethod.Post, AiAnalysisPolicy.Endpoint(settings.BaseUrl));
-        if (!string.IsNullOrWhiteSpace(apiKey))
-        {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
-        }
-        request.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+        var payload = Payload(settings, messages, maxOutputTokens, false);
+        payload["tools"] = tools.DeepClone();
+        payload["tool_choice"] = settings.Provider == "DeepSeek" && settings.ThinkingMode != "Disabled" ? "auto" : "required";
+        using var request = Request(settings, apiKey, payload);
         using var timeout = new AiRequestTimeout(timeProvider, settings.RequestTimeoutSeconds, cancellationToken);
         using var body = new MemoryStream();
         var responseLimit = Math.Min(MAX_RESPONSE_BYTES, Math.Max(262144L, (long)maxOutputTokens * 16 + 65536));
@@ -111,6 +89,82 @@ public sealed class OpenAiCompatibleChatClient(HttpClient http, TimeProvider tim
             cancellationToken.ThrowIfCancellationRequested();
             throw new AiProviderException("AI_RESPONSE_INVALID", true);
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<AiCompletion> StreamAsync(AiSettings settings, string apiKey, JsonArray messages, int maxOutputTokens,
+        Func<string, CancellationToken, Task> onDelta, CancellationToken cancellationToken)
+    {
+        var payload = Payload(settings, messages, maxOutputTokens, true);
+        if (settings.Provider == "OpenAI")
+        {
+            payload["stream_options"] = new JsonObject { ["include_usage"] = true };
+        }
+        using var request = Request(settings, apiKey, payload);
+        request.Headers.Accept.Add(new("text/event-stream"));
+        using var timeout = new AiRequestTimeout(timeProvider, settings.RequestTimeoutSeconds, cancellationToken);
+        try
+        {
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            timeout.RecordActivity();
+            if (!response.IsSuccessStatusCode)
+            {
+                var status = (int)response.StatusCode;
+                var code = await IsContextRejectionAsync(response, timeout, cancellationToken)
+                    ? "AI_CONTEXT_LENGTH_EXCEEDED" : $"AI_HTTP_{status}";
+                throw new AiProviderException(code, unknownOutcome: status is >= 500 and <= 599);
+            }
+            if (response.Content.Headers.ContentType?.MediaType != "text/event-stream")
+            {
+                throw new AiProviderException("AI_STREAM_UNAVAILABLE", true);
+            }
+            await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
+            var responseLimit = Math.Min(MAX_RESPONSE_BYTES, Math.Max(262144L, (long)maxOutputTokens * 128 + 65536));
+            return await new OpenAiTextStreamReader(responseLimit).ReadAsync(input, timeout, onDelta, cancellationToken);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new AiProviderException("AI_REQUEST_TIMEOUT", true);
+        }
+        catch (Exception error) when (error is IOException or HttpRequestException or JsonException or DecoderFallbackException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new AiProviderException("AI_RESPONSE_INTERRUPTED", true);
+        }
+    }
+
+    private static JsonObject Payload(AiSettings settings, JsonArray messages, int maxOutputTokens, bool stream)
+    {
+        var payload = new JsonObject
+        {
+            ["model"] = settings.Model,
+            ["messages"] = messages.DeepClone(),
+            ["stream"] = stream,
+            [settings.Provider == "OpenAI" ? "max_completion_tokens" : "max_tokens"] = maxOutputTokens
+        };
+        if (settings.Provider == "DeepSeek")
+        {
+            if (settings.ThinkingMode != "Default")
+            {
+                payload["thinking"] = new JsonObject { ["type"] = settings.ThinkingMode.ToLowerInvariant() };
+            }
+            if (settings.ThinkingMode != "Disabled" && settings.ReasoningEffort != "Default")
+            {
+                payload["reasoning_effort"] = settings.ReasoningEffort.ToLowerInvariant();
+            }
+        }
+        return payload;
+    }
+
+    private static HttpRequestMessage Request(AiSettings settings, string apiKey, JsonObject payload)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, AiAnalysisPolicy.Endpoint(settings.BaseUrl));
+        if (!string.IsNullOrWhiteSpace(apiKey))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+        }
+        request.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+        return request;
     }
 
     private static AiCompletion RecoverCompletedResponse(MemoryStream body, string code, CancellationToken callerToken)

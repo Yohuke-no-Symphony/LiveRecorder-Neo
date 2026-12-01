@@ -7,9 +7,6 @@ export const operationsPreferencesZh = {
   refresh: '刷新 AI 状态',
   findings: '偏好发现',
   limitations: '分析限制',
-  roomAliases: '证据中的房间代号',
-  alias: '房间代号',
-  roomAlias: '直播间 {number}',
   evidence: '证据 {count} 条',
   categories: {
     Room: '直播间偏好',
@@ -26,9 +23,6 @@ export const operationsPreferencesEn: MessageSchema<typeof operationsPreferences
   refresh: 'Refresh AI status',
   findings: 'Findings',
   limitations: 'Limitations',
-  roomAliases: 'Room labels used in evidence',
-  alias: 'Room label',
-  roomAlias: 'Room {number}',
   evidence: '{count} evidence items',
   categories: {
     Room: 'Room preferences',
@@ -45,9 +39,6 @@ export const operationsPreferencesJa: MessageSchema<typeof operationsPreferences
   refresh: 'AI の状態を更新',
   findings: '視聴傾向',
   limitations: '分析の制約',
-  roomAliases: '根拠で使用したルーム名',
-  alias: 'ルームの呼称',
-  roomAlias: 'ルーム {number}',
   evidence: '根拠 {count} 件',
   categories: {
     Room: 'ルームの傾向',

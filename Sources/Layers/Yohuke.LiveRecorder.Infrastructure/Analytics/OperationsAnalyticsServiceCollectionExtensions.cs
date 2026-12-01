@@ -45,6 +45,11 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<OperationsAnalyticsReportService>(),
             provider.GetRequiredService<OperationsAnalyticsIndexStore>(),
             provider.GetRequiredService<ILogger<OperationsAnalyticsRankingService>>()));
+        services.AddSingleton(provider => new OperationsQuestionService(
+            provider.GetRequiredService<IMongoContext>(), provider.GetRequiredService<IAppPaths>(),
+            provider.GetRequiredService<ISettingsStore>(), provider.GetRequiredService<OperationsAnalyticsReportService>(),
+            provider.GetRequiredService<OperationsAudienceArchiveReader>(), provider.GetRequiredService<OperationsAnalyticsRankingService>(),
+            provider.GetRequiredService<TimeProvider>()));
         services.AddSingleton(provider => new OperationsAudiencePreferencesService(
             provider.GetRequiredService<IMongoContext>(),
             provider.GetRequiredService<IAppPaths>(),

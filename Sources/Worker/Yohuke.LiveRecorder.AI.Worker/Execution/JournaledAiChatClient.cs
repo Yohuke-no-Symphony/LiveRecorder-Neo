@@ -8,11 +8,28 @@ using Yohuke.LiveRecorder.Transcoding.Contracts;
 namespace Yohuke.LiveRecorder.AI.Worker.Execution;
 
 internal sealed class JournaledAiChatClient(IAiChatClient client, AiCheckpointStore store, AiExecutionLease lease,
-    Action? checkCapacity = null, bool audienceSection = false) : IAiChatClient
+    Action? checkCapacity = null, bool audienceSection = false) : IAiChatClient, IAiTextStreamingClient
 {
     /// <inheritdoc />
-    public async Task<AiCompletion> CompleteAsync(AiSettings settings, string apiKey, JsonArray messages,
-        JsonArray tools, int maxOutputTokens, CancellationToken cancellationToken)
+    public Task<AiCompletion> CompleteAsync(AiSettings settings, string apiKey, JsonArray messages,
+        JsonArray tools, int maxOutputTokens, CancellationToken cancellationToken) =>
+        SendAsync(settings, messages, tools, maxOutputTokens, null,
+            () => client.CompleteAsync(settings, apiKey, messages, tools, maxOutputTokens, cancellationToken), cancellationToken);
+
+    /// <inheritdoc />
+    public Task<AiCompletion> StreamAsync(AiSettings settings, string apiKey, JsonArray messages, int maxOutputTokens,
+        Func<string, CancellationToken, Task> onDelta, CancellationToken cancellationToken)
+    {
+        if (client is not IAiTextStreamingClient streaming)
+        {
+            throw new AiProviderException("AI_STREAM_UNAVAILABLE");
+        }
+        return SendAsync(settings, messages, null, maxOutputTokens, onDelta,
+            () => streaming.StreamAsync(settings, apiKey, messages, maxOutputTokens, onDelta, cancellationToken), cancellationToken);
+    }
+
+    private async Task<AiCompletion> SendAsync(AiSettings settings, JsonArray messages, JsonArray? tools, int maxOutputTokens,
+        Func<string, CancellationToken, Task>? replayDelta, Func<Task<AiCompletion>> dispatch, CancellationToken cancellationToken)
     {
         var snapshot = store.Read();
         var journal = snapshot.Journal ?? throw new InvalidOperationException("No durable AI request reservation exists.");
@@ -31,7 +48,12 @@ internal sealed class JournaledAiChatClient(IAiChatClient client, AiCheckpointSt
             if (!journal.Applied && journal.HasKnownResponse && journal.RequestFingerprint == fingerprint)
             {
                 store.Update(value => value.Journal!.Returned = true);
-                return KnownResponse(journal);
+                var known = KnownResponse(journal);
+                if (replayDelta is not null && known.Message["content"] is JsonValue value && value.TryGetValue<string>(out var text))
+                {
+                    await replayDelta(text, cancellationToken);
+                }
+                return known;
             }
             if (journal.HasKnownResponse && !journal.Applied && journal.RequestFingerprint != fingerprint)
             {
@@ -53,7 +75,7 @@ internal sealed class JournaledAiChatClient(IAiChatClient client, AiCheckpointSt
         });
         try
         {
-            var response = await client.CompleteAsync(settings, apiKey, messages, tools, maxOutputTokens, cancellationToken);
+            var response = await dispatch();
             store.Update(value =>
             {
                 value.Journal!.Completion = response;

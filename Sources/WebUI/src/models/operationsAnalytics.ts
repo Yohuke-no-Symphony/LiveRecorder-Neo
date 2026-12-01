@@ -279,6 +279,31 @@ export interface OperationsAnalyticsCombinations
   total: number
 }
 
+export interface OperationsAnalyticsMultiRoomSharesQuery
+{
+  requiredRoomIds: string[]
+  minRooms?: number
+  maxRooms?: number
+  minRevenue?: number
+  minInteractions?: number
+}
+
+export interface OperationsAnalyticsMultiRoomShare
+{
+  roomId: string
+  users: number
+  userShare: number | null
+  observedAmount: number
+  revenueShare: number | null
+}
+
+export interface OperationsAnalyticsMultiRoomShares
+{
+  matchingUsers: number
+  observedAmount: number
+  rooms: OperationsAnalyticsMultiRoomShare[]
+}
+
 export interface OperationsAnalyticsUserRoom
 {
   roomId: string

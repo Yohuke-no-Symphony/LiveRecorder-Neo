@@ -92,6 +92,47 @@ internal sealed class OperationsAnalyticsRankings
         return new(items.ToArray(), query.Page, PAGE_SIZE, total, percentiles) { ValueInsights = valueInsights };
     }
 
+    internal OperationsAnalyticsMultiRoomShares ReadMultiRoomShares(OperationsAnalyticsMultiRoomSharesQuery query,
+        IReadOnlyList<string> roomIds, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var required = query.RequiredRoomIds.ToHashSet(StringComparer.Ordinal);
+        var roomTotals = roomIds.ToDictionary(id => id, _ => (Users: 0L, ObservedAmount: 0m), StringComparer.Ordinal);
+        var minimumRooms = Math.Max(query.MinRooms, required.Count);
+        var matchingUsers = 0L;
+        var observedAmount = 0m;
+        foreach (var user in orders[OperationsAnalyticsRankingQuery.ROOMS])
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (user.RoomCount < minimumRooms)
+            {
+                break;
+            }
+            if (user.RoomCount > query.MaxRooms || user.ObservedAmount < query.MinRevenue ||
+                user.InteractionCount < query.MinInteractions ||
+                required.Count > 0 && user.Rooms.Count(room => required.Contains(room.RoomId)) != required.Count)
+            {
+                continue;
+            }
+
+            matchingUsers++;
+            observedAmount += user.ObservedAmount;
+            foreach (var room in user.Rooms)
+            {
+                var previous = roomTotals[room.RoomId];
+                roomTotals[room.RoomId] = (previous.Users + 1, previous.ObservedAmount + room.ObservedAmount);
+            }
+        }
+
+        var rooms = roomIds.Select(id =>
+        {
+            var room = roomTotals[id];
+            return new OperationsAnalyticsMultiRoomShare(id, room.Users, matchingUsers > 0 ? (decimal)room.Users / matchingUsers : null,
+                room.ObservedAmount, observedAmount > 0 ? room.ObservedAmount / observedAmount : null);
+        }).ToArray();
+        return new(matchingUsers, observedAmount, rooms);
+    }
+
     private static long Interactions(OperationsAnalyticsMetrics metrics) =>
         checked(metrics.DanmuCount + metrics.GiftCount + metrics.SuperChatCount + metrics.GuardCount + metrics.RedPocketCount);
 

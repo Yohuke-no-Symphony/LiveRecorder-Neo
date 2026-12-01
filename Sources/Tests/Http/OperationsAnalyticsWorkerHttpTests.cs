@@ -35,7 +35,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
         var active = await SeedAsync(fixture, closed: false, roomId: 456);
         var (worker, secret) = await CreateWorkerAsync(fixture);
         var settingsPath = Path.Combine(fixture.DirectoryPath, "analytics-worker.json");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(150));
         using (var settings = new WorkerSettingsStore(settingsPath, "Analytics"))
         {
             await settings.SaveAsync(new()
@@ -148,11 +148,16 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             Assert.Equal(HttpStatusCode.BadRequest, personalRanking.StatusCode);
 
             await OperationsAudiencePreferencesHttpVerifier.VerifyAsync(fixture, ports.ControlPort, reportPath, personalPath, timeout.Token);
+            var savedTurn = await OperationsQuestionHttpVerifier.VerifyAsync(fixture, ports.ControlPort, reportPath, timeout.Token);
 
             await File.AppendAllTextAsync(ArchivePath(fixture, historical), "\n", timeout.Token);
             var stale = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsReportStatus>(reportPath, timeout.Token))!;
             Assert.Equal("Stale", stale.Status);
             Assert.Null(stale.Report);
+            using var staleTurn = await fixture.Admin.Client.GetAsync(savedTurn, timeout.Token);
+            Assert.Equal(HttpStatusCode.Conflict, staleTurn.StatusCode);
+            using var historicalTurn = await fixture.Admin.Client.GetAsync(savedTurn + "?snapshot=true", timeout.Token);
+            Assert.Equal(HttpStatusCode.OK, historicalTurn.StatusCode);
             using var staleLookup = await fixture.Admin.SendAsync(HttpMethod.Post, reportPath + "/users/lookup", new { uid = "42" });
             Assert.Equal(HttpStatusCode.Conflict, staleLookup.StatusCode);
             using var staleRanking = await fixture.Admin.Client.GetAsync(rankingPath, timeout.Token);

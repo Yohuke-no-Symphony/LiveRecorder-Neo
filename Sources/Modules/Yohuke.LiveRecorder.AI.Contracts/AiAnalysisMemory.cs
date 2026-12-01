@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Yohuke.LiveRecorder.AI.Contracts;
 
 namespace Yohuke.LiveRecorder.Domain;
 
@@ -25,4 +26,7 @@ public sealed class AiAnalysisMemory
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AiAudienceSectionMemory? AudienceSection { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OperationsQuestionMemory? OperationsQuestion { get; set; }
 }

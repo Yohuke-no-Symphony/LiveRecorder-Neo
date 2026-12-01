@@ -27,7 +27,7 @@ const roomNames = ['白鹭直播间主持人', '春山直播间主持人', '夏�
 const roomIdentity = (id: string) => ({ name: roomNames[Number(id)]! })
 const global = { plugins: [i18n, createVuetify()], stubs: {
   OperationsChartCard: true, ContentCard: true, OperationsDataTable: true,
-  OperationsMetricsBreakdown: true, OperationsSummaryCards: true,
+  OperationsMetricsBreakdown: true, OperationsSummaryCards: true, OperationsMultiRoomShares: true,
 } }
 
 function report(dates: string[], roomCount = 1): OperationsAnalyticsReport

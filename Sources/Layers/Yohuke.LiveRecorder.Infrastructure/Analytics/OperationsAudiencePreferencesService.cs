@@ -48,7 +48,7 @@ public sealed class OperationsAudiencePreferencesService
         var subject = ResolveSubject(report.Query.Uid, uid, allowLegacyUser: true);
         var job = await Jobs.Find(Owned(reportId, ownerId) & Builders<AiAnalysisJob>.Filter.Eq(value => value.AudienceUid, subject))
             .SortByDescending(value => value.CreatedAtUtc).ThenByDescending(value => value.Id).FirstOrDefaultAsync(cancellationToken);
-        return await ViewAsync(job, cancellationToken);
+        return await ViewAsync(report, job, cancellationToken);
     }
 
     /// <summary>读取某个确属发起账号和报表的任务。</summary>
@@ -61,7 +61,7 @@ public sealed class OperationsAudiencePreferencesService
         {
             throw AiErrors.CreateException("AI_JOB_NOT_FOUND", 404);
         }
-        return await ViewAsync(job, cancellationToken);
+        return await ViewAsync(report, job, cancellationToken);
     }
 
     /// <summary>准备有限证据并在 AI 共享调度队列中创建受众偏好任务。</summary>
@@ -82,7 +82,7 @@ public sealed class OperationsAudiencePreferencesService
         var existing = await Jobs.Find(value => value.ActiveKey == activeKey).FirstOrDefaultAsync(cancellationToken);
         if (existing is not null)
         {
-            return await ViewAsync(existing, cancellationToken);
+            return await ViewAsync(report, existing, cancellationToken);
         }
         var locale = language is "zh-CN" or "en-US" or "ja-JP" ? language : "zh-CN";
         var identity = AiArchiveDataSource.Identity(report.Fingerprint, settings,
@@ -91,7 +91,7 @@ public sealed class OperationsAudiencePreferencesService
                 value.AudienceUid == subject && value.Identity == identity && value.State == "Completed"))
                 .SortByDescending(value => value.CreatedAtUtc).FirstOrDefaultAsync(cancellationToken) is { } saved)
         {
-            return await ViewAsync(saved, cancellationToken);
+            return await ViewAsync(report, saved, cancellationToken);
         }
 
         var preparationStartedAt = timeProvider.GetUtcNow().UtcDateTime;
@@ -129,7 +129,7 @@ public sealed class OperationsAudiencePreferencesService
             job = await Jobs.Find(value => value.ActiveKey == activeKey).FirstOrDefaultAsync(cancellationToken)
                 ?? throw AiErrors.CreateException("AI_JOB_CONFLICT", 409);
         }
-        return await ViewAsync(job, cancellationToken);
+        return await ViewAsync(report, job, cancellationToken);
     }
 
     /// <summary>取消发起账号的任务，租约续期将通知独立节点停止执行。</summary>
@@ -168,7 +168,7 @@ public sealed class OperationsAudiencePreferencesService
         CancellationToken cancellationToken)
     {
         var input = await ReadFixedReportInputAsync(job, cancellationToken);
-        if (input is null || sessionInspection is null || job.AudienceParentId is not { } parentId ||
+        if (input is null || sessionInspection is null || InspectionScope(job) is not { } parentId ||
             job.AudienceInput?.ArchiveSources is not { } sources)
         {
             return new() { Error = "AI_SOURCE_UNAVAILABLE" };
@@ -181,10 +181,12 @@ public sealed class OperationsAudiencePreferencesService
     internal async Task<bool> IsHotspotRevisionCurrentAsync(AiAnalysisJob job, string revision, CancellationToken cancellationToken)
     {
         var input = await ReadFixedReportInputAsync(job, cancellationToken);
-        return input is not null && sessionInspection is not null && job.AudienceParentId is { } parentId &&
+        return input is not null && sessionInspection is not null && InspectionScope(job) is { } parentId &&
             job.AudienceInput?.ArchiveSources is { } sources &&
             await sessionInspection.IsCurrentHotspotRevisionAsync(parentId, input, sources, job.AudienceUid, revision, cancellationToken);
     }
+
+    private static string? InspectionScope(AiAnalysisJob job) => job.Purpose == AiJobPurposes.OPERATIONS_QUESTION ? job.Id : job.AudienceParentId;
 
     internal async Task<bool> CanViewSessionAnalyticsAsync(string ownerId, CancellationToken cancellationToken)
     {
@@ -210,7 +212,8 @@ public sealed class OperationsAudiencePreferencesService
         ? ActiveKey(job.OwnerId, job.OperationsReportId ?? "", job.AudienceUid)
         : AiJobPurposes.AUDIENCE_PREFERENCES + ":Part:" + job.Id;
 
-    private async Task<AiAudiencePreferencesStatus> ViewAsync(AiAnalysisJob? job, CancellationToken cancellationToken)
+    private async Task<AiAudiencePreferencesStatus> ViewAsync(OperationsAnalyticsReport report, AiAnalysisJob? job,
+        CancellationToken cancellationToken)
     {
         var settings = (await settingsStore.GetAsync(cancellationToken)).Ai;
         var seenAfter = timeProvider.GetUtcNow().UtcDateTime.AddSeconds(-30);
@@ -224,7 +227,10 @@ public sealed class OperationsAudiencePreferencesService
         var identifiers = result?.Findings.SelectMany(finding => finding.EvidenceIds).ToHashSet(StringComparer.Ordinal);
         var evidence = identifiers is null ? null : job!.AudienceInput?.Evidence.Concat(job.AudienceResultEvidence)
             .Where(item => identifiers.Contains(item.Id)).ToArray();
-        return new(settings.Enabled, available, summary, result, evidence);
+        return new(settings.Enabled, available, summary, result, evidence)
+        {
+            RoomAliases = job?.AudienceInput is { } input ? OperationsAnalyticsAiEvidenceMetrics.DisplayRoomAliases(report, input.Language) : []
+        };
     }
 
     private async Task<AiAnalysisJob> RequireJobAsync(string reportId, string ownerId, string id, CancellationToken cancellationToken) =>

@@ -29,6 +29,17 @@ internal sealed class AiExecutionTransport : IAiExecutionTransport, IDisposable
     public Task<AiSessionInspectionPage> ReadSessionInspectionAsync(AiAssignment assignment, AiSessionInspectionQuery query, CancellationToken cancellationToken) =>
         PostAsync<AiSessionInspectionQuery, AiSessionInspectionPage>(assignment, "session-inspection", query, cancellationToken, waitForProjection: true);
 
+    public Task<OperationsQuestionToolPage> ReadOperationsStatisticsAsync(AiAssignment assignment, OperationsQuestionAnalyticsQuery query,
+        CancellationToken cancellationToken) =>
+        PostAsync<OperationsQuestionAnalyticsQuery, OperationsQuestionToolPage>(assignment, "operations-statistics", query, cancellationToken,
+            waitForProjection: true);
+
+    public Task PublishOperationsActivityAsync(AiAssignment assignment, OperationsQuestionActivity activity, CancellationToken cancellationToken) =>
+        PostAsync<OperationsQuestionActivity, AiCheckpointAcknowledgement>(assignment, "operations-activity", activity, cancellationToken);
+
+    public Task AppendOperationsAnswerAsync(AiAssignment assignment, OperationsQuestionDelta delta, CancellationToken cancellationToken) =>
+        PostAsync<OperationsQuestionDelta, AiCheckpointAcknowledgement>(assignment, "answer-delta", delta, cancellationToken);
+
     public Task<AiCheckpointAcknowledgement> CheckpointAsync(AiAssignment assignment, AiExecutionCheckpoint payload, CancellationToken cancellationToken) =>
         PostAsync<AiExecutionCheckpoint, AiCheckpointAcknowledgement>(assignment, "checkpoint", payload, cancellationToken);
 

@@ -432,7 +432,7 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             }, cancellationToken);
     }
 
-    private static async Task<Task> StartWorkerAsync(HttpServerFixture fixture, int port, TranscodeWorker worker, string secret,
+    internal static async Task<Task> StartWorkerAsync(HttpServerFixture fixture, int port, TranscodeWorker worker, string secret,
         WorkerSettingsStore settings, ConcurrentQueue<string> logs,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond, CancellationToken cancellationToken)
     {
@@ -446,7 +446,7 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             providerHandlerFactory: () => new AiWorkerTestHttpHandler(respond: respond)).RunAsync(cancellationToken);
     }
 
-    private static async Task StopWorkerAsync(CancellationTokenSource lifetime, Task runtime)
+    internal static async Task StopWorkerAsync(CancellationTokenSource lifetime, Task runtime)
     {
         await lifetime.CancelAsync();
         try
@@ -472,7 +472,7 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         }
     }
 
-    private static async Task<(TranscodeWorker Worker, string Secret)> CreateWorkerAsync(HttpServerFixture fixture, string name,
+    internal static async Task<(TranscodeWorker Worker, string Secret)> CreateWorkerAsync(HttpServerFixture fixture, string name,
         CancellationToken cancellationToken)
     {
         var service = fixture.App.Services.GetRequiredService<TranscodeWorkerService>();

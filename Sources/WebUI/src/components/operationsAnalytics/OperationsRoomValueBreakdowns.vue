@@ -46,14 +46,15 @@ const views = computed(() =>
       roomId: room.roomId, total: room.observedRevenue, values: REVENUE_COHORTS.map(cohort => room.revenueByCohort[cohort]),
     })))
 
+  const { primary, info, warning } = colors.value
   const category = breakdown(t('operationsAnalytics.insights.roomCategoryComposition'),
     ['superChat', 'gifts', 'guard'].map(kind => t('views.common.' + kind)), props.report.rooms.map(({ roomId, metrics }) => ({
       roomId, total: metrics.observedAmount, values: [metrics.superChatAmount, metrics.giftAmount, metrics.guardAmount],
-    })))
+    })), [primary!, info!, warning!])
   return [category, revenue]
 })
 
-function breakdown(title: string, labels: string[], groups: BreakdownGroup[]): BreakdownView
+function breakdown(title: string, labels: string[], groups: BreakdownGroup[], seriesColors = palette.value): BreakdownView
 {
   const totalLabel = t('operationsAnalytics.observedRevenue')
   const withShare = (value: number, total: number) => `${formatMoney(value)} · ${formatShare(value, total)}`
@@ -71,7 +72,7 @@ function breakdown(title: string, labels: string[], groups: BreakdownGroup[]): B
   return {
     ...view,
     option: {
-      animation: false, color: palette.value, legend: legend.value,
+      animation: false, color: seriesColors, legend: legend.value,
       grid: { ...reportChartGrid(12), left: 126, right: zoom ? 28 : 12 },
       tooltip: analyticsChartTooltip<{ dataIndex: number; seriesIndex: number }>(event =>
       {
@@ -82,7 +83,7 @@ function breakdown(title: string, labels: string[], groups: BreakdownGroup[]): B
           rows: [
             { label: totalLabel, value: formatMoney(group.total) },
             ...labels.map((label, index) => ({ label, value: formatMoney(group.values[index]!),
-              share: formatShare(group.values[index]!, group.total), color: palette.value[index], emphasized: index === event.seriesIndex })),
+              share: formatShare(group.values[index]!, group.total), color: seriesColors[index], emphasized: index === event.seriesIndex })),
           ],
         }
       }, { trigger: 'item' }),

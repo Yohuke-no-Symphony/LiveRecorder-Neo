@@ -10,7 +10,9 @@
       <summary>{{ t('operationsAnalytics.table') }}</summary>
       <OperationsDataTable v-if="opened" :label="title" :headers="headers" :rows="rows" :text-columns="textColumns"/>
     </details>
-    <p v-else class="text-body-2 text-medium-emphasis">{{ t('operationsAnalytics.noValues') }}</p>
+    <slot v-else name="empty">
+      <p class="text-body-2 text-medium-emphasis">{{ t('operationsAnalytics.noValues') }}</p>
+    </slot>
   </ContentCard>
 </template>
 

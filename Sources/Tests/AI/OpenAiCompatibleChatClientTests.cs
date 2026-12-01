@@ -1,4 +1,6 @@
+using System.IO.Pipelines;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json.Nodes;
 using Yohuke.LiveRecorder.Domain;
@@ -224,6 +226,67 @@ public sealed class OpenAiCompatibleChatClientTests
         Assert.False(error.UnknownOutcome);
         Assert.DoesNotContain("private-detail", error.ToString());
     }
+
+    [Fact]
+    public async Task PublishesOnlyTextBeforeStreamEndsAndReadsFinalUsage()
+    {
+        var pipe = new Pipe();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var http = new HttpClient(new AiTestHttpHandler(async request =>
+        {
+            var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(timeout.Token))!;
+            Assert.True(body["stream"]!.GetValue<bool>());
+            Assert.True(body["stream_options"]!["include_usage"]!.GetValue<bool>());
+            Assert.Null(body["tools"]);
+            return StreamResponse(pipe.Reader.AsStream());
+        }));
+        var received = new List<string>();
+        var first = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new OpenAiCompatibleChatClient(http).StreamAsync(new() { Provider = "OpenAI", BaseUrl = "http://localhost/v1" }, "", new(),
+            512, (delta, _) =>
+            {
+                received.Add(delta);
+                first.TrySetResult(delta);
+                return Task.CompletedTask;
+            }, timeout.Token);
+        var opening = Encoding.UTF8.GetBytes("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"private\",\"content\":\"先读\"}}]}\r\n\r\n");
+        var split = Array.IndexOf(opening, Encoding.UTF8.GetBytes("先")[0]) + 1;
+        await pipe.Writer.WriteAsync(opening.AsMemory(0, split), timeout.Token);
+        await pipe.Writer.WriteAsync(opening.AsMemory(split), timeout.Token);
+        Assert.Equal("先读", await first.Task.WaitAsync(timeout.Token));
+        Assert.False(response.IsCompleted);
+
+        await pipe.Writer.WriteAsync("data: {\"choices\":[{\"delta\":{\"content\":\" report\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n"u8.ToArray(), timeout.Token);
+        await pipe.Writer.CompleteAsync();
+        var result = await response;
+        Assert.Equal(new[] { "先读", " report" }, received);
+        Assert.Equal("先读 report", result.Message["content"]!.GetValue<string>());
+        Assert.Null(result.Message["reasoning_content"]);
+        Assert.Equal(12, result.PromptTokens);
+        Assert.Equal(5, result.CompletionTokens);
+    }
+
+    [Fact]
+    public async Task InterruptedStreamKeepsItsDraftAndCannotBeAutomaticallyRetried()
+    {
+        using var http = new HttpClient(new AiTestHttpHandler(_ => Task.FromResult(StreamResponse(new MemoryStream(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"draft\"}}]}\n\n"u8.ToArray())))));
+        var received = new List<string>();
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => new OpenAiCompatibleChatClient(http)
+            .StreamAsync(new() { BaseUrl = "http://localhost/v1" }, "", new(), 512, (delta, _) =>
+            {
+                received.Add(delta);
+                return Task.CompletedTask;
+            }, CancellationToken.None));
+        Assert.Equal("AI_RESPONSE_INTERRUPTED", error.Code);
+        Assert.True(error.UnknownOutcome);
+        Assert.Equal("draft", Assert.Single(received));
+    }
+
+    private static HttpResponseMessage StreamResponse(Stream stream) => new(HttpStatusCode.OK)
+    {
+        Content = new StreamContent(stream) { Headers = { ContentType = new MediaTypeHeaderValue("text/event-stream") } }
+    };
 
     private static HttpResponseMessage Response(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 }

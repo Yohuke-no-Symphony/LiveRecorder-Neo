@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Yohuke.LiveRecorder.AI.Contracts;
 using Yohuke.LiveRecorder.Analytics.Contracts;
+using Yohuke.LiveRecorder.Application.AI;
 using Yohuke.LiveRecorder.Infrastructure.Files;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
@@ -26,6 +27,9 @@ internal static class OperationsAnalyticsAiEvidenceMetrics
         return report.Query.RoomIds.Select((roomId, index) => (RoomId: roomId, Alias: prefix + (index + 1).ToString(CultureInfo.InvariantCulture)))
             .ToDictionary(room => room.RoomId, room => room.Alias, StringComparer.Ordinal);
     }
+
+    internal static IReadOnlyList<OperationsAiRoomAlias> DisplayRoomAliases(OperationsAnalyticsReport report, string language) =>
+        RoomAliases(report, language).Select(pair => new OperationsAiRoomAlias(pair.Value, pair.Key)).ToArray();
 
     internal static List<AiAudienceEvidence> Build(OperationsAnalyticsReport report, OperationsAnalyticsUserDetail? user,
         OperationsAnalyticsCombination[] combinations, IReadOnlyDictionary<string, string> aliases, string language,

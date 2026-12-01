@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Yohuke.LiveRecorder.AI.Contracts;
 
 namespace Yohuke.LiveRecorder.Domain;
@@ -18,4 +19,7 @@ public sealed class AiAnalysisResult
     public List<AiTopic> Topics { get; set; } = [];
     public List<AiLiveMarkerDraft> LiveMarkers { get; set; } = [];
     public AiAudiencePreferencesResult? AudiencePreferences { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OperationsQuestionAnswer? OperationsAnswer { get; set; }
 }

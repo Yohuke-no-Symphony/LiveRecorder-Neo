@@ -1,7 +1,7 @@
 import type { TaskStage } from './taskHistory'
 
 export type AiJobState = 'Queued' | 'Running' | 'Completed' | 'Partial' | 'Cancelled' | 'Interrupted' | 'Failed'
-export type AiJobPurpose = 'Analysis' | 'LiveMarkers' | 'AudiencePreferences'
+export type AiJobPurpose = 'Analysis' | 'LiveMarkers' | 'AudiencePreferences' | 'OperationsQuestionAnswer'
 
 export interface AiEvidence
 {

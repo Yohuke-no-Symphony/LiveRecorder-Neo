@@ -180,7 +180,7 @@ public sealed class OperationsAnalyticsReportService
     }
 
     internal async Task RequireVersionAsync(string id, string ownerId, string fingerprint, CancellationToken cancellationToken,
-        string? artifactSha256, string? audienceUid)
+        string? artifactSha256, string? audienceUid, bool verifyArchiveScope = true)
     {
         var job = await RequireOwnedAsync(id, ownerId, cancellationToken);
         if (job.State != "Completed" || job.Fingerprint != fingerprint ||
@@ -189,7 +189,10 @@ public sealed class OperationsAnalyticsReportService
         {
             throw new InfrastructureException(MessageCode.OPERATIONS_ANALYTICS_REPORT_STALE, 409);
         }
-        await RequireCurrentScopeAsync(job, cancellationToken);
+        if (verifyArchiveScope)
+        {
+            await RequireCurrentScopeAsync(job, cancellationToken);
+        }
     }
 
     internal async Task<OperationsAnalyticsUserArtifact?> ReadUserAsync(OperationsAnalyticsJob job, string uid,

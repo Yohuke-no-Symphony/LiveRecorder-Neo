@@ -1,6 +1,7 @@
 import { query, request } from './APIBase'
 import type {
-  OperationsAnalyticsCombinations, OperationsAnalyticsHistoryPage, OperationsAnalyticsPreset, OperationsAnalyticsPresetRequest,
+  OperationsAnalyticsCombinations, OperationsAnalyticsHistoryPage, OperationsAnalyticsMultiRoomShares,
+  OperationsAnalyticsMultiRoomSharesQuery, OperationsAnalyticsPreset, OperationsAnalyticsPresetRequest,
   OperationsAnalyticsPresets, OperationsAnalyticsQuery, OperationsAnalyticsRankingPage, OperationsAnalyticsRankingQuery,
   OperationsAnalyticsReportStatus, OperationsAnalyticsReportType, OperationsAnalyticsRooms, OperationsAnalyticsUserDetail,
 } from '@/models/operationsAnalytics'
@@ -27,6 +28,10 @@ export const OperationsAnalyticsAPI = {
     request<OperationsAnalyticsReportStatus>(reportPath(id) + query({ snapshot: true }), { signal }),
   combinations: (id: string, page: number, signal?: AbortSignal) =>
     request<OperationsAnalyticsCombinations>(reportPath(id) + '/combinations' + query({ page, snapshot: true }), { signal }),
+  multiRoomShares: (id: string, filters: OperationsAnalyticsMultiRoomSharesQuery, signal?: AbortSignal) =>
+    request<OperationsAnalyticsMultiRoomShares>(reportPath(id) + '/multi-room-shares' + query({ snapshot: true }), {
+      method: 'POST', body: JSON.stringify(filters), signal,
+    }),
   lookup: (id: string, uid: string, signal?: AbortSignal) =>
     request<OperationsAnalyticsUserDetail | null | undefined>(reportPath(id) + '/users/lookup' + query({ snapshot: true }), {
       method: 'POST', body: JSON.stringify({ uid }), signal,

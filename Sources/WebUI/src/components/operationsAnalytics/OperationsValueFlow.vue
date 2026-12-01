@@ -1,6 +1,7 @@
 <template>
   <div class="operations-value-flow">
     <OperationsRevenueFlow :report="report" :room-identity="roomIdentity"/>
+    <OperationsMultiRoomShares v-if="multipleRooms" :report="report" :room-identity="roomIdentity" @stale="emit('stale')"/>
     <OperationsValueInsights :report="report" :insights="valueInsights" :loading="valueInsightsLoading"/>
     <template v-if="report.activityInsights">
       <OperationsCohortPayments :cohorts="report.activityInsights.stickinessPayments"/>
@@ -23,6 +24,7 @@ import type { OperationsAnalyticsReport, OperationsAnalyticsValueInsights } from
 import { formatNumber } from '@/utilities/format'
 import OperationsChartCard from './OperationsChartCard.vue'
 import OperationsCohortPayments from './OperationsCohortPayments.vue'
+import OperationsMultiRoomShares from './OperationsMultiRoomShares.vue'
 import OperationsRevenueFlow from './OperationsRevenueFlow.vue'
 import OperationsRoomValueBreakdowns from './OperationsRoomValueBreakdowns.vue'
 import OperationsValueInsights from './OperationsValueInsights.vue'
@@ -46,6 +48,7 @@ const props = defineProps<{
   valueInsights?: OperationsAnalyticsValueInsights | null
   valueInsightsLoading?: boolean
 }>()
+const emit = defineEmits<{ stale: [] }>()
 const { t, locale } = useI18n()
 const { axes, colors, legend, palette } = useReportChartStyle()
 const multipleRooms = computed(() => props.report.query.roomIds.length > 1)

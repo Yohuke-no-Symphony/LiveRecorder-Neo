@@ -14,7 +14,7 @@
   <section id="operations-value-flow" class="operations-section" tabindex="-1"
            :aria-label="t('operationsAnalytics.sections.valueFlow')">
     <OperationsValueFlow :report="report" :room-identity="roomIdentity" :value-insights="valueInsights"
-                         :value-insights-loading="valueInsights === undefined"/>
+                         :value-insights-loading="valueInsights === undefined" @stale="emit('stale')"/>
   </section>
   <section id="operations-users" class="operations-section" tabindex="-1"
            :aria-label="t('operationsAnalytics.sections.users')">

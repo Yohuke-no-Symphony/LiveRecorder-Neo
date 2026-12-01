@@ -174,11 +174,12 @@ public sealed class OperationsAnalyticsHistoryService
         Builders<OperationsAnalyticsJob>.Filter.Where(job => job.Kind == OperationsAnalyticsAssignment.BUILD_REPORT && job.OwnerId == ownerId);
 
     private static FilterDefinition<AiAnalysisJob> Linked(string ownerId, string[] ids) =>
-        Builders<AiAnalysisJob>.Filter.Where(job => job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES && job.OwnerId == ownerId &&
+        Builders<AiAnalysisJob>.Filter.Where(job => (job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES ||
+                job.Purpose == AiJobPurposes.OPERATIONS_QUESTION) && job.OwnerId == ownerId &&
             job.OperationsReportId != null && ids.Contains(job.OperationsReportId));
 
     private static FilterDefinition<AiAnalysisJob> ActiveAiJobs() =>
-        Builders<AiAnalysisJob>.Filter.Where(job => job.State == "Queued" || job.State == "Running");
+        Builders<AiAnalysisJob>.Filter.Where(job => job.State == "Queued" || job.State == "Running" || job.State == "AwaitingReply");
 
     private static bool IsTerminal(string state) => state is "Completed" or "Empty" or "Failed" or "Stale";
 }

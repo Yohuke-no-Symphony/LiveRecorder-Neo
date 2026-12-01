@@ -8,14 +8,15 @@ internal sealed class AiProviderRequests(IAiChatClient client, TimeProvider time
 {
     internal async Task<AiCompletion> CompleteAsync(AiAnalysisJob job, string apiKey, JsonArray messages, JsonArray tools,
         int estimatedInput, AiAnalysisMemory memory, IAiRunCheckpoint checkpoint, CancellationToken cancellationToken,
-        bool singleRequestScope = false, bool settleWithTurn = false)
+        bool singleRequestScope = false, bool settleWithTurn = false,
+        Func<int, CancellationToken, Task<AiCompletion>>? stream = null)
     {
         var retries = 0;
         var retriesBeforeRecovery = singleRequestScope ? job.RequestRetries : 0;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (ReachedLimit(job))
+            if (ReachedModelLimit(job) || stream is null && ReachedToolLimit(job))
             {
                 throw new AiProviderException("AI_CALL_LIMIT_REACHED");
             }
@@ -45,7 +46,9 @@ internal sealed class AiProviderRequests(IAiChatClient client, TimeProvider time
             AiCompletion completion;
             try
             {
-                completion = await client.CompleteAsync(job.Settings, apiKey, messages, tools, outputLimit, cancellationToken);
+                completion = await (stream is null
+                    ? client.CompleteAsync(job.Settings, apiKey, messages, tools, outputLimit, cancellationToken)
+                    : stream(outputLimit, cancellationToken));
             }
             catch (AiProviderException error)
             {
@@ -83,7 +86,12 @@ internal sealed class AiProviderRequests(IAiChatClient client, TimeProvider time
     }
 
     internal static bool ReachedLimit(AiAnalysisJob job) =>
-        job.Settings.MaxModelRequests != 0 && job.ModelRequests >= job.Settings.MaxModelRequests ||
+        ReachedModelLimit(job) || ReachedToolLimit(job);
+
+    private static bool ReachedModelLimit(AiAnalysisJob job) =>
+        job.Settings.MaxModelRequests != 0 && job.ModelRequests >= job.Settings.MaxModelRequests;
+
+    private static bool ReachedToolLimit(AiAnalysisJob job) =>
         job.Settings.MaxToolCalls != 0 && job.ToolCalls >= job.Settings.MaxToolCalls;
 
     private static void Account(AiAnalysisJob job, long? prompt, long? completion, bool estimateMissing, int estimatedInput, int outputLimit)

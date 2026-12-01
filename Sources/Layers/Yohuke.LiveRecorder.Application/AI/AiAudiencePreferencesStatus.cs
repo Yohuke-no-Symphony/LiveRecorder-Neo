@@ -8,4 +8,7 @@ public sealed record AiAudiencePreferencesStatus(
     bool WorkerAvailable,
     AiAnalysisJobSummary? Job = null,
     AiAudiencePreferencesResult? Result = null,
-    IReadOnlyList<AiAudienceEvidence>? Evidence = null);
+    IReadOnlyList<AiAudienceEvidence>? Evidence = null)
+{
+    public IReadOnlyList<OperationsAiRoomAlias> RoomAliases { get; init; } = [];
+}

@@ -13,7 +13,8 @@ internal sealed record AiAudienceToolReceipt
     public bool RequiresSessionAnalytics { get; init; }
     public AiAudienceArchivePage? Archive { get; init; }
     public AiSessionInspectionPage? Inspection { get; init; }
+    public AiAudienceEvidence? Statistics { get; init; }
 
     internal IEnumerable<AiAudienceEvidence> Evidence() =>
-        Archive?.Items ?? (Inspection?.Evidence is { } evidence ? [evidence] : []);
+        Archive?.Items ?? (Inspection?.Evidence is { } evidence ? [evidence] : Statistics is { } statistics ? [statistics] : []);
 }

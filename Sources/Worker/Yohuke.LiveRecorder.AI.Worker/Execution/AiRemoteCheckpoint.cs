@@ -13,7 +13,7 @@ internal sealed class AiRemoteCheckpoint(AiCheckpointStore store, AiExecutionLea
     private int? replayRequest;
     private bool replayProcessing;
 
-    internal bool IsAudienceSection { get; set; }
+    internal bool RequiresConfirmedSettlement { get; set; }
 
     internal AiAnalysisJob PrepareRecovery(AiExecutionSpecification specification)
     {
@@ -60,7 +60,7 @@ internal sealed class AiRemoteCheckpoint(AiCheckpointStore store, AiExecutionLea
 
     internal async Task FlushRecoveredSettlementAsync(CancellationToken cancellationToken)
     {
-        if (!IsAudienceSection || !lease.ReportOnly)
+        if (!RequiresConfirmedSettlement || !lease.ReportOnly)
         {
             return;
         }
@@ -99,7 +99,7 @@ internal sealed class AiRemoteCheckpoint(AiCheckpointStore store, AiExecutionLea
                     {
                         throw new AiExecutionPausedException("An earlier AI request has an unknown result.");
                     }
-                    if (IsAudienceSection && !previous.SettlementConfirmed)
+                    if (RequiresConfirmedSettlement && !previous.SettlementConfirmed)
                     {
                         await FlushSettlementAsync(current, cancellationToken);
                         lease.RequireModelCall();
@@ -124,7 +124,7 @@ internal sealed class AiRemoteCheckpoint(AiCheckpointStore store, AiExecutionLea
                     {
                         RequestNumber = job.ModelRequests, BeforeExecution = LocalExecution(job),
                         BeforeMemory = AiCheckpointStore.Clone(value.Memory),
-                        BeforeReservation = IsAudienceSection ? beforeReservation : null
+                        BeforeReservation = RequiresConfirmedSettlement ? beforeReservation : null
                     };
                 }
             });
@@ -207,7 +207,7 @@ internal sealed class AiRemoteCheckpoint(AiCheckpointStore store, AiExecutionLea
     {
         var payload = current.Pending!;
         var ack = await transport.CheckpointAsync(current.Assignment, payload, cancellationToken);
-        if (IsAudienceSection && payload.Execution.RequestInFlight &&
+        if (RequiresConfirmedSettlement && payload.Execution.RequestInFlight &&
             current.Journal is { Dispatched: false, Confirmed: false, BeforeReservation: not null } reservation &&
             reservation.RequestNumber == payload.Execution.ModelRequests)
         {
@@ -234,7 +234,7 @@ internal sealed class AiRemoteCheckpoint(AiCheckpointStore store, AiExecutionLea
         {
             throw new InvalidDataException("The coordinator acknowledged a different AI checkpoint sequence.");
         }
-        var confirmsSettlement = IsAudienceSection && !payload.Execution.RequestInFlight && payload.Memory is not null &&
+        var confirmsSettlement = RequiresConfirmedSettlement && !payload.Execution.RequestInFlight && payload.Memory is not null &&
             current.Journal is { Applied: true, HasKnownResponse: true } settlement &&
             settlement.RequestNumber == payload.Execution.ModelRequests;
         store.Update(value =>

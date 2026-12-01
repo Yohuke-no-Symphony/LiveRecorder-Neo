@@ -29,7 +29,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
     private string? configurationError;
     private readonly WorkerCapabilities capabilities = new()
     {
-        AiExecutionVersion = AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION, OperatingSystem = RuntimeInformation.OSDescription,
+        AiExecutionVersion = OperationsQuestionInput.EXECUTION_VERSION, OperatingSystem = RuntimeInformation.OSDescription,
         Architecture = RuntimeInformation.ProcessArchitecture.ToString(), ToolVersion = typeof(AiWorkerRuntime).Assembly.GetName().Version?.ToString() ?? "1"
     };
 
@@ -293,13 +293,16 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
         {
             var specification = await transfer.GetExecutionAsync(assignment, token);
             var isAudience = specification.Execution.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES;
+            var isQuestion = specification.Execution.Purpose == AiJobPurposes.OPERATIONS_QUESTION;
+            var usesOperationsReport = isAudience || isQuestion;
             if (specification.Execution.JobId != assignment.JobId || specification.IsConnectionTest != assignment.IsConnectionTest ||
                 !assignment.IsConnectionTest && specification.Input.Fingerprint != assignment.InputFingerprint ||
-                isAudience != (specification.AudienceInput is not null) || isAudience && assignment.IsConnectionTest)
+                usesOperationsReport != (specification.AudienceInput is not null) || usesOperationsReport && assignment.IsConnectionTest ||
+                isQuestion != (specification.OperationsQuestion is not null))
             {
                 throw new InvalidDataException("The AI execution specification has a different identity.");
             }
-            checkpoint.IsAudienceSection = specification.AudienceInput?.Section is not null;
+            checkpoint.RequiresConfirmedSettlement = isQuestion || specification.AudienceInput?.Section is not null;
             if (!recovering || store.Read().Execution.SessionId.Length == 0 && store.Read().Execution.ModelRequests == 0)
             {
                 store.Update(value =>
@@ -321,7 +324,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
                 return;
             }
             var directory = Path.GetDirectoryName(store.Path)!;
-            if (!assignment.IsConnectionTest && !isAudience && (!store.Read().InputReady || !File.Exists(Path.Combine(directory, "evidence.jsonl"))))
+            if (!assignment.IsConnectionTest && !usesOperationsReport && (!store.Read().InputReady || !File.Exists(Path.Combine(directory, "evidence.jsonl"))))
             {
                 var requiredBytes = checked(specification.Input.Sources.Sum(source => source.Length) * 2);
                 workspace.EnsureSpace(limits, requiredBytes);
@@ -341,7 +344,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
                 });
             }
             job = AiExecutionMapper.ToJob(store.Read().Execution);
-            if (job.State is "Completed" or "Partial" or "Failed" or "Interrupted" or "Cancelled")
+            if (job.State is "Completed" or "Partial" or "Failed" or "Interrupted" or "Cancelled" or "AwaitingReply")
             {
                 await checkpoint.CompleteAsync(job, null, token);
                 return;
@@ -366,7 +369,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
                 });
             http.Timeout = Timeout.InfiniteTimeSpan;
             var client = new JournaledAiChatClient(new OpenAiCompatibleChatClient(http), store, running.Lease,
-                () => workspace.EnsureSpace(limits, 0), checkpoint.IsAudienceSection);
+                () => workspace.EnsureSpace(limits, 0), checkpoint.RequiresConfirmedSettlement);
             running.Stage = "Analyzing";
             if (assignment.IsConnectionTest)
             {
@@ -377,7 +380,16 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
                 await checkpoint.CompleteAsync(job, outcome, token);
                 return;
             }
-            if (specification.AudienceInput is { } audienceInput)
+            if (specification.OperationsQuestion is { } question && specification.AudienceInput is { } evidence)
+            {
+                await new OperationsQuestionRunner(client, client).RunAsync(job, question, evidence, specification.ApiKey, checkpoint,
+                    (query, ct) => transfer.ReadOperationsStatisticsAsync(assignment, query, ct),
+                    (query, ct) => transfer.ReadAudienceArchiveAsync(assignment, query, ct),
+                    (query, ct) => transfer.ReadSessionInspectionAsync(assignment, query, ct),
+                    (activity, ct) => transfer.PublishOperationsActivityAsync(assignment, activity, ct),
+                    (delta, ct) => transfer.AppendOperationsAnswerAsync(assignment, delta, ct), token);
+            }
+            else if (specification.AudienceInput is { } audienceInput)
             {
                 await new AiAudiencePreferencesRunner(client).RunAsync(job, audienceInput, specification.ApiKey, checkpoint, token,
                     (query, cancellationToken) => transfer.ReadAudienceArchiveAsync(assignment, query, cancellationToken),
@@ -387,7 +399,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
             {
                 await new AiAnalysisRunner(client, new AiFileEvidenceReader(directory)).RunAsync(job, specification.ApiKey, checkpoint, token);
             }
-            running.FinishStage(job.State == "Completed" ? "Completed" : job.State == "Interrupted" ? "Interrupted" : "Failed", job.ErrorCode);
+            running.FinishStage(job.State is "Completed" or "AwaitingReply" ? "Completed" : job.State == "Interrupted" ? "Interrupted" : "Failed", job.ErrorCode);
             running.Stage = "Reporting";
             running.RefreshStages();
             await checkpoint.CompleteAsync(job, null, token);
@@ -399,7 +411,7 @@ internal sealed class AiWorkerRuntime(WorkerConnectionOptions options, WorkerSet
                 WriteLog("The retained AI response did not match the restored request; no model call was repeated.", "Error", assignment.JobId, assignment.Attempt);
                 return;
             }
-            if (running.Lease.ReportOnly && !checkpoint.IsAudienceSection && job is not null && !job.RequestInFlight)
+            if (running.Lease.ReportOnly && !checkpoint.RequiresConfirmedSettlement && job is not null && !job.RequestInFlight)
             {
                 job.State = job.Result.Topics.Count + job.Result.LiveMarkers.Count > 0 ? "Partial" : "Interrupted";
                 job.ErrorCode = "AI_PROCESS_INTERRUPTED";

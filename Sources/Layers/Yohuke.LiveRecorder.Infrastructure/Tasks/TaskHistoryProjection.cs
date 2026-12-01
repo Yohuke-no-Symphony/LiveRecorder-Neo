@@ -10,6 +10,8 @@ internal static class TaskHistoryProjection
 {
     internal const string INTERRUPTED_RECORDING_DISMISSAL_SUFFIX = ":Interrupted";
 
+    private static BsonArray ReportAiPurposes() => new() { AiJobPurposes.AUDIENCE_PREFERENCES, AiJobPurposes.OPERATIONS_QUESTION };
+
     internal static List<BsonDocument> Build(TaskHistoryViewer viewer, bool administration, TaskHistoryQuery query, string? taskId = null)
     {
         var pipeline = ById(Media(), taskId);
@@ -35,13 +37,13 @@ internal static class TaskHistoryProjection
                 if (viewer.Has(PermissionIds.VIEW_RECORDINGS))
                 {
                     allowed.Add(viewer.Has(PermissionIds.VIEW_ANALYTICS)
-                        ? new BsonDocument { { "Kind", "ai" }, { "Type", new BsonDocument("$ne", AiJobPurposes.AUDIENCE_PREFERENCES) } }
+                        ? new BsonDocument { { "Kind", "ai" }, { "Type", new BsonDocument("$nin", ReportAiPurposes()) } }
                         : new BsonDocument { { "Kind", "ai" }, { "Type", AiJobPurposes.LIVE_MARKERS } });
                 }
                 if (canViewOperations)
                 {
                     allowed.Add(new BsonDocument { { "Kind", "analytics" }, { "Type", OperationsAnalyticsAssignment.BUILD_REPORT } });
-                    allowed.Add(new BsonDocument { { "Kind", "ai" }, { "Type", AiJobPurposes.AUDIENCE_PREFERENCES } });
+                    allowed.Add(new BsonDocument { { "Kind", "ai" }, { "Type", new BsonDocument("$in", ReportAiPurposes()) } });
                 }
                 pipeline.Add(new("$match", new BsonDocument("$or", allowed)));
             }
@@ -69,7 +71,7 @@ internal static class TaskHistoryProjection
         {
             filter["State"] = query.State switch
             {
-                "active" => new BsonDocument("$in", new BsonArray { "Queued", "Running", "Publishing" }),
+                "active" => new BsonDocument("$in", new BsonArray { "Queued", "Running", "Publishing", "AwaitingReply" }),
                 "failed" => new BsonDocument("$in", new BsonArray { "Failed", "Interrupted", "Partial" }),
                 _ => query.State
             };

@@ -101,7 +101,7 @@ describe('运营洞察', () =>
     const source = report()
     source.days[2]!.metrics = metrics()
     const wrapper = mount(OperationsValueFlow, { props: { report: source, roomIdentity: id => ({ name: id }) },
-      global: { plugins: [i18n, createVuetify()], stubs: { OperationsChartCard: true } } })
+      global: { plugins: [i18n, createVuetify()], stubs: { OperationsChartCard: true, OperationsMultiRoomShares: true } } })
     const chart = wrapper.findAllComponents(OperationsChartCard).find(card => card.props('title') === '每日付费参与率')
     expect(chart?.props('rows')).toEqual([['2026/11/13', '5', '1', '20%'], ['2026/11/15', '12', '6', '50%'],
       ['2026/11/17', '0', '0', '—']])

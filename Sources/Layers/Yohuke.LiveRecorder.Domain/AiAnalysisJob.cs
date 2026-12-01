@@ -13,6 +13,11 @@ public sealed class AiAnalysisJob : Entity
     public TaskProvenance Provenance { get; set; } = new();
     public string Purpose { get; set; } = AiJobPurposes.ANALYSIS;
     public string? OperationsReportId { get; set; }
+    public string? OperationsClientTurnId { get; set; }
+    public string? OperationsOriginalQuestion { get; set; }
+    public OperationsQuestionInput? OperationsQuestion { get; set; }
+    public string OperationsQuestionDraft { get; set; } = "";
+    public List<OperationsQuestionActivity> OperationsQuestionActivities { get; set; } = [];
     public string? AudienceUid { get; set; }
     public AiAudiencePreferencesInput? AudienceInput { get; set; }
     public List<AiAudienceArchiveReceipt> AudienceArchiveReads { get; set; } = [];

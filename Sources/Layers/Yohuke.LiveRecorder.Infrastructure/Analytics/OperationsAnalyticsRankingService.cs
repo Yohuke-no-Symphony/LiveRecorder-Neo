@@ -54,6 +54,27 @@ public sealed class OperationsAnalyticsRankingService : IDisposable
         return page with { Items = page.Items.Select(item => item with { UserName = names.GetValueOrDefault(item.Uid) }).ToArray() };
     }
 
+    /// <summary>在发起人的固定直播间报表内汇总多房用户群体的房间份额。</summary>
+    public async Task<OperationsAnalyticsMultiRoomShares> ReadMultiRoomSharesAsync(string id, string ownerId,
+        OperationsAnalyticsMultiRoomSharesQuery query, CancellationToken cancellationToken, bool allowStaleSnapshot = false)
+    {
+        if (query.RequiredRoomIds is null || query.MinRooms < 2 || query.MaxRooms < query.MinRooms ||
+            query.MinRevenue < 0 || query.MinInteractions < 0)
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_INVALID);
+        }
+
+        var (job, report) = await reports.RequirePublishedAsync(id, ownerId, cancellationToken, allowStaleSnapshot);
+        var requiredRoomIds = query.RequiredRoomIds.Count == 0 ? [] : OperationsAnalyticsParametersPolicy.NormalizeRooms(query.RequiredRoomIds);
+        if (report.Query.Uid is not null || requiredRoomIds.Except(report.Query.RoomIds, StringComparer.Ordinal).Any())
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_INVALID);
+        }
+
+        var rankings = await GetRankingsAsync(job, report, cancellationToken);
+        return rankings.ReadMultiRoomShares(query with { RequiredRoomIds = requiredRoomIds }, report.Query.RoomIds, cancellationToken);
+    }
+
     /// <inheritdoc/>
     public void Dispose()
     {

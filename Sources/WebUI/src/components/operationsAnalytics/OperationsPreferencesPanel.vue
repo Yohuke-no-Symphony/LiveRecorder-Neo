@@ -7,7 +7,7 @@
             <span v-if="running">{{ t(job.cancelRequested ? 'taskHistory.cancelling' : 'replay.states.' + job.state) }}</span>
             <StatusChip v-else :status="job.state"/>
           </div>
-          <AiAnalysisDetailsDialog v-model="detailsOpen" purpose="AudiencePreferences" :job="job" :loading="loading"
+          <AiAnalysisDetailsDialog v-model="detailsOpen" purpose="AudiencePreferences" :job="displayJob" :loading="loading"
                                    :busy="Boolean(action)" :error="error" :can-generate="auth.canGenerateOperationsAnalytics"
                                    :can-cancel="canCancel && !action" @refresh="refresh" @cancel="cancel">
             <template #activator="{ props: activatorProps }">
@@ -37,39 +37,23 @@
         {{ t('operationsPreferences.workUnavailable') }}
       </p>
       <p v-if="job?.state === 'Failed' || job?.state === 'Interrupted'" class="text-body-2 text-warning preferences-text">
-        {{ job.error || t('replay.aiFailed') }}
+        {{ displayJob?.error || t('replay.aiFailed') }}
       </p>
       <div v-if="status?.result" class="preferences-result">
-        <p class="preferences-text text-body-2">{{ status.result.overview }}</p>
+        <p class="preferences-text text-body-2">{{ formatText(status.result.overview) }}</p>
         <p v-if="!hasArchiveEvidence" class="text-body-2 text-medium-emphasis">{{ t('operationsPreferences.samplesMissing') }}</p>
         <div v-if="findings.length">
           <h3 class="section-heading">{{ t('operationsPreferences.findings') }}</h3>
           <article v-for="(finding, index) in findings" :key="index" class="preferences-finding">
             <h4 class="text-subtitle-2">{{ t('operationsPreferences.categories.' + finding.category) }}</h4>
-            <p class="preferences-text text-body-2 mt-1">{{ finding.summary }}</p>
-            <details v-if="finding.evidence.length" class="preferences-evidence mt-2">
-              <summary>{{ t('operationsPreferences.evidence', { count: formatNumber(finding.evidence.length) }) }}</summary>
-              <ul>
-                <li v-for="source in finding.evidence" :key="source.id" class="mt-2">
-                  <strong class="text-body-2">
-                    {{ source.label }}<template v-if="source.kind === 'SuperChat' && source.amount != null"> · {{ t('views.common.superChat') }} {{ formatMoney(source.amount) }}</template>
-                  </strong>
-                  <p class="preferences-text text-body-2">{{ source.text }}</p>
-                </li>
-              </ul>
-            </details>
+            <p class="preferences-text text-body-2 mt-1">{{ formatText(finding.summary) }}</p>
+            <OperationsAiEvidenceList :evidence="finding.evidence" :format-text="formatText"/>
           </article>
         </div>
-        <details v-if="roomRows.length" class="preferences-evidence">
-          <summary>{{ t('operationsPreferences.roomAliases') }}</summary>
-          <OperationsDataTable :label="t('operationsPreferences.roomAliases')"
-                               :headers="[t('operationsPreferences.alias'), t('operationsAnalytics.room')]"
-                               :rows="roomRows" :text-columns="[1]"/>
-        </details>
         <div v-if="status.result.limitations.length">
           <h3 class="section-heading">{{ t('operationsPreferences.limitations') }}</h3>
           <ul class="preferences-limits text-body-2">
-            <li v-for="(limit, index) in status.result.limitations" :key="index" class="preferences-text">{{ limit }}</li>
+            <li v-for="(limit, index) in status.result.limitations" :key="index" class="preferences-text">{{ formatText(limit) }}</li>
           </ul>
         </div>
       </div>
@@ -84,11 +68,11 @@ import { useOperationsAi } from '@/composables/useOperationsAi'
 import type { OperationsAnalyticsReport } from '@/models/operationsAnalytics'
 import type { OperationsAiEvidence } from '@/models/operationsAi'
 import { useAuthStore } from '@/stores/auth'
-import { formatMoney, formatNumber } from '@/utilities/format'
 import AiAnalysisDetailsDialog from '@/components/analytics/AiAnalysisDetailsDialog.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
 import StatusChip from '@/components/common/StatusChip.vue'
-import OperationsDataTable from './OperationsDataTable.vue'
+import OperationsAiEvidenceList from './OperationsAiEvidenceList.vue'
+import { operationsRoomText } from './operationsRoomText'
 import type { OperationsRoomIdentity } from './reportDisplay'
 
 const props = defineProps<{ report: OperationsAnalyticsReport; roomIdentity: (id: string) => OperationsRoomIdentity;
@@ -103,6 +87,14 @@ const reportId = computed(() => props.report.reportId)
 const readOnlySnapshot = computed(() => Boolean(props.readOnlySnapshot))
 const { status, job, running, loading, action, error, hasTarget, canGenerate, canCancel, refresh, generate, cancel } =
   useOperationsAi(reportId, subject, requestedJob, () => emit('stale'), readOnlySnapshot)
+const formatText = computed(() => operationsRoomText(status.value?.roomAliases?.map(item => item.roomId) ?? props.report.query.roomIds,
+  id => props.roomIdentity(id).name))
+const displayJob = computed(() => job.value && {
+  ...job.value,
+  title: formatText.value(job.value.title ?? ''),
+  error: job.value.error && formatText.value(job.value.error),
+  stages: job.value.stages?.map(stage => ({ ...stage, error: stage.error && formatText.value(stage.error) })),
+})
 watch(() => job.value?.id, () => { detailsOpen.value = false }, { flush: 'sync' })
 const showEmpty = computed(() => hasTarget.value && (status.value?.enabled || readOnlySnapshot.value)
   && !status.value?.result && !job.value && !loading.value && !error.value)
@@ -112,9 +104,6 @@ const findings = computed(() => (status.value?.result?.findings ?? []).map(findi
   ...finding,
   evidence: finding.evidenceIds.map(id => sources.value.get(id)).filter((source): source is OperationsAiEvidence => !!source),
 })))
-const roomRows = computed(() => props.report.query.roomIds.map((id, index) => [
-  t('operationsPreferences.roomAlias', { number: index + 1 }), [props.roomIdentity(id)],
-]))
 </script>
 
 <style scoped>
@@ -157,17 +146,6 @@ const roomRows = computed(() => props.report.query.roomIds.map((id, index) => [
 .preferences-text {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-}
-
-.preferences-evidence > summary {
-  cursor: pointer;
-  color: rgb(var(--v-theme-primary));
-}
-
-.preferences-evidence ul {
-  list-style: none;
-  padding-inline-start: 12px;
-  border-inline-start: 2px solid rgba(var(--v-theme-primary), .35);
 }
 
 .preferences-limits {

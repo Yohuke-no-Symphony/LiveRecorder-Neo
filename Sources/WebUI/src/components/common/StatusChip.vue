@@ -14,6 +14,7 @@ const definitions: Record<string, { labelKey: string; color: string; icon?: stri
   live: {labelKey: 'components.status.live', color: 'error', icon: 'mdi-record'},
   monitoring: {labelKey: 'components.status.monitoring', color: 'success'},
   waiting: {labelKey: 'components.status.waiting', color: 'warning', icon: 'mdi-timer-outline'},
+  awaitingreply: {labelKey: 'operationsChat.states.AwaitingReply', color: 'warning', icon: 'mdi-chat-outline'},
   paused: {labelKey: 'components.status.paused', color: 'warning'},
   suspended: {labelKey: 'components.status.paused', color: 'warning'},
   reconnecting: {labelKey: 'components.status.reconnecting', color: 'warning'},

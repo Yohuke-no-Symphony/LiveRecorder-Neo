@@ -117,6 +117,41 @@ public sealed class AiRemoteCheckpointTests : IDisposable
     }
 
     [Fact]
+    public async Task RetainedStreamReplaysItsTextWithoutAnotherProviderRequest()
+    {
+        var store = new AiCheckpointStore(directory, new() { JobId = "job", Attempt = 1 });
+        var lease = new AiExecutionLease();
+        lease.Renew(90);
+        var transfer = new AiTestTransport();
+        var checkpoint = new AiRemoteCheckpoint(store, lease, transfer) { RequiresConfirmedSettlement = true };
+        var job = new AiAnalysisJob { Id = "job", ModelRequests = 1, RequestInFlight = true };
+        await checkpoint.SaveAsync(job, default);
+        var provider = new AiTestChatClient();
+        var first = new JournaledAiChatClient(provider, store, lease);
+        var original = await first.StreamAsync(job.Settings, "key", new(), 10, (_, _) => Task.CompletedTask, default);
+
+        var reopened = new AiCheckpointStore(directory, store.Read().Assignment);
+        Assert.True(reopened.Read().Journal!.HasKnownResponse);
+        lease.Renew(90, true);
+        var restarted = new AiRemoteCheckpoint(reopened, lease, transfer) { RequiresConfirmedSettlement = true };
+        var recovered = restarted.PrepareRecovery(new() { Execution = AiExecutionMapper.ToExecution(job) });
+        recovered.ModelRequests++;
+        recovered.RequestInFlight = true;
+        await restarted.SaveAsync(recovered, default);
+        var fragments = new List<string>();
+        var replayed = await new JournaledAiChatClient(provider, reopened, lease).StreamAsync(job.Settings, "key", new(), 10,
+            (text, _) =>
+            {
+                fragments.Add(text);
+                return Task.CompletedTask;
+            }, default);
+
+        Assert.Equal(original.Message["content"]!.GetValue<string>(), Assert.Single(fragments));
+        Assert.Equal(original.CompletionTokens, replayed.CompletionTokens);
+        Assert.Equal(1, provider.Calls);
+    }
+
+    [Fact]
     public async Task UnsentRecoveryAlignsServerSequenceAndPreservesLocalEvidencePath()
     {
         var store = new AiCheckpointStore(directory, new() { JobId = "job", Attempt = 1 });

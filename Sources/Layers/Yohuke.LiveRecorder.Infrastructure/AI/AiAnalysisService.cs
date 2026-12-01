@@ -27,7 +27,8 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
     public async Task<IReadOnlyList<AiAnalysisJobSummary>> ListAsync(bool canViewAnalytics, CancellationToken cancellationToken)
     {
         var sessions = context.Collection<BroadcastSession>("sessions").AsQueryable();
-        var jobs = Jobs.AsQueryable().Where(job => job.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES);
+        var jobs = Jobs.AsQueryable().Where(job => job.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES &&
+            job.Purpose != AiJobPurposes.OPERATIONS_QUESTION);
         if (!canViewAnalytics)
         {
             jobs = jobs.Where(job => job.Purpose == AiJobPurposes.LIVE_MARKERS);
@@ -225,7 +226,8 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
     /// <summary>按真实任务用途校验取消权限，发布提交开始后拒绝取消。</summary>
     public async Task CancelAsync(string id, bool canCancelAnalysis, bool canCancelLiveMarkers, CancellationToken cancellationToken)
     {
-        var job = await Jobs.Find(item => item.Id == id && item.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES).FirstOrDefaultAsync(cancellationToken)
+        var job = await Jobs.Find(item => item.Id == id && item.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES &&
+                item.Purpose != AiJobPurposes.OPERATIONS_QUESTION).FirstOrDefaultAsync(cancellationToken)
                   ?? throw AiErrors.CreateException("AI_JOB_NOT_FOUND", 404);
         RequireVisible((await library.GetAsync(job.SessionId, cancellationToken)).Session);
         if (job.Purpose == AiJobPurposes.LIVE_MARKERS ? !canCancelLiveMarkers : !canCancelAnalysis)
@@ -290,6 +292,17 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
         new(Builders<AiAnalysisJob>.IndexKeys.Ascending(item => item.AudienceCoordinator).Ascending(item => item.State), new CreateIndexOptions
         {
             Name = "ai_audience_coordination_state"
+        }),
+        new(Builders<AiAnalysisJob>.IndexKeys.Ascending(item => item.Purpose).Ascending(item => item.OperationsReportId)
+            .Ascending(item => item.OwnerId).Descending(item => item.CreatedAtUtc).Descending(item => item.Id), new CreateIndexOptions
+        {
+            Name = "ai_operations_turn_history"
+        }),
+        new(Builders<AiAnalysisJob>.IndexKeys.Ascending(item => item.OperationsReportId).Ascending(item => item.OwnerId)
+            .Ascending(item => item.OperationsClientTurnId), new CreateIndexOptions<AiAnalysisJob>
+        {
+            Name = "ai_operations_client_turn", Unique = true,
+            PartialFilterExpression = new BsonDocument("OperationsClientTurnId", new BsonDocument("$type", "string"))
         })
     ], cancellationToken);
 }
