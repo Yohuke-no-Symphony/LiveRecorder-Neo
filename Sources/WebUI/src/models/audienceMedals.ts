@@ -15,9 +15,9 @@ export const defaultAudienceMedalSettings = (): AudienceMedalSettings =>
 
 export function validAudienceMedalSettings(value: AudienceMedalSettings): boolean
 {
-  const within = (input: number, min: number, max: number) => Number.isInteger(input) && input >= min && input <= max
-  return within(value.scanIntervalMinutes, 1, 10080) && within(value.refreshAfterDays, 1, 365)
-    && within(value.requestIntervalSeconds, 1, 86400)
+  const integerWithin = (input: number, min: number, max: number) => Number.isInteger(input) && input >= min && input <= max
+  return integerWithin(value.scanIntervalMinutes, 1, 10080) && integerWithin(value.refreshAfterDays, 1, 365)
+    && Number.isFinite(value.requestIntervalSeconds) && value.requestIntervalSeconds >= 0.1 && value.requestIntervalSeconds <= 86400
 }
 
 export interface AudienceMedalJob

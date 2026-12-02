@@ -142,7 +142,7 @@ public sealed partial class AudienceMedalCollectionService
     public async Task ValidateWorkerAsync(string? workerId, CancellationToken ct)
     {
         if (workerId is not null && !await Workers.Find(row => row.Id == workerId && row.Kind == "Analytics" && row.Enabled
-            && row.Capabilities.AudienceMedalExecutionVersion >= AudienceMedalAssignment.EXECUTION_VERSION).AnyAsync(ct))
+            && row.Capabilities.AudienceMedalExecutionVersion >= AudienceMedalAssignment.MIN_EXECUTION_VERSION).AnyAsync(ct))
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }

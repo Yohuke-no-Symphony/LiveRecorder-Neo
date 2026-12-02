@@ -12,7 +12,7 @@
                       :label="t('audienceMedals.scanInterval')" :disabled="disabled"/>
         <v-text-field v-model.number="settings.refreshAfterDays" type="number" step="1" min="1" max="365"
                       :label="t('audienceMedals.refreshAfter')" :disabled="disabled"/>
-        <v-text-field v-model.number="settings.requestIntervalSeconds" type="number" step="1" min="1" max="86400"
+        <v-text-field v-model.number="settings.requestIntervalSeconds" type="number" step="any" min="0.1" max="86400"
                       :label="t('audienceMedals.requestInterval')" :disabled="disabled"/>
       </div>
       <v-divider/>

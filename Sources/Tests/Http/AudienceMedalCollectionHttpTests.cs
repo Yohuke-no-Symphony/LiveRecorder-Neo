@@ -54,7 +54,7 @@ public sealed class AudienceMedalCollectionHttpTests
         var settings = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>("/api/settings");
         var policy = settings!["audienceMedals"]!.AsObject();
         Assert.Equal(10, policy["requestIntervalSeconds"]!.GetValue<int>());
-        foreach (var seconds in new[] { 2, 1 })
+        foreach (var seconds in new[] { 2, 1, 0.1, 0.25, 0.5, 86400 })
         {
             policy["requestIntervalSeconds"] = seconds;
             using var response = await fixture.Admin.SendAsync(HttpMethod.Put, "/api/settings", settings);
@@ -62,9 +62,12 @@ public sealed class AudienceMedalCollectionHttpTests
             var stored = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>("/api/settings");
             Assert.True(JsonNode.DeepEquals(policy, stored!["audienceMedals"]));
         }
-        policy["requestIntervalSeconds"] = 0;
-        using var invalid = await fixture.Admin.SendAsync(HttpMethod.Put, "/api/settings", settings);
-        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        foreach (var seconds in new[] { -1, 0, 0.09, 86400.1 })
+        {
+            policy["requestIntervalSeconds"] = seconds;
+            using var invalid = await fixture.Admin.SendAsync(HttpMethod.Put, "/api/settings", settings);
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        }
     }
 
     [MongoHttpFact]
@@ -144,6 +147,11 @@ public sealed class AudienceMedalCollectionHttpTests
         await fixture.InstallAsync();
         var login = await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
         await SeedAudienceAsync(fixture, ["42"]);
+        await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(settings =>
+        {
+            settings.AudienceMedals = settings.AudienceMedals with { RequestIntervalSeconds = 10.25 };
+            return settings;
+        });
 
         var protector = fixture.App.Services.GetRequiredService<ISecretProtector>();
         var credentials = new BilibiliLoginCredentials { Cookie = "SESSDATA=synthetic;bili_jct=synthetic;DedeUserID=99" };
@@ -177,9 +185,10 @@ public sealed class AudienceMedalCollectionHttpTests
         Assert.Equal(job.Id, lease.JobId);
         node.DefaultRequestHeaders.Add("X-Medal-Lease-Token", lease.LeaseToken);
         var endpoint = WORKER_API + "/" + job.Id;
-        var accountData = await node.GetFromJsonAsync<AudienceMedalCredentials>(endpoint + "/credentials");
-        Assert.Equal("99", accountData!.AccountUid);
-        Assert.Equal(credentials.Cookie, accountData.Cookie);
+        var accountData = await node.GetFromJsonAsync<JsonElement>(endpoint + "/credentials");
+        Assert.Equal("99", accountData.GetProperty("accountUid").GetString());
+        Assert.Equal(credentials.Cookie, accountData.GetProperty("cookie").GetString());
+        Assert.Equal(11, accountData.GetProperty("requestIntervalSeconds").GetInt32());
         var (sampling, ordinaryCooldown) = await collection.ReadJobAsync(job.Id, default);
         Assert.Equal("Running", AudienceMedalStages.Summarize(sampling!)[1].State);
         Assert.True(sampling!.CollectionStartedAtUtc >= sampling.PreparedAtUtc);
@@ -276,7 +285,8 @@ public sealed class AudienceMedalCollectionHttpTests
         var accounts = context.Collection<BilibiliAccount>("bilibili_accounts");
         await accounts.InsertOneAsync(account);
         var worker = new TranscodeWorker { Kind = "Analytics", SecretHash = "first", Capabilities = new() { AudienceMedalExecutionVersion = 1 } };
-        var other = new TranscodeWorker { Kind = "Analytics", SecretHash = "second", Capabilities = new() { AudienceMedalExecutionVersion = 1 } };
+        var other = new TranscodeWorker { Kind = "Analytics", SecretHash = "second",
+            Capabilities = new() { AudienceMedalExecutionVersion = AudienceMedalAssignment.EXECUTION_VERSION } };
         await context.Collection<TranscodeWorker>("transcodeWorkers").InsertManyAsync([worker, other]);
         var settings = fixture.App.Services.GetRequiredService<ISettingsStore>();
         await settings.UpdateAsync(value =>
@@ -313,7 +323,15 @@ public sealed class AudienceMedalCollectionHttpTests
         Assert.Equal(interrupted.Uid, resumed.Uid);
         await Assert.ThrowsAsync<InfrastructureException>(() =>
             collection.ReadCredentialsAsync(worker.Id, worker.SecretHash, job.Id, interrupted.LeaseToken, default));
-        await collection.ReadCredentialsAsync(other.Id, other.SecretHash, job.Id, resumed.LeaseToken, default);
+        await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(value =>
+        {
+            value.AudienceMedals = value.AudienceMedals with { RequestIntervalSeconds = 0.25 };
+            return value;
+        });
+        var credentials = await collection.ReadCredentialsAsync(other.Id, other.SecretHash, job.Id, resumed.LeaseToken, default);
+        Assert.Equal(0.25, credentials.RequestIntervalSeconds);
+        var requestWindow = await clock.Find(row => row.Id == "global").SingleAsync();
+        Assert.Equal(TimeSpan.FromMilliseconds(250), requestWindow.CooldownUntilUtc - requestWindow.LastRequestAtUtc);
         var invalid = new AudienceMedalWorkerResult("Failed", [], "InvalidResponse");
         await collection.CompleteAsync(other.Id, other.SecretHash, job.Id, resumed.LeaseToken, invalid, default);
         await collection.CompleteAsync(other.Id, other.SecretHash, job.Id, resumed.LeaseToken, invalid, default);

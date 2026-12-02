@@ -47,7 +47,7 @@ public sealed partial class AudienceMedalCollectionService
         var rateLimited = clock?.RateLimitedUntilUtc > now ||
             clock?.RateLimitedUntilUtc is null && clock?.RateLimitedAttempts > 0 && cooldown > intervalEnd;
         var capable = await Workers.Find(node => node.Enabled && node.Kind == "Analytics"
-            && node.Capabilities.AudienceMedalExecutionVersion >= AudienceMedalAssignment.EXECUTION_VERSION)
+            && node.Capabilities.AudienceMedalExecutionVersion >= AudienceMedalAssignment.MIN_EXECUTION_VERSION)
             .Project(node => node.Id).ToListAsync(ct);
         var online = capable.Where(worker => connections.IsOnline(worker) || clock?.LeaseUntilUtc > now && clock.WorkerId == worker)
             .ToHashSet(StringComparer.Ordinal);

@@ -74,9 +74,11 @@ public sealed class AudienceMedalWorkerTests
     }
 
     [Theory]
+    [InlineData(0.1)]
+    [InlineData(0.5)]
     [InlineData(1)]
     [InlineData(2)]
-    public async Task PollsAfterShortRequestIntervalsWithinTheSameHeartbeat(int seconds)
+    public async Task PollsAfterShortRequestIntervalsWithinTheSameHeartbeat(double seconds)
     {
         var claims = 0;
         var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -95,7 +97,7 @@ public sealed class AudienceMedalWorkerTests
             if (request.Method == HttpMethod.Get)
             {
                 elapsed.Restart();
-                return Task.FromResult(Json(new AudienceMedalCredentials("7", "cookie") { RequestIntervalSeconds = seconds }));
+                return Task.FromResult(Json(new { accountUid = "7", cookie = "cookie", requestIntervalSeconds = seconds }));
             }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
         }));

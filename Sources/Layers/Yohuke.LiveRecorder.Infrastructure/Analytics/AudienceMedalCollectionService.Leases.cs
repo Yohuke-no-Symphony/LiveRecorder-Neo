@@ -79,7 +79,7 @@ public sealed partial class AudienceMedalCollectionService
         string token, CancellationToken ct)
     {
         await using var identity = await WorkerIdentityLock.AcquireAsync(paths, workerId, ct);
-        await RequireWorkerAsync(workerId, credentialHash, ct);
+        var worker = await RequireWorkerAsync(workerId, credentialHash, ct);
         await using var guard = await CommandLockAsync(ct);
         var clock = await RequireLeaseAsync(workerId, credentialHash, jobId, token, ct);
         var job = await RequireAsync(jobId, ct);
@@ -99,7 +99,12 @@ public sealed partial class AudienceMedalCollectionService
         var now = Now;
         await SetClockAsync(ClockUpdate.Set(row => row.AccountVersion, account.Value.Version).Set(row => row.LastRequestAtUtc, now)
             .Max(row => row.CooldownUntilUtc, now.AddSeconds(policy.RequestIntervalSeconds)), ct);
-        return account.Value.Credentials with { RequestIntervalSeconds = policy.RequestIntervalSeconds };
+        return account.Value.Credentials with
+        {
+            RequestIntervalSeconds = worker.Capabilities.AudienceMedalExecutionVersion >= AudienceMedalAssignment.FRACTIONAL_INTERVAL_VERSION
+                ? policy.RequestIntervalSeconds
+                : Math.Ceiling(policy.RequestIntervalSeconds)
+        };
     }
 
     /// <summary>校验节点回传，将公开观测归档并推进进度或全站退避。</summary>
@@ -175,15 +180,16 @@ public sealed partial class AudienceMedalCollectionService
         await ReleaseLeaseAsync(clock, true, ct);
     }
 
-    private async Task RequireWorkerAsync(string workerId, string credentialHash, CancellationToken ct)
+    private async Task<TranscodeWorker> RequireWorkerAsync(string workerId, string credentialHash, CancellationToken ct)
     {
         var worker = await Workers.Find(row => row.Id == workerId && row.Enabled && row.Kind == "Analytics").FirstOrDefaultAsync(ct);
         if (worker is null || string.IsNullOrEmpty(credentialHash) ||
-            worker.Capabilities.AudienceMedalExecutionVersion < AudienceMedalAssignment.EXECUTION_VERSION)
+            worker.Capabilities.AudienceMedalExecutionVersion < AudienceMedalAssignment.MIN_EXECUTION_VERSION)
         {
             throw new InfrastructureException(MessageCode.REQUEST_UNAUTHORIZED, 401);
         }
         TranscodeWorkerService.RequireCredential(worker, credentialHash);
+        return worker;
     }
 
     private async Task<AudienceMedalClock> RequireLeaseAsync(string workerId, string credentialHash, string jobId,

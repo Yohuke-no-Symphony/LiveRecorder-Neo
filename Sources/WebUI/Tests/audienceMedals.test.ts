@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
 import { createVuetify } from 'vuetify'
+import { VTextField } from 'vuetify/components/VTextField'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '../src/plugins/i18n'
 import { AudienceMedalsAPI } from '../src/apis/AudienceMedalsAPI'
@@ -60,16 +61,17 @@ beforeEach(() => { i18n.global.locale.value = 'zh-CN' })
 afterEach(() => vi.restoreAllMocks())
 
 describe('粉丝牌运营分析', () => {
-  it('三项采集参数按各自单位接受正整数，请求间隔可低至 1 秒', () => {
+  it('请求间隔支持 0.1 秒起的小数，扫描间隔和观测有效期使用整数', () => {
     const defaults = defaultAudienceMedalSettings()
     expect(defaults.requestIntervalSeconds).toBe(10)
-    for (const requestIntervalSeconds of [1, 2, 10, 86400]) {
+    for (const requestIntervalSeconds of [0.1, 0.25, 0.5, 1, 1.5, 2, 10, 86400]) {
       expect(validAudienceMedalSettings({ ...defaults, requestIntervalSeconds })).toBe(true)
     }
     expect(validAudienceMedalSettings({ ...defaults, scanIntervalMinutes: 1, refreshAfterDays: 1 })).toBe(true)
     expect(validAudienceMedalSettings({ ...defaults, scanIntervalMinutes: 10080, refreshAfterDays: 365 })).toBe(true)
-    for (const invalid of [{ requestIntervalSeconds: 0 }, { requestIntervalSeconds: 0.5 }, { requestIntervalSeconds: 86401 },
-      { scanIntervalMinutes: 0 }, { scanIntervalMinutes: 10081 }, { refreshAfterDays: 0 }, { refreshAfterDays: 366 }]) {
+    for (const invalid of [{ requestIntervalSeconds: 0 }, { requestIntervalSeconds: 0.09 }, { requestIntervalSeconds: 86400.1 },
+      { requestIntervalSeconds: NaN }, { requestIntervalSeconds: Infinity }, { scanIntervalMinutes: 0 }, { scanIntervalMinutes: 1.5 },
+      { scanIntervalMinutes: 10081 }, { refreshAfterDays: 0 }, { refreshAfterDays: 1.5 }, { refreshAfterDays: 366 }]) {
       expect(validAudienceMedalSettings({ ...defaults, ...invalid })).toBe(false)
     }
   })
@@ -115,9 +117,14 @@ describe('粉丝牌运营分析', () => {
     vi.spyOn(AudienceMedalsAPI, 'currentJob').mockImplementation(async () => ({ job: current, cooldownUntilUtc: null }))
     const start = vi.spyOn(AudienceMedalsAPI, 'fetchAll').mockResolvedValue(running)
     const cancel = vi.spyOn(AudienceMedalsAPI, 'cancel').mockResolvedValue(cancelled)
-    const view = mount(MedalCollectionSettings, { props: { modelValue: settings, disabled: false }, global: { plugins: [i18n], stubs } })
+    const view = mount(MedalCollectionSettings, { props: { modelValue: settings, disabled: false },
+      global: { plugins: [i18n, createVuetify({ components: { VTextField } })], stubs: { ...stubs, VTextField: false } } })
     try {
       await flushPromises()
+      const interval = view.get<HTMLInputElement>('input[type="number"][max="86400"]')
+      await interval.setValue('0.25')
+      expect(interval.element.checkValidity()).toBe(true)
+      expect(settings.requestIntervalSeconds).toBe(0.25)
       expect(view.get('button[to="/admin/worker-tasks?type=CollectAudienceMedals"]').text()).toBe('查看采集任务列表')
       expect(view.find('[role="dialog"]').exists()).toBe(false)
       expect(details).not.toHaveBeenCalled()
