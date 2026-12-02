@@ -25,8 +25,8 @@ const button = defineComponent({
   setup:(props,{slots}) => () => props.to ? h(RouterLink,{to:props.to},slots.default) :
     h('button',{type:props.type ?? 'button',disabled:props.disabled || props.loading},slots.default?.()),
 })
-const field = defineComponent({props:{modelValue:String,label:String,disabled:Boolean},emits:['update:modelValue'],setup:(props,{emit}) => () =>
-  h('input',{value:props.modelValue,'aria-label':props.label,disabled:props.disabled,onInput:(e:Event) => emit('update:modelValue',(e.target as HTMLInputElement).value)})})
+const field = defineComponent({props:{modelValue:String,label:String,disabled:Boolean,readonly:Boolean},emits:['update:modelValue'],setup:(props,{emit}) => () =>
+  h('input',{value:props.modelValue,'aria-label':props.label,disabled:props.disabled,readOnly:props.readonly,onInput:(e:Event) => emit('update:modelValue',(e.target as HTMLInputElement).value)})})
 const selector = defineComponent({
   props:{modelValue:String,disabled:Boolean,label:String,itemTitle:{type:String,required:true},itemValue:{type:String,required:true},
     items:{type:Array as PropType<Record<string,string>[]>,required:true}},
@@ -37,14 +37,16 @@ const selector = defineComponent({
   ]),
 })
 const checkbox = defineComponent({
-  props: {modelValue: Boolean, disabled: Boolean, label: String}, emits: ['update:modelValue'],
+  props: {modelValue: Boolean, disabled: Boolean, readonly: Boolean, label: String}, emits: ['update:modelValue'],
   setup: (props, {emit}) => () => h('input', {
-    type: 'checkbox', checked: props.modelValue, disabled: props.disabled, 'aria-label': props.label,
+    type: 'checkbox', checked: props.modelValue, disabled: props.disabled, 'aria-readonly': props.readonly, 'aria-label': props.label,
     onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).checked),
   }),
 })
+const snackbar = defineComponent({props:{modelValue:Boolean},setup:(props,{slots}) => () =>
+  props.modelValue ? h('div',{'data-snackbar':''},slots.default?.()) : null})
 const globals = {plugins:[i18n],stubs:{VBtn:button,VIcon:true,VDialog:dialog,VCard:card,VCardText:card,VTextField:field,
-  VSelect:selector,VCheckbox:checkbox,VAlert:card,ConfirmDialog:true,ContentLoading:true}}
+  VSelect:selector,VCheckbox:checkbox,VAlert:card,VSnackbar:snackbar,ConfirmDialog:true,ContentLoading:true}}
 function action(wrapper: VueWrapper, text: string)
 {
   const result = wrapper.findAll('button').find(button => button.text() === text)
@@ -82,15 +84,18 @@ async function openShareDialog(turns: AgentTurn[])
 }
 
 describe('Agent 链接分享与快照', () => {
-  it('同一会话可发布不同范围的快照，各自显示截止回合、链接与查看范围，可单独复制和撤销', async () => {
+  it('创建后底部切换为关闭、撤销和复制，多条链接可以独立查看和操作', async () => {
     const previous = shareLink('old', 't2')
     const created = shareLink('new', 't1', true)
     vi.spyOn(AgentAPI, 'managedShares').mockResolvedValue([previous])
     let complete!: (link: AgentShareLink) => void
     const publish = vi.spyOn(AgentAPI, 'publishShare').mockImplementation(() => new Promise(resolve => { complete = resolve }))
     const revoke = vi.spyOn(AgentAPI, 'revokeShare').mockResolvedValue(undefined)
-    const copy = vi.spyOn(shareLinks, 'copyShareLink').mockResolvedValue(true)
+    const copy = vi.spyOn(shareLinks, 'copyShareLink').mockResolvedValueOnce(false).mockResolvedValue(true)
     const wrapper = await openShareDialog([turn('t1'), turn('t2'), turn('active', 'Running')])
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="链接"]').element.value).toContain('/shares/agent/token-old')
+    await action(wrapper, '新建链接').trigger('click')
+    expect(wrapper.get('.card-actions').findAll('button').map(button => button.text())).toEqual(['关闭', '创建分享链接'])
     const through = wrapper.get('select[aria-label="分享到哪一轮"]')
     const allow = wrapper.get<HTMLInputElement>('input[type=checkbox]')
     expect(through.findAll('option').map(option => option.element.value)).toEqual(['', 't2', 't1'])
@@ -105,22 +110,34 @@ describe('Agent 链接分享与快照', () => {
     expect(wrapper.emitted('busy')?.at(-1)).toEqual([true])
     complete(created)
     await flushPromises()
-    const rows = wrapper.findAll('li')
-    expect(rows).toHaveLength(2)
-    const first = rows[0]!
-    expect(first.text()).toContain('问题 t1')
-    expect(first.text()).toContain('允许无权限账号查看')
-    expect(first.get('time').attributes('datetime')).toBe(created.publishedAtUtc)
-    expect(rows[1]!.text()).toContain('问题 t2')
+    expect(wrapper.find('form, time, li').exists()).toBe(false)
+    expect(wrapper.get('.card-actions').findAll('button').map(button => button.text())).toEqual(['关闭', '撤销分享', '复制链接'])
+    const saved = wrapper.get<HTMLSelectElement>('select[aria-label="已创建的链接"]')
+    expect(saved.element.value).toBe('new')
+    expect(saved.findAll('option').map(option => option.text())).toEqual(['', '问题 t1', '问题 t2'])
+    const savedAccess = wrapper.get<HTMLInputElement>('input[type=checkbox]')
+    expect(savedAccess.attributes('aria-readonly')).toBe('true')
+    expect(savedAccess.element.checked).toBe(true)
     const url = new URL('/shares/agent/token-new', window.location.origin).href
-    expect(first.get('input').element.value).toBe(url)
+    const previousUrl = new URL('/shares/agent/token-old', window.location.origin).href
+    const linkField = wrapper.get<HTMLInputElement>('input[aria-label="链接"]')
+    expect(linkField.element.value).toBe(url)
     await action(wrapper, '复制链接').trigger('click')
     expect(copy).toHaveBeenCalledWith(url)
+    expect(wrapper.get('[role=status]').text()).toBe('请选择链接并手动复制。')
+    await saved.setValue('old')
+    expect(linkField.element.value).toBe(previousUrl)
+    expect(savedAccess.element.checked).toBe(false)
+    expect(wrapper.find('[role=status]').exists()).toBe(false)
+    await action(wrapper, '复制链接').trigger('click')
+    expect(copy).toHaveBeenLastCalledWith(previousUrl)
+    expect(wrapper.get('[data-snackbar]').text()).toBe('链接已复制')
+    await saved.setValue('new')
     await action(wrapper, '撤销分享').trigger('click')
     await flushPromises()
     expect(revoke).toHaveBeenCalledExactlyOnceWith('a', created.id)
-    expect(wrapper.findAll('li')).toHaveLength(1)
-    expect(wrapper.get('li input').element).toHaveProperty('value', new URL('/shares/agent/token-old', window.location.origin).href)
+    expect(wrapper.find('select').exists()).toBe(false)
+    expect(linkField.element.value).toBe(previousUrl)
   })
 
   it('同次提交重试复用请求 ID，明确再次发布时生成新 ID', async () => {
@@ -129,15 +146,21 @@ describe('Agent 链接分享与快照', () => {
       .mockRejectedValueOnce(new Error('暂时离线')).mockResolvedValueOnce(shareLink('first', 't'))
       .mockResolvedValueOnce(shareLink('second', 't'))
     const wrapper = await openShareDialog([turn('t')])
-    for (let index = 0; index < 3; index++) {
+    for (let index = 0; index < 2; index++) {
       await wrapper.get('form').trigger('submit')
       await flushPromises()
     }
+    await action(wrapper, '新建链接').trigger('click')
+    await action(wrapper, '已创建的链接').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="链接"]').element.value).toContain('/shares/agent/token-first')
+    await action(wrapper, '新建链接').trigger('click')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
     const [first, retry, next] = publish.mock.calls
     expect(first).toEqual(['a', 't', false, expect.any(String)])
     expect(retry).toEqual(first)
     expect(next![3]).not.toEqual(first![3])
-    expect(wrapper.findAll('li')).toHaveLength(2)
+    expect(wrapper.get('select').findAll('option').map(option => option.element.value)).toEqual(['', 'second', 'first'])
   })
 
   it('没有已结束回合时不能发布，关闭不会写入', async () => {
@@ -242,14 +265,14 @@ describe('已有 Agent 会话', () => {
     await flushPromises()
     const modal = wrapper.get('[role=dialog][aria-label="分享会话"]')
     expect(router.currentRoute.value.fullPath).toBe('/agent/a')
+    expect(modal.get('input[aria-label="链接"]').element).toHaveProperty('value', new URL('/shares/agent/token-saved', window.location.origin).href)
+    await action(wrapper,'撤销分享').trigger('click')
+    await flushPromises()
+    expect(revoke).toHaveBeenCalledWith('a','saved')
     expect(modal.get('[role=status]').text()).toContain('首轮')
     expect(action(wrapper,'创建分享链接').element.disabled).toBe(true)
     await modal.get('form').trigger('submit')
     expect(publish).not.toHaveBeenCalled()
-    expect(modal.get('.share-links li input').element).toHaveProperty('value', new URL('/shares/agent/token-saved', window.location.origin).href)
-    await action(wrapper,'撤销分享').trigger('click')
-    await flushPromises()
-    expect(revoke).toHaveBeenCalledWith('a','saved')
     const [, signal, snapshot] = stream.mock.calls[0]!
     expect(signal.aborted).toBe(false)
     snapshot({conversation,turns:[{...turn('t1'),draft:'首轮已写完'}],artifacts:[]})
