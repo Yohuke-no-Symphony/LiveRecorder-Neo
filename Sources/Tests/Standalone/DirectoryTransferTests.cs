@@ -28,6 +28,24 @@ public sealed class DirectoryTransferTests : IDisposable
     }
 
     [Fact]
+    public async Task WorkerPreferencesFollowTheInstanceDuringMigration()
+    {
+        var source = Path.Combine(directory, "source");
+        var destination = Directory.CreateDirectory(Path.Combine(directory, "target")).FullName;
+        StandaloneFiles.Save(Path.Combine(source, StandaloneFiles.MARKER), new InstanceManifest(1, Guid.NewGuid(), StandaloneFiles.Platform, source));
+        var preferences = StandaloneWorkerPreferences.Load(source);
+        Assert.True(preferences.IsEnabled("recording"));
+        preferences.WithEnabled("recording", false).WithEnabled("agent", false).Save(source);
+
+        await DirectoryTransfer.CopyAsync(source, destination, _ => { });
+
+        var migrated = StandaloneWorkerPreferences.Load(destination);
+        Assert.False(migrated.IsEnabled("recording"));
+        Assert.False(migrated.IsEnabled("agent"));
+        Assert.True(migrated.IsEnabled("transcoding"));
+    }
+
+    [Fact]
     public async Task CleanupRequiresUnchangedFilesAndPreservesUnrelatedContent()
     {
         var source = Directory.CreateDirectory(Path.Combine(directory, "source")).FullName;

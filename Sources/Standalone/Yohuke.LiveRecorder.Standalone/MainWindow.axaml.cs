@@ -24,6 +24,7 @@ internal partial class MainWindow : Window
     private bool closing;
     private string? requestedConfig;
     private StandaloneNetwork? requestedNetwork;
+    private StandaloneWorkerPreferences? requestedWorkerPreferences;
     private bool reconnect;
     private bool checkingHealth;
     private bool previousServerFailure;
@@ -69,13 +70,16 @@ internal partial class MainWindow : Window
                 return;
             }
             FolderInput.Text = Path.GetDirectoryName(requestedConfig);
-            LoadNetwork(FolderInput.Text);
+            LoadSetupOptions(FolderInput.Text);
             if (explicitConfig is null && !File.Exists(requestedConfig))
             {
                 ShowActivity("上次使用的数据目录暂不可用。连接原磁盘后重试，或选择其他目录。", true);
                 return;
             }
-            await OpenInstanceAsync();
+            if (!WorkerSetup.IsVisible)
+            {
+                await OpenInstanceAsync();
+            }
         }
         catch (Exception error)
         {
@@ -85,11 +89,11 @@ internal partial class MainWindow : Window
 
     private void FolderChanged(object? sender, TextChangedEventArgs args)
     {
-        if (PortInput is not null && FolderInput.Text is { } folder && Path.IsPathFullyQualified(folder))
+        if (PortInput is not null && WorkerSetup is not null)
         {
             try
             {
-                LoadNetwork(folder);
+                LoadSetupOptions(FolderInput.Text);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
             {
@@ -98,13 +102,28 @@ internal partial class MainWindow : Window
         }
     }
 
-    private void LoadNetwork(string? folder)
+    private void LoadSetupOptions(string? folder)
     {
-        if (string.IsNullOrWhiteSpace(folder) || folder == loadedFolder)
+        folder = folder?.Trim();
+        if (string.IsNullOrEmpty(folder) || !Path.IsPathFullyQualified(folder))
+        {
+            WorkerSetup.IsVisible = true;
+            return;
+        }
+        WorkerSetup.IsVisible = StandaloneWorkerPreferences.NeedsInitialSelection(folder);
+        if (folder == loadedFolder)
         {
             return;
         }
         var network = StandaloneNetwork.Load(folder);
+        if (WorkerSetup.IsVisible)
+        {
+            var workers = StandaloneWorkerPreferences.Load(folder);
+            foreach (var choice in WorkerChoices.Children.OfType<CheckBox>())
+            {
+                choice.IsChecked = workers.IsEnabled((string)choice.Tag!);
+            }
+        }
         LanInput.IsChecked = network.AllowLan;
         DynamicInput.IsChecked = network.DynamicPort;
         PortInput.Value = network.Port;
@@ -120,7 +139,7 @@ internal partial class MainWindow : Window
             if (directory is not null)
             {
                 FolderInput.Text = directory;
-                LoadNetwork(directory);
+                LoadSetupOptions(directory);
             }
         }
         catch (Exception error)
@@ -192,6 +211,11 @@ internal partial class MainWindow : Window
         }
         requestedConfig = Path.Combine(Path.GetFullPath(directory), "settings.json");
         requestedNetwork = new(LanInput.IsChecked == true, DynamicInput.IsChecked == true, decimal.ToInt32(PortInput.Value ?? 9089));
+        requestedWorkerPreferences = WorkerSetup.IsVisible ? new StandaloneWorkerPreferences
+        {
+            DisabledKinds = [.. WorkerChoices.Children.OfType<CheckBox>()
+                .Where(choice => choice.IsChecked != true).Select(choice => (string)choice.Tag!)]
+        } : null;
     }
 
     private async Task OpenInstanceAsync()
@@ -200,7 +224,7 @@ internal partial class MainWindow : Window
         {
             return;
         }
-        await ChangeInstanceAsync(() => runtime.StartAsync(requestedConfig, requestedNetwork));
+        await ChangeInstanceAsync(() => runtime.StartAsync(requestedConfig, requestedNetwork, requestedWorkerPreferences));
     }
 
     internal async Task<StandaloneStatus> ChangeInstanceAsync(Func<Task<StandaloneStatus>> change)
@@ -223,6 +247,7 @@ internal partial class MainWindow : Window
             }
             requestedConfig = runtime.ConfigFile;
             requestedNetwork = null;
+            requestedWorkerPreferences = null;
             var folder = Path.GetDirectoryName(requestedConfig);
             if (folder is not null)
             {
@@ -255,21 +280,29 @@ internal partial class MainWindow : Window
         }
     }
 
-    internal async Task<StandaloneStatus> RetryComponentAsync(string component)
+    internal Task<StandaloneStatus> RetryComponentAsync(string component) =>
+        ChangeComponentAsync(() => runtime.RetryAsync(component), component is "server" or "database" || browser is null);
+
+    internal Task<StandaloneStatus> SetWorkerEnabledAsync(string kind, bool enabled) =>
+        ChangeComponentAsync(() => runtime.SetWorkerEnabledAsync(kind, enabled), reloadBrowser: false);
+
+    private async Task<StandaloneStatus> ChangeComponentAsync(Func<Task> change, bool reloadBrowser)
     {
-        async Task<StandaloneStatus> RetryAsync()
+        async Task<StandaloneStatus> ChangeAsync()
         {
-            await runtime.RetryAsync(component);
+            await change();
             return await runtime.StatusAsync();
         }
-        if (component is "server" or "database" || browser is null)
+        if (reloadBrowser)
         {
-            return await ChangeInstanceAsync(RetryAsync);
+            return await ChangeInstanceAsync(ChangeAsync);
         }
         await operation.WaitAsync();
         try
         {
-            return await Task.Run(RetryAsync);
+            var status = await Task.Run(ChangeAsync);
+            UpdateShellState(status);
+            return status;
         }
         finally
         {
@@ -380,9 +413,10 @@ internal partial class MainWindow : Window
 
     private void UpdateShellState(StandaloneStatus status)
     {
+        var enabled = status.Workers.Count(worker => worker.Enabled);
         var online = status.Workers.Count(worker => worker.Online);
         var degraded = status.State == "degraded";
-        ShellState.Text = degraded ? $"本机 · Worker {online}/{status.Workers.Length} 在线" : "本机运行中";
+        ShellState.Text = degraded ? $"本机 · Worker {online}/{enabled} 在线" : "本机运行中";
         StateDot.Classes.Set("warning", degraded);
         ToolTip.SetTip(ShellState, status.Error ?? $"网页端口 {status.WebPort} · {online} 个 Worker 在线");
     }

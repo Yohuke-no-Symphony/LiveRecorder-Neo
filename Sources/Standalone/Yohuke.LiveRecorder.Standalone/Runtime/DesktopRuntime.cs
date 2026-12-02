@@ -58,12 +58,12 @@ internal sealed class DesktopRuntime : IAsyncDisposable
         StandaloneFiles.Save(Path.Combine(preferences, "active.json"), location);
     }
 
-    internal async Task<StandaloneStatus> StartAsync(string configFile, StandaloneNetwork? network = null)
+    internal async Task<StandaloneStatus> StartAsync(string configFile, StandaloneNetwork? network = null, StandaloneWorkerPreferences? workerPreferences = null)
     {
         await gate.WaitAsync();
         try
         {
-            return await StartLockedAsync(configFile, network);
+            return await StartLockedAsync(configFile, network, workerPreferences);
         }
         finally
         {
@@ -71,7 +71,7 @@ internal sealed class DesktopRuntime : IAsyncDisposable
         }
     }
 
-    private async Task<StandaloneStatus> StartLockedAsync(string configFile, StandaloneNetwork? network)
+    private async Task<StandaloneStatus> StartLockedAsync(string configFile, StandaloneNetwork? network, StandaloneWorkerPreferences? workerPreferences = null)
     {
         var config = StandaloneFiles.ConfigPath(configFile);
         var directory = Path.GetDirectoryName(config)!;
@@ -85,7 +85,7 @@ internal sealed class DesktopRuntime : IAsyncDisposable
         try
         {
             StandaloneFiles.CheckCandidate(directory);
-            var status = await LaunchAsync(config, network);
+            var status = await LaunchAsync(config, network, workerPreferences: workerPreferences);
             if (Location(preferences)?.Config != config)
             {
                 Remember(new DesktopLocation(config));
@@ -110,12 +110,13 @@ internal sealed class DesktopRuntime : IAsyncDisposable
         }
     }
 
-    private async Task<StandaloneStatus> LaunchAsync(string config, StandaloneNetwork? network, Guid? migration = null)
+    private async Task<StandaloneStatus> LaunchAsync(string config, StandaloneNetwork? network, Guid? migration = null,
+        StandaloneWorkerPreferences? workerPreferences = null)
     {
         host = new HostConnection(programs, config, message => Progress?.Invoke(message));
         try
         {
-            lastStatus = await host.CallAsync<StandaloneStatus>("start", network, migration: migration);
+            lastStatus = await host.CallAsync<StandaloneStatus>("start", network, migration: migration, workerPreferences: workerPreferences);
             started = DateTime.UtcNow;
             return lastStatus;
         }
@@ -173,14 +174,16 @@ internal sealed class DesktopRuntime : IAsyncDisposable
     internal Task<StandaloneAdmin> AdminAsync(bool reveal = false, bool reset = false) => CallAsync<StandaloneAdmin>("admin", reveal: reveal, reset: reset);
     internal Task<string> PythonWorkDirectoryAsync(string? directory = null) => CallAsync<string>("python-directory", directory: directory);
     internal Task<string[]> ActivitiesAsync() => CallAsync<string[]>("activities");
+    internal Task SetWorkerEnabledAsync(string kind, bool enabled) => CallAsync<bool>("worker-enabled", kind, workerEnabled: enabled);
 
-    private async Task<T> CallAsync<T>(string command, string? component = null, bool reveal = false, bool reset = false, string? directory = null)
+    private async Task<T> CallAsync<T>(string command, string? component = null, bool reveal = false, bool reset = false,
+        string? directory = null, bool? workerEnabled = null)
     {
         await gate.WaitAsync();
         try
         {
             var connected = host ?? throw new InvalidOperationException("请先启动本机实例。");
-            return await connected.CallAsync<T>(command, component: component, reveal: reveal, reset: reset, directory: directory);
+            return await connected.CallAsync<T>(command, component: component, reveal: reveal, reset: reset, directory: directory, workerEnabled: workerEnabled);
         }
         finally
         {
@@ -316,7 +319,7 @@ internal sealed class DesktopRuntime : IAsyncDisposable
     private async Task VerifyAsync()
     {
         var connection = host!;
-        Progress?.Invoke("正在验证新位置的管理员会话和五个节点…");
+        Progress?.Invoke("正在验证新位置的管理员会话和已启用的 Worker…");
         var session = await connection.CallAsync<string>("session");
         var uri = new Uri($"http://127.0.0.1:{lastStatus!.WebPort}");
         using var handler = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false };
@@ -332,17 +335,17 @@ internal sealed class DesktopRuntime : IAsyncDisposable
         do
         {
             lastStatus = await connection.CallAsync<StandaloneStatus>("status");
-            if (lastStatus.Workers.Length == 5 && lastStatus.Workers.All(worker => worker.Online && worker.Error is null))
+            if (lastStatus.State == "ready")
             {
                 return;
             }
-            if (lastStatus.Workers.Any(item => item.State == "failed"))
+            if (lastStatus.Workers.Any(item => item.Enabled && item.State == "failed"))
             {
                 break;
             }
             await Task.Delay(500);
         } while (DateTime.UtcNow < deadline);
-        throw new IOException("新位置的五个 Worker 尚未全部连接，正在恢复原安装。");
+        throw new IOException("新位置的本机服务或已启用的 Worker 尚未就绪，正在恢复原安装。");
     }
 
     internal async Task CleanPreviousAsync()

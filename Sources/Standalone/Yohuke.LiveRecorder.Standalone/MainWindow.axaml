@@ -53,6 +53,17 @@
                 <Button Grid.Column="1" Click="BrowseSetup"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="FolderOpenOutline" /><TextBlock Text="浏览" /></StackPanel></Button>
               </Grid>
             </StackPanel>
+            <StackPanel Name="WorkerSetup" Spacing="5">
+              <TextBlock Text="本机 Worker" Classes="field-label" />
+              <TextBlock Text="勾选安装后自动启动的 Worker。可在桌面设置中随时启停。" Classes="detail" />
+              <WrapPanel Name="WorkerChoices" ItemWidth="96">
+                <CheckBox Content="录像" Tag="recording" IsChecked="True" />
+                <CheckBox Content="转码" Tag="transcoding" IsChecked="True" />
+                <CheckBox Content="切片" Tag="clip" IsChecked="True" />
+                <CheckBox Content="运营分析" Tag="analytics" IsChecked="True" />
+                <CheckBox Content="Agent" Tag="agent" IsChecked="True" />
+              </WrapPanel>
+            </StackPanel>
             <Border Classes="divider" />
             <StackPanel Spacing="8">
               <ToggleButton Name="NetworkOptions" Classes="disclosure" HorizontalAlignment="Stretch" AutomationProperties.Name="展开或收起网络设置" IsCheckedChanged="ExpandNetwork">

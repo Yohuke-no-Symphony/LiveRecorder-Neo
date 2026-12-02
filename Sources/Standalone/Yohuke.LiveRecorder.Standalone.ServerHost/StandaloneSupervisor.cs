@@ -16,6 +16,7 @@ internal sealed class StandaloneSupervisor(string config, Action<string> progres
     private PortableDatabase? portable;
     private StandaloneWebServer? web;
     private StandaloneNetwork network = new();
+    private StandaloneWorkerPreferences workerPreferences = new();
     private int port;
     private int controlPort;
     private bool active;
@@ -40,6 +41,15 @@ internal sealed class StandaloneSupervisor(string config, Action<string> progres
                     }
                     Open(request.Migration);
                     network = request.Network ?? StandaloneNetwork.Load(root);
+                    if (request.WorkerPreferences is { } selection && StandaloneWorkerPreferences.NeedsInitialSelection(root))
+                    {
+                        selection.Save(root);
+                        workerPreferences = selection;
+                    }
+                    else
+                    {
+                        workerPreferences = StandaloneWorkerPreferences.Load(root);
+                    }
                     active = true;
                     monitor ??= MonitorAsync(lifetime.Token);
                     try
@@ -64,6 +74,10 @@ internal sealed class StandaloneSupervisor(string config, Action<string> progres
                     return await RequireWeb().PythonWorkDirectoryAsync(request.Directory, token);
                 case "activities":
                     return web is null ? Array.Empty<string>() : await web.GetActivitiesAsync(token);
+                case "worker-enabled":
+                    await SetWorkerEnabledAsync(FindWorker(request.Component),
+                        request.WorkerEnabled ?? throw new ArgumentException("请指定是否启用 Worker。"), token);
+                    return true;
                 case "retry":
                     if (request.Component is "database" or "server")
                     {
@@ -74,9 +88,12 @@ internal sealed class StandaloneSupervisor(string config, Action<string> progres
                     }
                     else
                     {
-                        var running = RequireWeb();
-                        var worker = workers.FirstOrDefault(item => item.Kind == request.Component) ?? throw new ArgumentException("未知的 Worker 类型。");
-                        await worker.RetryAsync(() => running.PrepareWorkerAsync(worker.Kind, root, port, controlPort, token));
+                        var worker = FindWorker(request.Component);
+                        if (!workerPreferences.IsEnabled(worker.Kind))
+                        {
+                            throw new InvalidOperationException("此 Worker 已停止，请先启动。");
+                        }
+                        await RetryWorkerAsync(RequireWeb(), worker, token);
                     }
                     return true;
                 case "stop":
@@ -94,6 +111,35 @@ internal sealed class StandaloneSupervisor(string config, Action<string> progres
     }
 
     private StandaloneWebServer RequireWeb() => web ?? throw new InvalidOperationException(error ?? "本机 Server 尚未就绪。");
+
+    private LocalWorker FindWorker(string? kind) => workers.FirstOrDefault(worker => worker.Kind == kind)
+        ?? throw new ArgumentException("未知的 Worker 类型。");
+
+    private IEnumerable<LocalWorker> EnabledWorkers => workers.Where(worker => workerPreferences.IsEnabled(worker.Kind));
+
+    private Task RetryWorkerAsync(StandaloneWebServer running, LocalWorker worker, CancellationToken token) =>
+        worker.RetryAsync(() => running.PrepareWorkerAsync(worker.Kind, root, port, controlPort, token));
+
+    private async Task SetWorkerEnabledAsync(LocalWorker worker, bool enabled, CancellationToken token)
+    {
+        if (workerPreferences.IsEnabled(worker.Kind) == enabled)
+        {
+            return;
+        }
+
+        var running = enabled ? RequireWeb() : null;
+        var updated = workerPreferences.WithEnabled(worker.Kind, enabled);
+        updated.Save(root);
+        workerPreferences = updated;
+        if (running is not null)
+        {
+            await RetryWorkerAsync(running, worker, token);
+        }
+        else
+        {
+            await worker.StopAsync();
+        }
+    }
 
     private void Open(Guid? migration)
     {
@@ -162,9 +208,9 @@ internal sealed class StandaloneSupervisor(string config, Action<string> progres
             }
         }
         writes = true;
-        progress("正在启动录像、转码、切片、运营分析和 Agent 节点…");
+        progress("正在检查本机 Worker 的启动设置…");
         workers = (await RequireWeb().GetWorkersAsync(token)).Select(item => new LocalWorker(item.Kind, root, programs)).ToArray();
-        foreach (var worker in workers)
+        foreach (var worker in EnabledWorkers)
         {
             await worker.TickAsync();
         }
@@ -181,12 +227,16 @@ internal sealed class StandaloneSupervisor(string config, Action<string> progres
         }
         var rows = workers.Select(worker =>
         {
+            if (!workerPreferences.IsEnabled(worker.Kind))
+            {
+                return new StandaloneWorker(worker.Kind, "stopped", false, null, null, Enabled: false);
+            }
             var row = observations.FirstOrDefault(item => item.Kind == worker.Kind);
             return new StandaloneWorker(worker.Kind, worker.State, worker.State == "running" && row?.Online == true,
                 row?.LastSeenAtUtc, worker.Error ?? row?.Error);
         }).ToArray();
         var state = web is null || web.IsStopping || mongo is not { Exited: false } ? (active ? "failed" : "stopped")
-            : rows.All(row => row.Online && row.Error is null) ? "ready" : "degraded";
+            : rows.All(row => !row.Enabled || (row.Online && row.Error is null)) ? "ready" : "degraded";
         if (state == "ready" && portable is { AwaitingConfirmation: true })
         {
             await RequireWeb().GetSessionAsync(token);
@@ -230,7 +280,7 @@ internal sealed class StandaloneSupervisor(string config, Action<string> progres
                     {
                         failures = 0;
                     }
-                    foreach (var worker in workers)
+                    foreach (var worker in EnabledWorkers)
                     {
                         await worker.TickAsync();
                     }

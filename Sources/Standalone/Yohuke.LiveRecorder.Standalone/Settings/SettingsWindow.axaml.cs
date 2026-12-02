@@ -543,38 +543,43 @@ internal partial class SettingsWindow : Window
 
     private async Task ReadWorkersAsync()
     {
-        if (refreshing)
+        if (refreshing || busy)
         {
             return;
         }
         refreshing = true;
         try
         {
-            status = await Task.Run(runtime.StatusAsync);
-            if (closed || Tabs.SelectedIndex != 3)
+            var current = await Task.Run(runtime.StatusAsync);
+            if (!closed && !busy && Tabs.SelectedIndex == 3)
             {
-                return;
-            }
-            ServerState.Text = StateText(status.State) + (status.Error is null ? "" : "\n" + status.Error);
-            foreach (var obsolete in workerRows.Keys.Except(status.Workers.Select(worker => worker.Kind), StringComparer.OrdinalIgnoreCase).ToArray())
-            {
-                WorkersList.Children.Remove(workerRows[obsolete]);
-                workerRows.Remove(obsolete);
-            }
-            foreach (var worker in status.Workers)
-            {
-                if (!workerRows.TryGetValue(worker.Kind, out var row))
-                {
-                    row = new(worker.Kind, RestartAsync);
-                    workerRows.Add(worker.Kind, row);
-                    WorkersList.Children.Add(row);
-                }
-                row.Update(worker);
+                DisplayWorkers(current);
             }
         }
         finally
         {
             refreshing = false;
+        }
+    }
+
+    private void DisplayWorkers(StandaloneStatus current)
+    {
+        status = current;
+        ServerState.Text = StateText(current.State) + (current.Error is null ? "" : "\n" + current.Error);
+        foreach (var obsolete in workerRows.Keys.Except(current.Workers.Select(worker => worker.Kind), StringComparer.OrdinalIgnoreCase).ToArray())
+        {
+            WorkersList.Children.Remove(workerRows[obsolete]);
+            workerRows.Remove(obsolete);
+        }
+        foreach (var worker in current.Workers)
+        {
+            if (!workerRows.TryGetValue(worker.Kind, out var row))
+            {
+                row = new(worker.Kind, RestartAsync, SetWorkerEnabledAsync);
+                workerRows.Add(worker.Kind, row);
+                WorkersList.Children.Add(row);
+            }
+            row.Update(worker);
         }
     }
 
@@ -602,9 +607,25 @@ internal partial class SettingsWindow : Window
             {
                 return;
             }
-            await owner.RetryComponentAsync(component);
-            await ReadWorkersAsync();
+            DisplayWorkers(await owner.RetryComponentAsync(component));
             Feedback.Text = "已重新启动" + title + "。";
+        });
+    }
+
+    private async Task SetWorkerEnabledAsync(string kind, string title, bool enabled)
+    {
+        await ActAsync(async () =>
+        {
+            if (!enabled)
+            {
+                var impact = kind == "recording" ? "此 Worker 负责的房间会停止录制。" : "正在执行的任务可能会中断。";
+                if (!await new ConfirmWindow($"停止{title} Worker", impact + "再次启动前，它将保持停止。", "停止").ShowDialog<bool>(this))
+                {
+                    return;
+                }
+            }
+            DisplayWorkers(await owner.SetWorkerEnabledAsync(kind, enabled));
+            Feedback.Text = enabled ? $"已启用{title} Worker。" : $"已停止{title} Worker。";
         });
     }
 
