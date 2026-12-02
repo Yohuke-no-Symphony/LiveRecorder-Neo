@@ -1,8 +1,7 @@
 <template>
   <section class="agent-workspace" :aria-label="t('agentChat.title')" @keydown.esc="closePanels">
-    <div class="agent-layout">
-      <button v-if="historyOpen" type="button" class="agent-backdrop" :aria-label="t('agentChat.close')" @click="historyOpen = false"/>
-      <aside class="agent-history" :class="{'is-open':historyOpen}" :aria-label="t('agentChat.history')">
+    <AgentHistoryLayout v-model:open="historyOpen">
+      <template #history>
         <header>
           <v-btn prepend-icon="mdi-square-edit-outline" class="agent-new" variant="text" :disabled="busy" @click="newChat">{{ t('agentChat.newChat') }}</v-btn>
           <v-btn icon="mdi-close" size="small" variant="text" class="agent-mobile" :aria-label="t('agentChat.close')" @click="historyOpen = false"/>
@@ -22,10 +21,11 @@
           <ContentLoading v-if="historyBusy"/>
           <v-btn v-else-if="nextHistory" variant="text" size="small" @click="loadHistory(true)">{{ t('agentChat.more') }}</v-btn>
         </div>
-      </aside>
+      </template>
       <div class="agent-main">
         <header class="agent-top">
-          <v-btn icon="mdi-history" class="agent-mobile" size="small" variant="text" :aria-label="t('agentChat.history')" @click="historyOpen = true"/>
+          <v-btn icon="mdi-history" class="agent-mobile" size="small" variant="text" aria-controls="agent-history" :aria-expanded="historyOpen"
+                 :aria-label="t('agentChat.history')" @click="historyOpen = true"/>
           <h1><v-icon v-if="conversation" icon="mdi-chat-outline" size="19"/>{{ conversation?.title }}</h1>
           <v-btn v-if="conversation" icon="mdi-pencil-outline" size="small" variant="text" :aria-label="t('agentChat.rename')" :title="t('agentChat.rename')" :disabled="busy" @click="startRename(conversation)"/>
           <v-btn v-if="conversation && turns.some(t => !agentTurnActive(t.state))" icon="mdi-share-variant-outline" size="small" variant="text" :aria-label="t('agentChat.share')" :title="t('agentChat.share')" @click="shareDialog = true"/>
@@ -76,7 +76,7 @@
           <AgentFiles v-else v-model="selectedFile" class="agent-file-panel" :conversation-id="id" :files="artifacts" @close="filesOpen = false"/>
         </template>
       </v-dialog>
-    </div>
+    </AgentHistoryLayout>
     <v-dialog v-model="shareDialog" :persistent="shareBusy" scrollable max-width="580" :aria-label="t('agentChat.share')">
       <AgentShareDialog v-if="shareDialog && id" :key="id" :conversation-id="id" :turns="turns" @busy="shareBusy = $event" @close="shareDialog = false"/>
     </v-dialog>
@@ -111,6 +111,7 @@ import ContentCard from '@/components/common/ContentCard.vue'
 import type {AgentModelProvider,AgentModelSelection} from '@/models/agentChat'
 import AgentPresetControls from '@/components/agent/AgentPresetControls.vue'
 import AgentComposer from '@/components/agent/AgentComposer.vue'
+import AgentHistoryLayout from '@/components/agent/AgentHistoryLayout.vue'
 import AgentQuestion from '@/components/agent/AgentQuestion.vue'
 import AgentTurnView from '@/components/agent/AgentTurn.vue'
 import AgentFiles from '@/components/agent/AgentFiles.vue'
@@ -483,14 +484,10 @@ function removeChat(): void
   --agent-emphasis: color-mix(in srgb, rgb(var(--v-theme-primary)) 74%, rgb(var(--v-theme-on-surface)));
   --agent-question-bg: color-mix(in srgb, rgb(var(--v-theme-primary)) 16%, rgb(var(--v-theme-surface)));
   --agent-question-fg: color-mix(in srgb, rgb(var(--v-theme-primary)) 36%, rgb(var(--v-theme-on-surface)));
-  --agent-input-surface: #f2f3f5; --agent-canvas:#fff; --agent-sidebar:#f6f6f7;
   accent-color: rgb(var(--v-theme-primary));
   flex: 1; min-width: 0; min-height: 0; container-type: inline-size; }
-:global(.v-theme--night .agent-workspace) { --agent-input-surface:#303134; --agent-canvas:#191a1c; --agent-sidebar:#232426; }
 .agent-workspace :deep(::selection) { color:rgb(var(--v-theme-surface)); background:var(--agent-emphasis); }
 .agent-workspace :deep(:focus-visible) { outline-color:rgb(var(--v-theme-primary)); }
-.agent-layout { position: relative; display: flex; width: 100%; height: 100%; overflow: hidden; background: var(--agent-canvas); color: rgb(var(--v-theme-on-surface)); }
-.agent-history { flex: 0 0 clamp(180px, 20%, 272px); display: flex; flex-direction: column; min-width: 0; padding: 13px 10px; background: var(--agent-sidebar); border-inline-end: var(--agent-border); }
 .agent-history header,.agent-top,.agent-edit { display: flex; align-items: center; gap: 6px; }
 .agent-history header { justify-content: space-between; }
 .agent-history-title { margin: 14px 10px 8px; color: rgba(var(--v-theme-on-surface), .65); font-size: .8rem; font-weight: 600; }
@@ -516,13 +513,10 @@ function removeChat(): void
 .agent-welcome .v-icon { font-size: 2.4rem; color: rgba(var(--v-theme-on-surface),.38); }
 .agent-welcome h2 { font-size: clamp(1.23rem, 2vw, 1.7rem); font-weight: 520; letter-spacing: -.015em; }
 .agent-file-panel { height: min(72dvh, 600px); overflow: hidden; border-radius: 14px; }
-.agent-backdrop,.agent-mobile { display: none; }
+.agent-mobile { display: none; }
 .agent-edit { justify-content: space-between; font-size: .875rem; }
 @container (max-width: 680px) {
   .agent-mobile { display: inline-flex; }
-  .agent-history { display: none; }
-  .agent-backdrop { display: block; position: absolute; inset: 0; z-index: 3; background: rgba(0,0,0,.35); }
-  .agent-history.is-open { display: flex; position: absolute; inset: 0 auto 0 0; z-index: 4; width: min(85%,270px); }
   .agent-top { min-height: 38px; padding: 2px 8px; }
 }
 </style>

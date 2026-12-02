@@ -16,18 +16,24 @@ defineProps<Pick<AgentMentionCandidate, 'kind' | 'id' | 'name'>>()
 
 <style scoped>
 .agent-mention-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: .2em;
+  max-width: 100%;
+  vertical-align: middle;
   padding: .08em .35em;
   border-radius: .4em;
   background: rgba(var(--v-theme-primary), .18);
   font-weight: 550;
   overflow-wrap: anywhere;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
 }
 .mention-symbol {
   --event-avatar-size: 1.1em;
-  margin-inline-end: .2em;
-  vertical-align: -.16em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  line-height: 1;
   user-select: none;
   pointer-events: none;
 }

@@ -178,8 +178,8 @@ function onKeydown(event: KeyboardEvent): boolean
 
 <style scoped>
 .agent-composer {
-  position: relative; display: grid; gap: 5px; padding: 10px; border: 0; border-radius: 18px;
-  background: var(--agent-input-surface, rgb(var(--v-theme-surface))); color: inherit;
+  position: relative; display: grid; gap: 5px; padding: 10px; border: var(--agent-border); border-radius: 18px;
+  background: rgb(var(--v-theme-surface)); color: rgb(var(--v-theme-on-surface));
 }
 .agent-input-actions { display: flex; align-items: center; gap: 8px; }
 .agent-input-space { flex: 1; }
