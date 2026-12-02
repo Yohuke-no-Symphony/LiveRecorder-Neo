@@ -62,3 +62,18 @@ it('放大后拖拽限于图像边缘，松开后停止平移', async () => {
     expect(image.element.style.transform).toBe('translate(100px, -50px) scale(1.5)')
   } finally { wrapper.unmount() }
 })
+
+it('在放大的图片上右键或 Control 单击可打开浏览器图片菜单', async () => {
+  const {wrapper, area, image} = await openImage()
+  try {
+    await wrapper.get('button[aria-label="放大"]').trigger('click')
+    for (const options of [{button: 2}, {button: 0, ctrlKey: true}]) {
+      image.element.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 3, ...options}))
+      const menu = new MouseEvent('contextmenu', {bubbles: true, cancelable: true, ...options})
+      image.element.dispatchEvent(menu)
+      expect(menu.defaultPrevented).toBe(false)
+      expect(area.element.setPointerCapture).not.toHaveBeenCalled()
+      expect(area.classes()).not.toContain('dragging')
+    }
+  } finally { wrapper.unmount() }
+})

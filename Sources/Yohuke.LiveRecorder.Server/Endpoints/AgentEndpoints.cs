@@ -14,17 +14,18 @@ internal static class AgentEndpoints
 {
     internal static void MapAgentEndpoints(this WebApplication app)
     {
-        var api = app.MapGroup("/api/agent").RequireAuthorization(UserPermissionNames.AGENT_USE);
-        api.AddEndpointFilter(async (context, next) =>
+        var authenticated = app.MapGroup("/api/agent").RequireAuthorization();
+        authenticated.AddEndpointFilter(async (context, next) =>
         {
             context.HttpContext.Response.Headers.CacheControl = "private, no-store";
             return await next(context);
         });
+        var api = authenticated.MapGroup("").RequireAuthorization(UserPermissionNames.AGENT_USE);
         api.MapGet("/models", (AgentConversationStore store, CancellationToken ct) => store.ModelsAsync(ct));
         api.MapGet("/mentions", (HttpContext h, string? q, AgentDataTools service, CancellationToken ct) => service.MentionsAsync(Owner(h), q, ct));
         api.MapGet("/legacy/{turnId}", (HttpContext h, string turnId, AgentConversationStore s, CancellationToken ct) => s.LookupAsync(Owner(h), turnId, ct));
         var conversations = api.MapGroup("/conversations");
-        AgentSharingEndpoints.Map(api, conversations);
+        AgentSharingEndpoints.Map(authenticated.MapGroup("/share-links/{token}"), conversations);
         conversations.MapGet("", (HttpContext h, string? before, AgentConversationStore s, CancellationToken ct) => s.ListAsync(Owner(h), before, ct));
         conversations.MapPost("", (HttpContext h, JsonObject body, AgentConversationStore s, CancellationToken ct) => s.CreateAsync(Owner(h), body, ct));
         conversations.MapGet("/{id}", (HttpContext h, string id, string? before, AgentConversationStore s, CancellationToken ct) => s.PageAsync(Owner(h), id, before, ct));

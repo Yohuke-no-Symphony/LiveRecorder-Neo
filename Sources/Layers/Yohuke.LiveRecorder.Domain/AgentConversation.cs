@@ -21,6 +21,7 @@ public sealed class AgentConversation : Entity
     [JsonIgnore] public bool Deleted { get; set; }
     [JsonIgnore] public bool Initializing { get; set; }
     [JsonIgnore] public string? ForkKey { get; set; }
+    [JsonIgnore] public string? JoinedShareId { get; set; }
     [JsonIgnore] public string[] RequiredPermissions { get; set; } = [];
     [JsonIgnore] public string[] SourceSessionIds { get; set; } = [];
     [JsonIgnore] public string[] SourceWorkspaceIds { get; set; } = [];

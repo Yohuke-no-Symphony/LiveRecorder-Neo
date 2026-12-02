@@ -74,6 +74,7 @@ describe('录像权限路由边界', () =>
 describe('分享链接路由边界', () =>
 {
   const links = ['/shares/clips/clip-1/test-link_token', '/sessions/recording-1?at=123456']
+  const agentLink = '/shares/agent/test-snapshot-token'
 
   it('未登录打开带密码的分享时，只用净化后的地址回跳', async () =>
   {
@@ -89,11 +90,11 @@ describe('分享链接路由边界', () =>
     expect(takeSharePassword(path)).toBeUndefined()
   })
 
-  it.each(links)('未登录访问 %s 后，登录回到含原参数的链接', async link =>
+  it.each([...links, agentLink])('未登录访问 %s 后，登录回到含原参数的链接', async link =>
   {
     await router.replace('/account')
     const auth = useAuthStore()
-    const viewer = { ...auth.user!, permissions: [PERMISSIONS.viewRecordings] }
+    const viewer = { ...auth.user!, permissions: link === agentLink ? [] : [PERMISSIONS.viewRecordings] }
     auth.user = null
     await router.push(link)
     expect(router.currentRoute.value.path).toBe('/login')
@@ -115,6 +116,18 @@ describe('分享链接路由边界', () =>
     {
       wrapper.unmount()
     }
+  })
+
+  it('零业务权限的有效账号可以打开 Agent 分享卡片，待审批账号回到访问状态页', async () =>
+  {
+    const auth = useAuthStore()
+    await router.push(agentLink)
+    expect(router.currentRoute.value.fullPath).toBe(agentLink)
+    await router.push('/agent')
+    expect(router.currentRoute.value.path).toBe('/account')
+    auth.user!.status = 'Pending'
+    await router.push(agentLink)
+    expect(router.currentRoute.value.path).toBe('/access')
   })
 
   it.each(links)('访问 %s 需要查看权限，下载权限独立', async link =>

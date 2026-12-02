@@ -232,13 +232,23 @@ public sealed class AgentDataTools
 
     private async Task<UserAccount> UserAsync(string ownerId, IEnumerable<string> permissions, CancellationToken ct)
     {
-        var user = await context.Collection<UserAccount>("users").Find(item => item.Id == ownerId && item.Status == "Active").FirstOrDefaultAsync(ct);
-        if (user is null || user.Role != "Admin" && (!user.Permissions.Contains(PermissionIds.AGENT_USE) || !permissions.All(user.Permissions.Contains)))
+        var user = await ActiveUserAsync(ownerId, ct);
+        if (!CanUseAgent(user, permissions))
         {
             throw new InfrastructureException(MessageCode.REQUEST_FORBIDDEN, 403);
         }
         return user;
     }
+
+    internal async Task<bool> CanUseAgentAsync(string userId, IEnumerable<string> permissions, CancellationToken ct) =>
+        CanUseAgent(await ActiveUserAsync(userId, ct), permissions);
+
+    private async Task<UserAccount> ActiveUserAsync(string userId, CancellationToken ct) =>
+        await context.Collection<UserAccount>("users").Find(user => user.Id == userId && user.Status == "Active").FirstOrDefaultAsync(ct)
+        ?? throw new InfrastructureException(MessageCode.REQUEST_FORBIDDEN, 403);
+
+    private static bool CanUseAgent(UserAccount user, IEnumerable<string> permissions) =>
+        user.Role == "Admin" || user.Permissions.Contains(PermissionIds.AGENT_USE) && permissions.All(user.Permissions.Contains);
 
     private async Task<JsonNode> ClipsAsync(string ownerId, AgentToolArguments args, DateTime asOfUtc, CancellationToken ct)
     {

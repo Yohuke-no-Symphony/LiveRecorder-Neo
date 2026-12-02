@@ -1,21 +1,23 @@
 <template>
   <div class="shared-view">
-    <header>
-      <h1>{{ page?.title }}</h1>
-      <v-btn v-if="page" size="small" :loading="forking" variant="text" prepend-icon="mdi-source-branch" @click="fork">{{ t('agentChat.copyShare') }}</v-btn>
-    </header>
     <ContentLoadError v-if="error" :message="error" @retry="read(false)"/>
     <ContentLoading v-if="loading && !page"/>
-    <div v-if="page" class="shared-scroll">
+    <ContentCard v-if="page" :title="page.title || t('agentChat.untitled')">
+      <template v-if="page.canJoin" #header-actions>
+        <v-btn color="primary" size="small" prepend-icon="mdi-plus" :loading="joining" :disabled="loading || joining" @click="join">
+          {{ t('agentChat.joinShare') }}
+        </v-btn>
+      </template>
+      <v-alert v-if="joinError" type="error" density="compact">{{ joinError }}</v-alert>
       <div class="shared-page">
-        <v-btn v-if="page.nextBefore" variant="text" size="small" :loading="loading" @click="read(true)">{{ t('agentChat.more') }}</v-btn>
+        <v-btn v-if="page.nextBefore" variant="text" size="small" :loading="loading" :disabled="joining" @click="read(true)">{{ t('agentChat.more') }}</v-btn>
         <article v-for="{turn, attachments, linkedFiles, timeline} in sharedTurns" :key="turn.id">
-          <p class="shared-question"><AgentMentionText :text="turn.question" :mentions="turn.mentions"/></p>
+          <AgentQuestion :text="turn.question" :mentions="turn.mentions"/>
           <template v-for="part in timeline" :key="part.key">
-            <p v-if="part.kind === 'guidance'" class="shared-question"><AgentMentionText :text="part.text" :mentions="part.mentions"/></p>
+            <AgentQuestion v-if="part.kind === 'guidance'" :text="part.text" :mentions="part.mentions" :label="t('agentChat.guidance')"/>
             <p v-else-if="part.kind === 'activity'" class="muted"><v-icon icon="mdi-tools" size="16"/> {{ activityLabel(part.activity) }}</p>
             <AgentHtmlPreview v-else-if="part.kind === 'report'" :id="reportElementId(turn.id, part.file.id)"
-                              :file="part.file" source="share" :source-id="shareId"/>
+                              :file="part.file" source="share" :source-id="token"/>
             <AgentMarkdown v-else :block="part.block" :files="linkedFiles"
                           @file="file => isHtmlReport(file) ? focusReport(turn.id, file.id) : previewId = file.id"/>
           </template>
@@ -23,40 +25,42 @@
           <div v-for="file in attachments" :key="file.id" class="shared-file">
             <button v-if="file.contentType === 'image/png'" type="button" class="shared-image" :aria-label="t('agentChat.preview') + ' · ' + file.name"
                     @click="previewId = file.id">
-              <img :src="AgentAPI.sharedFile(shareId, file.id)" :alt="file.name" loading="lazy"/>
+              <img :src="AgentAPI.sharedFile(token, file.id)" :alt="file.name" loading="lazy"/>
             </button>
-            <a :href="AgentAPI.sharedFile(shareId,file.id) + '?download=1'" :download="file.name">
+            <a :href="AgentAPI.sharedFile(token,file.id) + '?download=1'" :download="file.name">
               <v-icon icon="mdi-download" size="16"/> {{ file.name }}
             </a>
           </div>
         </article>
       </div>
-    </div>
+    </ContentCard>
     <v-dialog v-if="preview" :model-value="true" width="auto" max-width="calc(100% - 48px)" :aria-label="preview.name"
               @update:model-value="open => { if (!open) previewId = undefined }">
-      <AgentImagePreview :key="preview.id" :name="preview.name" :src="AgentAPI.sharedFile(shareId, preview.id)"
-                         :download-url="AgentAPI.sharedFile(shareId, preview.id) + '?download=1'" @close="previewId = undefined"/>
+      <AgentImagePreview :key="preview.id" :name="preview.name" :src="AgentAPI.sharedFile(token, preview.id)"
+                         :download-url="AgentAPI.sharedFile(token, preview.id) + '?download=1'" @close="previewId = undefined"/>
     </v-dialog>
   </div>
 </template>
 <script setup lang="ts">
-import AgentMentionText from './AgentMentionText.vue'
 import {computed, onMounted, onScopeDispose, ref} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {AgentAPI} from '@/apis/AgentAPI'
 import {ApiError} from '@/apis/APIBase'
-import type {AgentConversation,AgentSharePage,AgentSharedTurn} from '@/models/agentChat'
+import type {AgentConversation, AgentSharePage, AgentSharedTurn} from '@/models/agentChat'
+import ContentCard from '@/components/common/ContentCard.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import ContentLoading from '@/components/common/ContentLoading.vue'
 import AgentHtmlPreview from './AgentHtmlPreview.vue'
 import {focusReport, isHtmlReport, reportElementId, reportTimeline} from './agentReports'
 import AgentMarkdown from './AgentMarkdown.vue'
 import AgentImagePreview from './AgentImagePreview.vue'
+import AgentQuestion from './AgentQuestion.vue'
 import {agentTimeline} from './agentTimeline'
-const props = defineProps<{shareId:string}>()
-const emit = defineEmits<{fork:[item:AgentConversation]}>()
+const props = defineProps<{token: string}>()
+const emit = defineEmits<{joined: [item: AgentConversation]; unauthorized: []}>()
 const {t,te} = useI18n()
-const page = ref<AgentSharePage>(), loading = ref(false), forking = ref(false), error = ref('')
+const page = ref<AgentSharePage>(), loading = ref(false), joining = ref(false)
+const error = ref(''), joinError = ref('')
 const previewId = ref<string>()
 const preview = computed(() => page.value?.files.find(file => file.id === previewId.value && file.contentType === 'image/png'))
 const sharedTurns = computed(() => {
@@ -70,37 +74,54 @@ const sharedTurns = computed(() => {
   })
 })
 const controller = new AbortController()
-let forkId = ''
 async function read(older: boolean) {
   if (loading.value) { return }
   loading.value = true
   error.value = ''
   try {
     const previous = page.value
-    const result = await AgentAPI.sharedPage(props.shareId,older ? previous?.nextBefore ?? undefined : undefined,controller.signal)
-    if (older && previous?.revision === result.revision) {
-      result.turns.push(...previous.turns)
-      result.files.push(...previous.files)
-    }
-    if (previous?.revision !== result.revision) { forkId = ''; previewId.value = undefined }
-    page.value = result
-  } catch(e) {
-    report(e)
+    const result = await AgentAPI.sharedPage(props.token, older ? previous?.nextBefore ?? undefined : undefined, controller.signal)
+    if (controller.signal.aborted) { return }
+    if (previous?.revision !== result.revision) { previewId.value = undefined }
+    page.value = older && previous?.revision === result.revision
+      ? {...result, turns: [...result.turns, ...previous.turns], files: [...result.files, ...previous.files]}
+      : result
+  } catch (cause) {
+    if (!controller.signal.aborted) { report(cause) }
   } finally { loading.value = false }
 }
-function report(e: unknown) {
-  error.value = (e as Error).message
-  if (e instanceof ApiError && [401,403,404].includes(e.status)) { page.value = undefined; forkId = ''; previewId.value = undefined }
+
+function report(cause: unknown) {
+  error.value = (cause as Error).message
+  if (cause instanceof ApiError && [401, 403, 404, 410].includes(cause.status)) {
+    page.value = undefined
+    previewId.value = undefined
+    joinError.value = ''
+    if (cause.status === 401) { emit('unauthorized') }
+    if (cause.status === 404 || cause.status === 410) { error.value = t('agentChat.shareUnavailable') }
+  }
 }
-async function fork() {
-  if (!page.value || forking.value) { return }
-  forking.value = true
-  forkId ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('')
+
+async function join() {
+  if (!page.value?.canJoin || joining.value || loading.value) { return }
+  joining.value = true
+  joinError.value = ''
   try {
-    const result = await AgentAPI.forkShared(props.shareId,page.value.revision,forkId)
-    if (!controller.signal.aborted) { emit('fork', result) }
-  } catch(e) { report(e) }
-  finally { forking.value = false }
+    const item = await AgentAPI.joinShare(props.token)
+    if (!controller.signal.aborted) { emit('joined', item) }
+  } catch (cause) {
+    if (controller.signal.aborted) { return }
+    if (cause instanceof ApiError && cause.status === 403) {
+      page.value = undefined
+      previewId.value = undefined
+      await read(false)
+      if (page.value) { joinError.value = cause.message }
+    } else if (cause instanceof ApiError && [401, 404, 410].includes(cause.status)) {
+      report(cause)
+    } else {
+      joinError.value = (cause as Error).message
+    }
+  } finally { joining.value = false }
 }
 function activityLabel(activity: AgentSharedTurn['activities'][number]): string {
   const toolKey = 'agentChat.tools.' + activity.name
@@ -111,13 +132,16 @@ onMounted(() => read(false))
 onScopeDispose(() => controller.abort())
 </script>
 <style scoped>
-.shared-view { display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; }
-header { display:flex; align-items:center; gap:8px; padding:5px 16px; }
-h1 { font-size:1rem; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.shared-scroll { flex:1; overflow:auto; }
-.shared-page { max-width:780px; padding:18px; margin:auto; }
-article { display:grid; gap:8px; margin-block-end:26px; }
-.shared-question { justify-self:end; max-width:88%; padding:8px 14px; border-radius:14px; color:var(--agent-question-fg); background:var(--agent-question-bg); white-space:pre-wrap; overflow-wrap:anywhere; }
+.shared-view {
+  --agent-question-bg: color-mix(in srgb, rgb(var(--v-theme-primary)) 16%, rgb(var(--v-theme-surface)));
+  --agent-question-fg: color-mix(in srgb, rgb(var(--v-theme-primary)) 36%, rgb(var(--v-theme-on-surface)));
+  max-width: 780px;
+  min-width: 0;
+  margin-inline: auto;
+}
+.shared-page { display: grid; min-width: 0; gap: var(--ui-layout-gap); }
+.shared-page > button { justify-self: center; }
+article { display:grid; min-width: 0; gap:8px; }
 .shared-file { display:grid; max-width:100%; justify-self:start; justify-items:start; gap:4px; overflow-wrap:anywhere; }
 .shared-file a { color:inherit; }
 .shared-image { display:block; max-width:100%; padding:0; border:0; background:transparent; cursor:zoom-in; }

@@ -4,7 +4,7 @@ export const shellZh = {
   nav: {
     agent: 'Agent',
     userProfile: '个人主页', myProfile: '我的主页',
-    workerTasks: 'Worker 任务', serverLogs: '服务器日志', sharedClip: '切片分享',
+    workerTasks: 'Worker 任务', serverLogs: '服务器日志', sharedClip: '切片分享', sharedAgent: 'Agent 会话分享',
     clipManagement: '切片管理', trashManagement: '回收站管理',
     management: '管理', library: '录播库', clips: '我的切片', jobs: '后台任务', analytics: '直播分析', trash: '个人回收站',
     operationsAnalytics: '运营分析',
@@ -117,7 +117,7 @@ export const shellEn: MessageSchema<typeof shellZh> = {
   nav: {
     agent: 'Agent',
     userProfile: 'User profile', myProfile: 'My profile',
-    workerTasks: 'Worker tasks', serverLogs: 'Server logs', sharedClip: 'Shared clip',
+    workerTasks: 'Worker tasks', serverLogs: 'Server logs', sharedClip: 'Shared clip', sharedAgent: 'Shared Agent chat',
     clipManagement: 'Clip management', trashManagement: 'Trash management',
     management: 'Management', library: 'Recording library', clips: 'My clips', jobs: 'Background jobs', analytics: 'Stream analytics', trash: 'Personal trash',
     operationsAnalytics: 'Operations analytics',
@@ -230,7 +230,7 @@ export const shellJa: MessageSchema<typeof shellZh> = {
   nav: {
     agent: 'Agent',
     userProfile: 'ユーザープロフィール', myProfile: 'マイプロフィール',
-    workerTasks: 'Worker タスク', serverLogs: 'サーバーログ', sharedClip: '共有クリップ',
+    workerTasks: 'Worker タスク', serverLogs: 'サーバーログ', sharedClip: '共有クリップ', sharedAgent: '共有された Agent の会話',
     clipManagement: 'クリップ管理', trashManagement: 'ゴミ箱管理',
     management: '管理', library: '録画ライブラリ', clips: '自分のクリップ', jobs: 'バックグラウンドタスク', analytics: '配信分析', trash: '個人のゴミ箱',
     operationsAnalytics: '配信運営分析',

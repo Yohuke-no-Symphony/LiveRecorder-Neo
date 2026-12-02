@@ -1,4 +1,4 @@
-import type { AgentMention, AgentMentionCandidate, AgentBranchMode, AgentConversation, AgentConversationSnapshot, AgentModelCatalog, AgentModelSelection, AgentSharePage, AgentShareItem, AgentTurn } from '@/models/agentChat'
+import type { AgentMention, AgentMentionCandidate, AgentBranchMode, AgentConversation, AgentConversationSnapshot, AgentModelCatalog, AgentModelSelection, AgentShareLink, AgentSharePage, AgentTurn } from '@/models/agentChat'
 import { post, put, query, remove, request, requestResponse } from './APIBase'
 import { getServerUrl } from './ServerURL'
 
@@ -7,7 +7,9 @@ const conversation = (id: string) => conversations + '/' + encodeURIComponent(id
 const turn = (id: string, turnId: string) => conversation(id) + '/turns/' + encodeURIComponent(turnId)
 const artifactPath = (id: string, fileId: string) => conversation(id) + '/artifacts/' + encodeURIComponent(fileId)
 
-const sharedArtifactPath = (id: string, fileId: string) => 'agent/shares/' + encodeURIComponent(id) + '/artifacts/' + encodeURIComponent(fileId)
+const managedShareLinks = (id: string) => conversation(id) + '/share-links'
+const shareLink = (token: string) => 'agent/share-links/' + encodeURIComponent(token)
+const sharedArtifactPath = (token: string, fileId: string) => shareLink(token) + '/artifacts/' + encodeURIComponent(fileId)
 
 async function watchConversation(id: string, signal: AbortSignal, apply: (snapshot: AgentConversationSnapshot) => void): Promise<void>
 {
@@ -66,17 +68,14 @@ export const AgentAPI = {
   artifactUrl: (id: string, fileId: string) => getServerUrl('/api/' + artifactPath(id, fileId)),
   artifact: (id: string, fileId: string, signal?: AbortSignal) => requestResponse(artifactPath(id, fileId), {signal}, '*/*'),
   rename: (id: string, title: string) => put<AgentConversation>(conversation(id) + '/title', {title}),
-  recipients: (q: string, signal: AbortSignal) => request<{id: string; displayName: string}[]>('agent/recipients' + query({q}), {signal}),
-  managedShares: (id: string) => request<{recipientId: string; displayName: string; publishedAtUtc: string}[]>(conversation(id) + '/shares'),
-  publishShare: (id: string, recipient: string, throughTurnId: string) =>
-    put(conversation(id) + '/shares/' + encodeURIComponent(recipient), {throughTurnId}),
-  revokeShare: (id: string, recipient: string) => remove(conversation(id) + '/shares/' + encodeURIComponent(recipient)),
-  received: (before?: string, signal?: AbortSignal) => request<{items: AgentShareItem[]; nextBefore?: string | null}>('agent/shares' + query({before}), {signal}),
-  sharedPage: (id: string, before?: string, signal?: AbortSignal) =>
-    request<AgentSharePage>('agent/shares/' + encodeURIComponent(id) + query({before}), {signal}),
-  sharedFile: (id: string, file: string) => getServerUrl('/api/' + sharedArtifactPath(id, file)),
-  sharedArtifact: (id: string, fileId: string, signal?: AbortSignal) => requestResponse(sharedArtifactPath(id, fileId), {signal}, '*/*'),
-  forkShared: (id: string, revision: string, clientId: string) =>
-    post<AgentConversation>('agent/shares/' + encodeURIComponent(id) + '/fork', {revision,clientId}),
+  managedShares: (id: string, signal?: AbortSignal) => request<AgentShareLink[]>(managedShareLinks(id), {signal}),
+  publishShare: (id: string, throughTurnId: string, allowUnprivilegedView: boolean, clientId: string) =>
+    post<AgentShareLink>(managedShareLinks(id), {throughTurnId, allowUnprivilegedView, clientId}),
+  revokeShare: (id: string, shareId: string) => remove(managedShareLinks(id) + '/' + encodeURIComponent(shareId)),
+  sharedPage: (token: string, before?: string, signal?: AbortSignal) =>
+    request<AgentSharePage>(shareLink(token) + query({before}), {signal}),
+  sharedFile: (token: string, fileId: string) => getServerUrl('/api/' + sharedArtifactPath(token, fileId)),
+  sharedArtifact: (token: string, fileId: string, signal?: AbortSignal) => requestResponse(sharedArtifactPath(token, fileId), {signal}, '*/*'),
+  joinShare: (token: string) => post<AgentConversation>(shareLink(token) + '/join'),
   watch: watchConversation,
 }

@@ -20,7 +20,7 @@ namespace Yohuke.LiveRecorder.Http.Tests;
 public sealed class AgentSharingHttpTests
 {
     [MongoHttpFact]
-    public async Task SnapshotCanBeRevokedWithoutRevokingRecipientsFork()
+    public async Task JoinedSnapshotCanBeSharedAndContinuedAfterOriginalIsRevoked()
     {
         await using var site = await HttpServerFixture.CreateAsync();
         await site.InstallAsync();
@@ -31,8 +31,6 @@ public sealed class AgentSharingHttpTests
         await users.UpdateOneAsync(u => u.Id == account.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, permissions));
         using var viewer = site.NewBrowser();
         await viewer.LoginAsync(account.Email, HttpServerFixture.USER_PASSWORD);
-        var choices = await site.Admin.Client.GetFromJsonAsync<JsonArray>("/api/agent/recipients?q=" + account.Id);
-        Assert.Equal(account.Id, Assert.Single(choices!)!["id"]!.ToString());
         var chat = await Json(site.Admin, HttpMethod.Post, "/api/agent/conversations", new { title = "归档" });
         var id = chat["id"]!.ToString();
         var conversations = site.Context.Collection<AgentConversation>("agent_conversations");
@@ -67,13 +65,11 @@ public sealed class AgentSharingHttpTests
         await File.WriteAllTextAsync(Path.Combine(directory, html.Sha256), report);
         await site.Context.Collection<AgentArtifact>("agent_artifacts").InsertManyAsync([file, html]);
         var url = "/api/agent/conversations/" + id;
-        var grant = url + "/shares/" + account.Id;
-        await Ok(site.Admin, HttpMethod.Put, grant, new { throughTurnId = turn.Id });
-        var inbox = await viewer.Client.GetFromJsonAsync<JsonObject>("/api/agent/shares");
-        var shareId = Assert.Single(inbox!["items"]!.AsArray())!["id"]!.ToString();
-        var shareUrl = "/api/agent/shares/" + shareId;
+        var link = await PublishAsync(site.Admin, url, turn.Id, "first");
+        var shareUrl = CardPath(link);
         var page = (await viewer.Client.GetFromJsonAsync<JsonObject>(shareUrl))!;
-        var version = page["revision"]!.ToString();
+        Assert.True(page["canJoin"]!.GetValue<bool>());
+        Assert.Empty((await Json(viewer, HttpMethod.Get, "/api/agent/conversations"))["items"]!.AsArray());
         Assert.Equal(1, page["turns"]![0]!["guidanceActivityCounts"]![0]!.GetValue<int>());
         Assert.DoesNotContain("private-tool", page.ToJsonString());
         Assert.DoesNotContain("raw-private-transcript", page.ToJsonString());
@@ -83,36 +79,19 @@ public sealed class AgentSharingHttpTests
         Assert.Equal(report, await sharedHtml.Content.ReadAsStringAsync());
 
         await turns.UpdateOneAsync(t => t.Id == turn.Id, Builders<AgentTurn>.Update.Set(t => t.Draft, "原会话已更新"));
-        var future = new AgentTurn { ConversationId = id, OwnerId = original.OwnerId, State = "Completed", Draft = "新消息" };
+        var future = new AgentTurn { ConversationId = id, OwnerId = original.OwnerId, CreatedAtUtc = turn.CreatedAtUtc.AddSeconds(1), State = "Completed", Draft = "新消息" };
         await turns.InsertOneAsync(future);
         var snapshot = (await viewer.Client.GetFromJsonAsync<JsonObject>(shareUrl))!;
         Assert.Equal("有 42 位观众", Assert.Single(snapshot["turns"]!.AsArray())!["draft"]!.ToString());
-        using var outsider = await site.Admin.Client.GetAsync(download);
-        Assert.Equal(HttpStatusCode.NotFound, outsider.StatusCode);
-        await users.UpdateOneAsync(u => u.Id == account.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, new PermissionSet([PermissionIds.AGENT_USE])));
-        using var denied = await viewer.Client.GetAsync(download);
-        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
-        Assert.Empty((await viewer.Client.GetFromJsonAsync<JsonObject>("/api/agent/shares"))!["items"]!.AsArray());
-        await users.UpdateOneAsync(u => u.Id == account.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, permissions));
-
-        await sessions.UpdateOneAsync(s => s.Id == session.Id, Builders<BroadcastSession>.Update.Set(s => s.IsHidden, true));
-        using var hidden = await viewer.Client.GetAsync(download);
-        Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
-        Assert.Empty((await viewer.Client.GetFromJsonAsync<JsonObject>("/api/agent/shares"))!["items"]!.AsArray());
-        await sessions.UpdateOneAsync(s => s.Id == session.Id, Builders<BroadcastSession>.Update.Set(s => s.IsHidden, false));
-
-        var forkBody = new { revision = version, clientId = "copy-once" };
-        var fork = await Json(viewer, HttpMethod.Post, shareUrl + "/fork", forkBody);
-        var again = await Json(viewer, HttpMethod.Post, shareUrl + "/fork", forkBody);
-        Assert.Equal(fork["id"]!.ToString(), again["id"]!.ToString());
+        var joined = await Task.WhenAll(Json(viewer, HttpMethod.Post, shareUrl + "/join"), Json(viewer, HttpMethod.Post, shareUrl + "/join"));
+        var fork = joined[0];
+        Assert.Equal(fork["id"]!.ToString(), joined[1]["id"]!.ToString());
+        var joinedHistory = await Json(viewer, HttpMethod.Get, "/api/agent/conversations");
+        Assert.Equal(fork["id"]!.ToString(), Assert.Single(joinedHistory["items"]!.AsArray())!["id"]!.ToString());
         var forkUrl = "/api/agent/conversations/" + fork["id"];
-        await Ok(site.Admin, HttpMethod.Put, grant, new { throughTurnId = future.Id });
-        var refreshed = (await viewer.Client.GetFromJsonAsync<JsonObject>(shareUrl))!;
-        Assert.NotEqual(version, refreshed["revision"]!.ToString());
-        Assert.Equal(2, refreshed["turns"]!.AsArray().Count);
-        await Ok(site.Admin, HttpMethod.Delete, grant);
-        using var revoked = await viewer.Client.GetAsync(download);
-        Assert.Equal(HttpStatusCode.NotFound, revoked.StatusCode);
+        await Ok(site.Admin, HttpMethod.Delete, url + "/share-links/" + link["id"]);
+        await AssertStatusAsync(viewer, HttpMethod.Get, download, HttpStatusCode.NotFound);
+        await AssertStatusAsync(viewer, HttpMethod.Post, shareUrl + "/join", HttpStatusCode.NotFound);
         await Ok(site.Admin, HttpMethod.Delete, url);
         var copied = (await viewer.Client.GetFromJsonAsync<JsonObject>(forkUrl))!;
         Assert.Equal("有 42 位观众", Assert.Single(copied["turns"]!.AsArray())!["draft"]!.ToString());
@@ -125,6 +104,12 @@ public sealed class AgentSharingHttpTests
         using var forkedHtml = await viewer.Client.GetAsync(forkUrl + "/artifacts/" + copiedHtml["id"]);
         Assert.Equal("attachment", forkedHtml.Content.Headers.ContentDisposition?.DispositionType);
         Assert.Equal(report, await forkedHtml.Content.ReadAsStringAsync());
+        var reshared = await PublishAsync(viewer, forkUrl, copied["turns"]![0]!["id"]!.ToString(), "from-my-records");
+        var resharedPage = await Json(site.Admin, HttpMethod.Get, CardPath(reshared));
+        Assert.Equal("有 42 位观众", Assert.Single(resharedPage["turns"]!.AsArray())!["draft"]!.ToString());
+        await users.UpdateOneAsync(u => u.Id == account.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, new([PermissionIds.AGENT_USE])));
+        await AssertStatusAsync(viewer, HttpMethod.Get, forkUrl, HttpStatusCode.Forbidden);
+        await users.UpdateOneAsync(u => u.Id == account.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, permissions));
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         await using var model = builder.Build();
@@ -187,22 +172,131 @@ public sealed class AgentSharingHttpTests
         var owner = (await chats.Find(c => c.Id == id).SingleAsync()).OwnerId;
         await chats.UpdateOneAsync(c => c.Id == id, Builders<AgentConversation>.Update.Set(c => c.RequiredPermissions, [PermissionIds.VIEW_ANALYTICS]));
         var date = DateTime.UtcNow;
-        var first = new AgentTurn { Id = "a", ConversationId = id, OwnerId = owner, State = "Completed", ScopeTracked = true,
+        var first = new AgentTurn { Id = "a", ConversationId = id, OwnerId = owner, Question = "第一问", State = "Completed", ScopeTracked = true,
             CreatedAtUtc = date, Draft = "答案", LegacyJson = """{"replies":[{"question":"分析 [[room:1]]？","reply":"是的"}],"displayNames":{"[[room:1]]":"月光"},"activities":[{"outputJson":"private-receipt"}]}""" };
-        var later = new AgentTurn { Id = "b", ConversationId = id, OwnerId = owner, State = "Completed", ScopeTracked = true,
+        var later = new AgentTurn { Id = "b", ConversationId = id, OwnerId = owner, Question = "第二问", State = "Completed", ScopeTracked = true,
             CreatedAtUtc = date, Draft = "另一份分析", RequiredPermissions = [PermissionIds.VIEW_ANALYTICS] };
         await site.Context.Collection<AgentTurn>("agent_turns").InsertManyAsync([first, later]);
-        var grant = $"/api/agent/conversations/{id}/shares/{recipient.Id}";
-        await Ok(site.Admin, HttpMethod.Put, grant, new { throughTurnId = first.Id });
-        using var denied = await site.Admin.SendAsync(HttpMethod.Put, grant, new { throughTurnId = later.Id });
-        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
-        var inbox = await viewer.Client.GetFromJsonAsync<JsonObject>("/api/agent/shares");
-        var link = Assert.Single(inbox!["items"]!.AsArray())!["id"];
-        var page = (await viewer.Client.GetFromJsonAsync<JsonObject>("/api/agent/shares/" + link))!;
+        var url = $"/api/agent/conversations/{id}";
+        var firstRequest = new { throughTurnId = first.Id, clientId = "publish-first" };
+        var earliest = await Json(site.Admin, HttpMethod.Post, url + "/share-links", firstRequest);
+        var retried = await PublishAsync(site.Admin, url, first.Id, "publish-first");
+        Assert.Equal(earliest["id"]!.ToString(), retried["id"]!.ToString());
+        Assert.Equal(earliest["token"]!.ToString(), retried["token"]!.ToString());
+        var expanded = await PublishAsync(site.Admin, url, later.Id, "publish-both", true);
+        Assert.NotEqual(earliest["token"]!.ToString(), expanded["token"]!.ToString());
+        var links = await site.Admin.Client.GetFromJsonAsync<JsonArray>(url + "/share-links");
+        Assert.Equal(2, links!.Count);
+        var firstLink = Assert.Single(links, row => row!["id"]!.ToString() == earliest["id"]!.ToString())!;
+        Assert.Equal(first.Id, firstLink["throughTurnId"]!.ToString());
+        Assert.Equal(first.Question, firstLink["throughQuestion"]!.ToString());
+        Assert.False(firstLink["allowUnprivilegedView"]!.GetValue<bool>());
+        var secondLink = Assert.Single(links, row => row!["id"]!.ToString() == expanded["id"]!.ToString())!;
+        Assert.Equal(later.Id, secondLink["throughTurnId"]!.ToString());
+        Assert.True(secondLink["allowUnprivilegedView"]!.GetValue<bool>());
+        var page = await Json(viewer, HttpMethod.Get, CardPath(earliest));
+        Assert.True(page["canJoin"]!.GetValue<bool>());
         var saved = Assert.Single(page["turns"]!.AsArray())!;
         Assert.Equal("分析 月光？\n\n答案", saved["draft"]!.ToString());
         Assert.Equal("是的", Assert.Single(saved["guidance"]!.AsArray())!.ToString());
         Assert.DoesNotContain("private-receipt", saved.ToJsonString());
+        await Ok(site.Admin, HttpMethod.Delete, url + "/share-links/" + earliest["id"]);
+        await AssertStatusAsync(viewer, HttpMethod.Get, CardPath(earliest), HttpStatusCode.NotFound);
+        using var replay = await site.Admin.SendAsync(HttpMethod.Post, url + "/share-links", firstRequest);
+        Assert.Equal(HttpStatusCode.Conflict, replay.StatusCode);
+        var remaining = await Json(viewer, HttpMethod.Get, CardPath(expanded));
+        Assert.Equal(2, remaining["turns"]!.AsArray().Count);
+        Assert.False(remaining["canJoin"]!.GetValue<bool>());
+        await AssertStatusAsync(viewer, HttpMethod.Post, CardPath(expanded) + "/join", HttpStatusCode.Forbidden);
+        Assert.Equal(expanded["id"]!.ToString(), Assert.Single((await site.Admin.Client.GetFromJsonAsync<JsonArray>(url + "/share-links"))!)!["id"]!.ToString());
+    }
+
+    [MongoHttpFact]
+    public async Task LinkAccessChecksCurrentAccountPermissionsAndLimitsDownloadsToPublishedFiles()
+    {
+        await using var site = await HttpServerFixture.CreateAsync();
+        await site.InstallAsync();
+        var owner = await site.CreateUserAsync("link-owner@example.test");
+        var reader = await site.CreateUserAsync("link-reader@example.test");
+        var accounts = site.Context.Collection<UserAccount>("users");
+        var full = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS]);
+        await accounts.UpdateOneAsync(u => u.Id == owner.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, full));
+        using var publisher = site.NewBrowser();
+        await publisher.LoginAsync(owner.Email, HttpServerFixture.USER_PASSWORD);
+        using var viewer = site.NewBrowser();
+        await viewer.LoginAsync(reader.Email, HttpServerFixture.USER_PASSWORD);
+        using var anonymous = site.NewBrowser();
+
+        var conversation = await Json(publisher, HttpMethod.Post, "/api/agent/conversations", new { title = "运营分析" });
+        var id = conversation["id"]!.ToString();
+        var conversationUrl = "/api/agent/conversations/" + id;
+        var sessions = site.Context.Collection<BroadcastSession>("sessions");
+        var source = new BroadcastSession { ProjectionReady = true };
+        await sessions.InsertOneAsync(source);
+        var publishedTurn = new AgentTurn
+        {
+            ConversationId = id, OwnerId = owner.Id, State = "Completed", Question = "哪天观众更多？", ScopeTracked = true,
+            RequiredPermissions = [PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS], SourceSessionIds = [source.Id]
+        };
+        var later = new AgentTurn
+        {
+            ConversationId = id, OwnerId = owner.Id, State = "Completed", ScopeTracked = true, CreatedAtUtc = publishedTurn.CreatedAtUtc.AddSeconds(1)
+        };
+        await site.Context.Collection<AgentTurn>("agent_turns").InsertManyAsync([publishedTurn, later]);
+        const string csv = "date,total\n2026-12-01,42";
+        var file = new AgentArtifact
+        {
+            ConversationId = id, OwnerId = owner.Id, TurnId = publishedTurn.Id, Name = "观众.csv", ContentType = "text/csv",
+            Size = Encoding.UTF8.GetByteCount(csv), Sha256 = Digest(csv)
+        };
+        var laterFile = new AgentArtifact
+        {
+            ConversationId = id, OwnerId = owner.Id, TurnId = later.Id, Name = "later.csv", ContentType = "text/csv", Size = file.Size, Sha256 = file.Sha256
+        };
+        await site.Context.Collection<AgentArtifact>("agent_artifacts").InsertManyAsync([file, laterFile]);
+        var directory = Path.Combine(site.DataDirectory, "agent", "files", Digest(owner.Id));
+        Directory.CreateDirectory(directory);
+        await File.WriteAllTextAsync(Path.Combine(directory, file.Sha256), csv);
+
+        var restrictedLink = await PublishAsync(publisher, conversationUrl, publishedTurn.Id, "restricted");
+        var openLink = await PublishAsync(publisher, conversationUrl, publishedTurn.Id, "open", true);
+        var restrictedCard = CardPath(restrictedLink);
+        var openCard = CardPath(openLink);
+        var attachment = "/artifacts/" + file.Id + "?download=1";
+        await AssertShareDeniedAsync(anonymous, openCard, attachment, HttpStatusCode.Unauthorized);
+        foreach (var partial in new[] { PermissionSet.Empty, new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS]) })
+        {
+            await accounts.UpdateOneAsync(u => u.Id == reader.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, partial));
+            await AssertShareDeniedAsync(viewer, restrictedCard, attachment, HttpStatusCode.Forbidden);
+            var page = await Json(viewer, HttpMethod.Get, openCard);
+            Assert.False(page["canJoin"]!.GetValue<bool>());
+            Assert.Equal(publishedTurn.Question, Assert.Single(page["turns"]!.AsArray())!["question"]!.ToString());
+            Assert.Equal(file.Id, Assert.Single(page["files"]!.AsArray())!["id"]!.ToString());
+            using var download = await viewer.Client.GetAsync(openCard + attachment);
+            Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+            Assert.Equal("attachment", download.Content.Headers.ContentDisposition?.DispositionType);
+            Assert.Equal(csv, await download.Content.ReadAsStringAsync());
+            await AssertStatusAsync(viewer, HttpMethod.Get, openCard + "/artifacts/" + laterFile.Id, HttpStatusCode.NotFound);
+            await AssertStatusAsync(viewer, HttpMethod.Post, openCard + "/join", HttpStatusCode.Forbidden);
+        }
+        await accounts.UpdateOneAsync(u => u.Id == reader.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, full));
+        Assert.Empty((await Json(viewer, HttpMethod.Get, "/api/agent/conversations"))["items"]!.AsArray());
+        Assert.True((await Json(viewer, HttpMethod.Get, restrictedCard))["canJoin"]!.GetValue<bool>());
+        Assert.True((await Json(viewer, HttpMethod.Get, openCard))["canJoin"]!.GetValue<bool>());
+        await AssertStatusAsync(viewer, HttpMethod.Get, restrictedCard + attachment, HttpStatusCode.OK);
+        await AssertStatusAsync(viewer, HttpMethod.Delete, conversationUrl + "/share-links/" + openLink["id"], HttpStatusCode.NotFound);
+
+        await accounts.UpdateOneAsync(u => u.Id == owner.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, new([PermissionIds.AGENT_USE])));
+        await AssertShareDeniedAsync(viewer, openCard, attachment, HttpStatusCode.Forbidden);
+        await accounts.UpdateOneAsync(u => u.Id == owner.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, full));
+        await sessions.UpdateOneAsync(s => s.Id == source.Id, Builders<BroadcastSession>.Update.Set(s => s.IsHidden, true));
+        await AssertShareDeniedAsync(viewer, openCard, attachment, HttpStatusCode.NotFound);
+        await sessions.UpdateOneAsync(s => s.Id == source.Id, Builders<BroadcastSession>.Update.Set(s => s.IsHidden, false));
+        await accounts.UpdateOneAsync(u => u.Id == reader.Id, Builders<UserAccount>.Update.Set(u => u.Status, "Disabled"));
+        await AssertShareDeniedAsync(viewer, openCard, attachment, HttpStatusCode.Unauthorized);
+        await Ok(publisher, HttpMethod.Delete, conversationUrl);
+        await AssertStatusAsync(publisher, HttpMethod.Get, openCard, HttpStatusCode.NotFound);
+        await AssertStatusAsync(publisher, HttpMethod.Get, restrictedCard + attachment, HttpStatusCode.NotFound);
     }
 
     [MongoHttpFact]
@@ -231,6 +325,24 @@ public sealed class AgentSharingHttpTests
     }
 
     private static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    private static Task<JsonObject> PublishAsync(HttpBrowser browser, string conversationUrl, string turnId, string clientId, bool allowUnprivilegedView = false) =>
+        Json(browser, HttpMethod.Post, conversationUrl + "/share-links", new { throughTurnId = turnId, clientId, allowUnprivilegedView });
+
+    private static string CardPath(JsonObject link) => "/api/agent/share-links/" + link["token"]!.GetValue<string>();
+
+    private static async Task AssertShareDeniedAsync(HttpBrowser browser, string cardPath, string attachment, HttpStatusCode expected)
+    {
+        await AssertStatusAsync(browser, HttpMethod.Get, cardPath, expected);
+        await AssertStatusAsync(browser, HttpMethod.Get, cardPath + attachment, expected);
+        await AssertStatusAsync(browser, HttpMethod.Post, cardPath + "/join", expected);
+    }
+
+    private static async Task AssertStatusAsync(HttpBrowser browser, HttpMethod method, string path, HttpStatusCode expected)
+    {
+        using var response = await browser.SendAsync(method, path);
+        Assert.Equal(expected, response.StatusCode);
+    }
 
     private static async Task<JsonObject> Json(HttpBrowser browser, HttpMethod method, string path, object? body = null)
     {

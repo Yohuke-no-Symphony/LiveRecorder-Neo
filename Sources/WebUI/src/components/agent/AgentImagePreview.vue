@@ -100,7 +100,7 @@ function onWheel(event: WheelEvent) {
     event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2)
 }
 function startDrag(event: PointerEvent) {
-  if (!viewport.value || drag || event.button !== 0 || !canPan.value) { return }
+  if (!viewport.value || drag || event.button !== 0 || event.ctrlKey || !canPan.value) { return }
   viewport.value.setPointerCapture(event.pointerId)
   drag = {id: event.pointerId, x: event.clientX, y: event.clientY}
   dragging.value = true
@@ -162,7 +162,7 @@ header .card-header { flex: 1; min-width: 0; flex-wrap: nowrap; }
 .agent-image-viewport:focus-visible { outline: 2px solid rgb(var(--v-theme-primary)); outline-offset: -2px; }
 .agent-image-viewport.can-pan { cursor: grab; touch-action: none; }
 .agent-image-viewport.dragging { cursor: grabbing; }
-.agent-image-viewport img { display: block; width: auto; height: auto; max-width: 100%; max-height: var(--image-max-height); pointer-events: none; user-select: none; }
+.agent-image-viewport img { display: block; width: auto; height: auto; max-width: 100%; max-height: var(--image-max-height); }
 .image-loading { position: absolute; inset: 0; }
 .agent-image-viewport:has(.image-loading) { min-height: min(10rem, var(--image-max-height)); }
 .image-controls { display: flex; align-items: center; justify-content: center; gap: 4px; height: var(--controls-height); }

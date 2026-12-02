@@ -6,11 +6,13 @@ import {createPinia} from 'pinia'
 import {createMemoryHistory, createRouter, RouterView} from 'vue-router'
 import {AgentAPI} from '../src/apis/AgentAPI'
 import {ApiError} from '../src/apis/APIBase'
+import * as shareLinks from '../src/utilities/shareLinks'
 import {i18n} from '../src/plugins/i18n'
 import {useAuthStore} from '../src/stores/auth'
-import type {AgentConversation, AgentSharePage, AgentTurn} from '../src/models/agentChat'
+import type {AgentConversation, AgentShareLink, AgentSharePage, AgentTurn} from '../src/models/agentChat'
 import AgentShareDialog from '../src/components/agent/AgentShareDialog.vue'
 import AgentSharedView from '../src/components/agent/AgentSharedView.vue'
+import AgentShareView from '../src/views/AgentShareView.vue'
 import AgentView from '../src/views/AgentView.vue'
 
 const mounted: VueWrapper[] = []
@@ -31,9 +33,15 @@ const selector = defineComponent({
     h('option',{value:''}), ...props.items.map(item => h('option',{value:item[props.itemValue]},item[props.itemTitle])),
   ]),
 })
-const row = defineComponent({props:{title:String},setup:(props,{slots}) => () => h('div',[props.title,slots.append?.()])})
-const globals = {plugins:[i18n],stubs:{VBtn:button,VIcon:true,VDialog:dialog,ContentCard:card,VTextField:field,VAutocomplete:selector,
-  VSelect:selector,VList:card,VListItem:row,VAlert:card,ConfirmDialog:true,ContentLoading:true}}
+const checkbox = defineComponent({
+  props: {modelValue: Boolean, disabled: Boolean, label: String}, emits: ['update:modelValue'],
+  setup: (props, {emit}) => () => h('input', {
+    type: 'checkbox', checked: props.modelValue, disabled: props.disabled, 'aria-label': props.label,
+    onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).checked),
+  }),
+})
+const globals = {plugins:[i18n],stubs:{VBtn:button,VIcon:true,VDialog:dialog,VCard:card,VCardText:card,VTextField:field,
+  VSelect:selector,VCheckbox:checkbox,VAlert:card,ConfirmDialog:true,ContentLoading:true}}
 function action(wrapper: VueWrapper, text: string)
 {
   const result = wrapper.findAll('button').find(button => button.text() === text)
@@ -45,107 +53,149 @@ const turn = (id:string,state='Completed'):AgentTurn => ({id,question:'问题 '+
   createdAtUtc:'2026-12-01',updatedAtUtc:'2026-12-02'})
 function page():AgentSharePage
 {
-  return {id:'s',revision:'r1',title:'一份共享快照',publishedAtUtc:'2026-12-02',nextBefore:'older',files:[
+  return {id:'s',revision:'r1',canJoin:true,title:'一份共享快照',publishedAtUtc:'2026-12-02',nextBefore:'older',files:[
     {id:'file',name:'统计图.png',contentType:'image/png',size:120},
     {id:'other',name:'不在此回合的附件',contentType:'text/plain',size:20},
   ],turns:[{...turn('t1'),draft:'答复 [统计图](sandbox:/统计图.png)',question:'比较 @星星',mentions:[{kind:'user',id:'27',start:3,length:3}],model:'m',guidance:['仅晚场'],
     guidanceOffsets:[2],activities:[{name:'read_statistics',state:'Completed',draftOffset:2}],artifactIds:['file']}]}
 }
 
-describe('Agent 会话授权和快照', () => {
-  it('授权需要选中账号和已结束回合，授权期间防止重复发布，撤销后刷新授权列表', async () => {
-    vi.useFakeTimers()
-    vi.spyOn(AgentAPI,'recipients').mockResolvedValue([{id:'r1',displayName:'同名'},{id:'r2',displayName:'同名'}])
-    const grant = {recipientId:'r2',displayName:'同名',publishedAtUtc:'2026-12-02'}
-    vi.spyOn(AgentAPI,'managedShares').mockResolvedValueOnce([]).mockResolvedValueOnce([grant]).mockResolvedValueOnce([])
-    let complete!: () => void
-    const publish = vi.spyOn(AgentAPI,'publishShare').mockImplementation(() => new Promise<void>(resolve => {complete=resolve}))
-    const revoke = vi.spyOn(AgentAPI,'revokeShare').mockResolvedValue(undefined)
-    const wrapper = mount(AgentShareDialog,{props:{conversationId:'a',turns:[turn('t1'),turn('t2'),turn('active','Running')]},global:globals})
-    mounted.push(wrapper)
-    await vi.advanceTimersByTimeAsync(1)
-    const recipient = wrapper.get('select[aria-label="接收账号"]')
+function shareLink(id: string, throughTurnId: string, allowUnprivilegedView = false): AgentShareLink
+{
+  return {id, token: 'token-' + id, throughTurnId, throughQuestion: '问题 ' + throughTurnId, allowUnprivilegedView,
+    publishedAtUtc: '2026-12-02T07:00:00Z'}
+}
+
+async function openShareDialog(turns: AgentTurn[])
+{
+  const router = createRouter({history: createMemoryHistory(), routes: [
+    {path: '/', component: card}, {path: '/shares/agent/:token', name: 'shared-agent', component: AgentShareView},
+  ]})
+  await router.push('/')
+  const wrapper = mount(AgentShareDialog, {props: {conversationId: 'a', turns}, global: {...globals, plugins: [router, i18n]}})
+  mounted.push(wrapper)
+  await flushPromises()
+  return wrapper
+}
+
+describe('Agent 链接分享与快照', () => {
+  it('同一会话可发布不同范围的快照，各自显示截止回合、链接与查看范围，可单独复制和撤销', async () => {
+    const previous = shareLink('old', 't2')
+    const created = shareLink('new', 't1', true)
+    vi.spyOn(AgentAPI, 'managedShares').mockResolvedValue([previous])
+    let complete!: (link: AgentShareLink) => void
+    const publish = vi.spyOn(AgentAPI, 'publishShare').mockImplementation(() => new Promise(resolve => { complete = resolve }))
+    const revoke = vi.spyOn(AgentAPI, 'revokeShare').mockResolvedValue(undefined)
+    const copy = vi.spyOn(shareLinks, 'copyShareLink').mockResolvedValue(true)
+    const wrapper = await openShareDialog([turn('t1'), turn('t2'), turn('active', 'Running')])
     const through = wrapper.get('select[aria-label="分享到哪一轮"]')
-    expect(action(wrapper,'发布快照').element.disabled).toBe(true)
-    expect(through.findAll('option').map(o => o.element.value)).toEqual(['','t2','t1'])
-    await recipient.setValue('r2')
+    const allow = wrapper.get<HTMLInputElement>('input[type=checkbox]')
+    expect(through.findAll('option').map(option => option.element.value)).toEqual(['', 't2', 't1'])
+    expect(allow.element.checked).toBe(false)
     await through.setValue('t1')
+    await allow.setValue(true)
     await wrapper.get('form').trigger('submit')
     await wrapper.get('form').trigger('submit')
-    expect(publish).toHaveBeenCalledExactlyOnceWith('a','r2','t1')
-    expect((recipient.element as HTMLSelectElement).disabled).toBe(true)
-    expect((through.element as HTMLSelectElement).disabled).toBe(true)
-    expect(action(wrapper,'关闭').element.disabled).toBe(true)
-    expect(action(wrapper,'发布快照').element.disabled).toBe(true)
+    expect(publish).toHaveBeenCalledExactlyOnceWith('a', 't1', true, expect.any(String))
+    expect(allow.element.disabled).toBe(true)
+    expect(action(wrapper, '关闭').element.disabled).toBe(true)
     expect(wrapper.emitted('busy')?.at(-1)).toEqual([true])
-    complete()
+    complete(created)
     await flushPromises()
-    expect(wrapper.get('[role=status]').text()).toBe('已发布快照')
-    await action(wrapper,'撤销分享').trigger('click')
+    const rows = wrapper.findAll('li')
+    expect(rows).toHaveLength(2)
+    const first = rows[0]!
+    expect(first.text()).toContain('问题 t1')
+    expect(first.text()).toContain('允许无权限账号查看')
+    expect(first.get('time').attributes('datetime')).toBe(created.publishedAtUtc)
+    expect(rows[1]!.text()).toContain('问题 t2')
+    const url = new URL('/shares/agent/token-new', window.location.origin).href
+    expect(first.get('input').element.value).toBe(url)
+    await action(wrapper, '复制链接').trigger('click')
+    expect(copy).toHaveBeenCalledWith(url)
+    await action(wrapper, '撤销分享').trigger('click')
     await flushPromises()
-    expect(revoke).toHaveBeenCalledExactlyOnceWith('a','r2')
-    expect(wrapper.get('[role=status]').text()).toBe('已撤销分享')
-    expect(wrapper.findAll('button').some(row => row.text() === '撤销分享')).toBe(false)
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('a', created.id)
+    expect(wrapper.findAll('li')).toHaveLength(1)
+    expect(wrapper.get('li input').element).toHaveProperty('value', new URL('/shares/agent/token-old', window.location.origin).href)
   })
 
-  it('没有可分享回合时即使选好接收者也不能发布，关闭不产生写请求', async () => {
-    vi.useFakeTimers()
-    vi.spyOn(AgentAPI,'recipients').mockResolvedValue([{id:'r1',displayName:'接收者'}])
-    vi.spyOn(AgentAPI,'managedShares').mockResolvedValue([])
-    const publish = vi.spyOn(AgentAPI,'publishShare')
-    const wrapper = mount(AgentShareDialog,{props:{conversationId:'a',turns:[turn('q','Queued')]},global:globals})
-    mounted.push(wrapper)
-    await vi.advanceTimersByTimeAsync(1)
-    await wrapper.get('select[aria-label="接收账号"]').setValue('r1')
-    expect(action(wrapper,'发布快照').element.disabled).toBe(true)
-    await action(wrapper,'关闭').trigger('click')
+  it('同次提交重试复用请求 ID，明确再次发布时生成新 ID', async () => {
+    vi.spyOn(AgentAPI, 'managedShares').mockResolvedValue([])
+    const publish = vi.spyOn(AgentAPI, 'publishShare')
+      .mockRejectedValueOnce(new Error('暂时离线')).mockResolvedValueOnce(shareLink('first', 't'))
+      .mockResolvedValueOnce(shareLink('second', 't'))
+    const wrapper = await openShareDialog([turn('t')])
+    for (let index = 0; index < 3; index++) {
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+    }
+    const [first, retry, next] = publish.mock.calls
+    expect(first).toEqual(['a', 't', false, expect.any(String)])
+    expect(retry).toEqual(first)
+    expect(next![3]).not.toEqual(first![3])
+    expect(wrapper.findAll('li')).toHaveLength(2)
+  })
+
+  it('没有已结束回合时不能发布，关闭不会写入', async () => {
+    vi.spyOn(AgentAPI, 'managedShares').mockResolvedValue([])
+    const publish = vi.spyOn(AgentAPI, 'publishShare')
+    const wrapper = await openShareDialog([turn('q', 'Queued')])
+    expect(action(wrapper, '创建分享链接').element.disabled).toBe(true)
+    await wrapper.get('form').trigger('submit')
+    await action(wrapper, '关闭').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
     expect(publish).not.toHaveBeenCalled()
   })
 
-  it('共享快照只提供展示、授权附件和独立分支，重试复用同一请求', async () => {
-    vi.spyOn(AgentAPI,'sharedPage').mockResolvedValue(page())
-    const fork = vi.spyOn(AgentAPI,'forkShared').mockRejectedValueOnce(new Error('暂时离线')).mockResolvedValueOnce(chat('new'))
-    const wrapper = mount(AgentSharedView,{props:{shareId:'s'},global:globals})
+  it('只读账号可阅读、预览和下载快照附件，浏览期间不加入会话', async () => {
+    vi.spyOn(AgentAPI, 'sharedPage').mockResolvedValue({...page(), canJoin:false})
+    const join = vi.spyOn(AgentAPI, 'joinShare')
+    const wrapper = mount(AgentSharedView,{props:{token:'example'},global:globals})
     mounted.push(wrapper)
     await flushPromises()
-    expect(wrapper.get('h1').text()).toBe('一份共享快照')
+    expect(wrapper.get('h2').text()).toBe('一份共享快照')
     expect(wrapper.get('.agent-mention-badge').attributes('title')).toBe('27')
     expect(wrapper.text()).toContain('汇总直播数据')
+    expect(wrapper.text()).not.toContain('加入我的 Agent 记录')
     expect(wrapper.find('textarea, [contenteditable], summary').exists()).toBe(false)
-    expect(wrapper.findAll('a').map(a => a.attributes('href'))).toEqual([expect.stringMatching(/\/api\/agent\/shares\/s\/artifacts\/file\?download=1$/u)])
+    expect(wrapper.findAll('a').map(a => a.attributes('href'))).toEqual([expect.stringMatching(/\/api\/agent\/share-links\/example\/artifacts\/file\?download=1$/u)])
     const thumbnail = wrapper.get('button.shared-image')
     expect(thumbnail.get('img').attributes('alt')).toBe('统计图.png')
     await thumbnail.trigger('click')
     const preview = wrapper.get('[role="dialog"]')
-    expect(preview.get('img').attributes('src')).toMatch(/\/api\/agent\/shares\/s\/artifacts\/file$/u)
+    expect(preview.get('img').attributes('src')).toMatch(/\/api\/agent\/share-links\/example\/artifacts\/file$/u)
     await preview.get('button[aria-label="关闭"]').trigger('click')
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
     await wrapper.get('.agent-file-link').trigger('click')
     expect(wrapper.get('[role="dialog"] img').attributes('alt')).toBe('统计图.png')
-    await wrapper.get('[role="dialog"] button[aria-label="关闭"]').trigger('click')
-    await action(wrapper,'分支到我的会话').trigger('click')
-    await flushPromises()
-    expect(wrapper.text()).toContain('暂时离线')
-    await action(wrapper,'分支到我的会话').trigger('click')
-    await flushPromises()
-    expect(fork.mock.calls[0]).toEqual(['s','r1',expect.any(String)])
-    expect(fork.mock.calls[1]).toEqual(fork.mock.calls[0])
-    expect(wrapper.emitted('fork')).toEqual([[chat('new')]])
+    expect(join).not.toHaveBeenCalled()
   })
 
-  it.each(['page','fork'])('授权撤销在 %s 操作收到拒绝后移除快照、附件和分支入口', async kind => {
+  it.each(['page','join'])('授权撤销后 %s 操作清空卡片及附件', async kind => {
     const denial = new ApiError(403,'授权已撤销')
     vi.spyOn(AgentAPI,'sharedPage').mockResolvedValueOnce(page()).mockRejectedValue(denial)
-    vi.spyOn(AgentAPI,'forkShared').mockRejectedValue(denial)
-    const wrapper = mount(AgentSharedView,{props:{shareId:'s'},global:globals})
+    vi.spyOn(AgentAPI,'joinShare').mockRejectedValue(denial)
+    const wrapper = mount(AgentSharedView,{props:{token:'s'},global:globals})
     mounted.push(wrapper)
     await flushPromises()
-    await action(wrapper,kind === 'page' ? '加载更早记录' : '分支到我的会话').trigger('click')
+    await action(wrapper,kind === 'page' ? '加载更早记录' : '加入我的 Agent 记录').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('授权已撤销')
     expect(wrapper.findAll('article, a, img')).toHaveLength(0)
-    expect(wrapper.text()).not.toContain('分支到我的会话')
+    expect(wrapper.text()).not.toContain('加入我的 Agent 记录')
+  })
+
+  it('失去加入资格时，允许无权限账号查看的快照仍可阅读和下载', async () => {
+    vi.spyOn(AgentAPI, 'sharedPage').mockResolvedValueOnce(page()).mockResolvedValueOnce({...page(), canJoin:false})
+    vi.spyOn(AgentAPI, 'joinShare').mockRejectedValue(new ApiError(403, '权限已更新'))
+    const wrapper = mount(AgentSharedView, {props: {token:'s'}, global:globals})
+    mounted.push(wrapper)
+    await flushPromises()
+    await action(wrapper, '加入我的 Agent 记录').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('article a[download]').attributes('download')).toBe('统计图.png')
+    expect(wrapper.text()).not.toContain('加入我的 Agent 记录')
   })
 })
 
@@ -195,24 +245,28 @@ describe('已有 Agent 会话', () => {
     expect(wrapper.get('.agent-top h1').text()).toBe('新标题')
   })
 
-  it('列表标签可按方向键切换，接收者打开分享后只显示授权快照', async () => {
-    const shared = page()
-    vi.spyOn(AgentAPI,'received').mockResolvedValue({items:[{id:shared.id,title:shared.title,publishedAtUtc:shared.publishedAtUtc}]})
-    vi.spyOn(AgentAPI,'sharedPage').mockResolvedValue(shared)
-    const {wrapper} = await openHistory()
-    const tabs = wrapper.findAll('[role=tab]')
-    expect(tabs.map(tab => tab.attributes('aria-selected'))).toEqual(['true','false'])
-    await tabs[0]!.trigger('keydown',{key:'ArrowRight'})
+  it('独立链接只加载快照，点击加入后才进入个人会话', async () => {
+    vi.spyOn(AgentAPI, 'sharedPage').mockResolvedValue(page())
+    const join = vi.spyOn(AgentAPI, 'joinShare').mockResolvedValue(chat('mine'))
+    const list = vi.spyOn(AgentAPI, 'list')
+    const models = vi.spyOn(AgentAPI, 'models')
+    const router = createRouter({history:createMemoryHistory(), routes:[
+      {path:'/shares/agent/:token', name:'shared-agent', component:AgentShareView},
+      {path:'/agent/:conversationId?', name:'agent-chat', component:card},
+    ]})
+    await router.push('/shares/agent/share-token')
+    const wrapper = mount(RouterView, {global:{...globals, plugins:[createPinia(), router, i18n]}})
+    mounted.push(wrapper)
     await flushPromises()
-    expect(wrapper.get('[role=tabpanel]').attributes('aria-labelledby')).toBe(tabs[1]!.attributes('id'))
-    await tabs[1]!.trigger('keydown',{key:'Home'})
-    expect(tabs[0]!.attributes('aria-selected')).toBe('true')
-    await tabs[0]!.trigger('keydown',{key:'End'})
+    expect(wrapper.get('.shared-view h2').text()).toBe(page().title)
+    expect(wrapper.find('.agent-composer, .agent-history').exists()).toBe(false)
+    expect(list).not.toHaveBeenCalled()
+    expect(models).not.toHaveBeenCalled()
+    expect(join).not.toHaveBeenCalled()
+    await action(wrapper, '加入我的 Agent 记录').trigger('click')
     await flushPromises()
-    await wrapper.get('[role=tabpanel] a').trigger('click')
-    await flushPromises()
-    expect(wrapper.get('.shared-view h1').text()).toBe(shared.title)
-    expect(wrapper.find('.agent-composer, [title="重命名"], [title="分享会话"]').exists()).toBe(false)
+    expect(join).toHaveBeenCalledExactlyOnceWith('share-token')
+    expect(router.currentRoute.value.path).toBe('/agent/mine')
   })
 
   it('历史对话通过真实 composer 选择新供应商、模型与强度，只用于发送的新回合', async () => {

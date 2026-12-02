@@ -21,8 +21,17 @@ public sealed class DatabaseIndexWorker(IMongoContext context, IBootstrapStore b
             {
                 if (bootstrap.IsReady)
                 {
-                    await context.Collection<AgentConversation>("agent_conversations").Indexes.CreateOneAsync(new CreateIndexModel<AgentConversation>(
-                        Builders<AgentConversation>.IndexKeys.Ascending(c => c.OwnerId).Ascending(c => c.Deleted).Descending(c => c.UpdatedAtUtc).Descending(c => c.Id)), cancellationToken: stoppingToken);
+                    await context.Collection<AgentConversation>("agent_conversations").Indexes.CreateManyAsync(
+                    [
+                        new(Builders<AgentConversation>.IndexKeys.Ascending(c => c.OwnerId).Ascending(c => c.Deleted).Descending(c => c.UpdatedAtUtc).Descending(c => c.Id)),
+                        new(Builders<AgentConversation>.IndexKeys.Ascending(c => c.OwnerId).Ascending(c => c.JoinedShareId),
+                            new CreateIndexOptions<AgentConversation>
+                            {
+                                Unique = true,
+                                PartialFilterExpression = Builders<AgentConversation>.Filter.Type(c => c.JoinedShareId, BsonType.String) &
+                                    Builders<AgentConversation>.Filter.Eq(c => c.Deleted, false)
+                            })
+                    ], stoppingToken);
                     await context.Collection<AgentTurn>("agent_turns").Indexes.CreateManyAsync([
                         new(Builders<AgentTurn>.IndexKeys.Ascending(t => t.OwnerId).Ascending(t => t.CreatedAtUtc)),
                         new(Builders<AgentTurn>.IndexKeys.Ascending(t => t.ConversationId).Ascending(t => t.CreatedAtUtc).Ascending(t => t.Id)),
@@ -31,9 +40,15 @@ public sealed class DatabaseIndexWorker(IMongoContext context, IBootstrapStore b
                         Builders<AgentSourceSnapshot>.IndexKeys.Ascending(s => s.OwnerId).Ascending(s => s.AsOfUtc)), cancellationToken: stoppingToken);
                     await context.Collection<AgentArtifact>("agent_artifacts").Indexes.CreateOneAsync(new CreateIndexModel<AgentArtifact>(
                         Builders<AgentArtifact>.IndexKeys.Ascending(a => a.ConversationId).Ascending(a => a.CreatedAtUtc)), cancellationToken: stoppingToken);
-                    await context.Collection<AgentConversationShare>("agent_shares").Indexes.CreateManyAsync([
-                        new(Builders<AgentConversationShare>.IndexKeys.Ascending(s => s.RecipientId).Descending(s => s.PublishedAtUtc).Descending(s => s.Id)),
-                        new(Builders<AgentConversationShare>.IndexKeys.Ascending(s => s.ConversationId))], stoppingToken);
+                    await context.Collection<AgentConversationShare>("agent_shares").Indexes.CreateManyAsync(
+                    [
+                        new(Builders<AgentConversationShare>.IndexKeys.Ascending(s => s.ConversationId).Descending(s => s.PublishedAtUtc).Descending(s => s.Id)),
+                        new(Builders<AgentConversationShare>.IndexKeys.Ascending(s => s.Token), new CreateIndexOptions<AgentConversationShare>
+                        {
+                            Unique = true,
+                            PartialFilterExpression = Builders<AgentConversationShare>.Filter.Type(s => s.Token, BsonType.String)
+                        })
+                    ], stoppingToken);
                     await context.Collection<AgentSharedTurn>("agent_shared_turns").Indexes.CreateManyAsync([
                         new(Builders<AgentSharedTurn>.IndexKeys.Ascending(t => t.ShareId).Ascending(t => t.Revision).Descending(t => t.CreatedAtUtc).Descending(t => t.Id)),
                         new(Builders<AgentSharedTurn>.IndexKeys.Ascending(t => t.ConversationId))], stoppingToken);

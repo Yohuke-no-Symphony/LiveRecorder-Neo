@@ -7,32 +7,24 @@
           <v-btn prepend-icon="mdi-square-edit-outline" class="agent-new" variant="text" :disabled="busy" @click="newChat">{{ t('agentChat.newChat') }}</v-btn>
           <v-btn icon="mdi-close" size="small" variant="text" class="agent-mobile" :aria-label="t('agentChat.close')" @click="historyOpen = false"/>
         </header>
-        <div class="agent-scope" role="tablist" :aria-label="t('agentChat.history')" @keydown="switchList">
-          <button id="agent-history-tab" type="button" role="tab" :aria-selected="!received" :tabindex="received ? -1 : 0"
-            aria-controls="agent-list-panel" @click="received = false">{{ t('agentChat.history') }}</button>
-          <button id="agent-shared-tab" type="button" role="tab" :aria-selected="received" :tabindex="received ? 0 : -1"
-            aria-controls="agent-list-panel" @click="received = true">{{ t('agentChat.received') }}</button>
-        </div>
-        <div id="agent-list-panel" role="tabpanel" :aria-labelledby="received ? 'agent-shared-tab' : 'agent-history-tab'" class="agent-list-panel">
-          <AgentReceivedList v-if="received && owner" :key="owner" :selected="shareId" @select="historyOpen = false"/>
-          <div v-else class="agent-history-list">
-            <ContentLoadError v-if="historyError" :message="historyError" @retry="loadHistory()"/>
-            <div v-for="item in conversations" :key="item.id" class="agent-history-row" :class="{'is-selected':item.id === id}">
-              <router-link :to="chatRoute(item.id)" :aria-current="item.id === id ? 'page' : undefined" @click="historyOpen = false">
-                {{ chatTitle(item) }}
-              </router-link>
-              <v-btn v-if="!item.accessRestricted" icon="mdi-pencil-outline" variant="text" size="x-small"
-                :aria-label="t('agentChat.rename') + ' · ' + chatTitle(item)" :title="t('agentChat.rename')" :disabled="busy" @click="startRename(item)"/>
-              <v-btn icon="mdi-delete-outline" variant="text" size="x-small" :aria-label="t('agentChat.remove') + ' · ' + (chatTitle(item))"
-                     :title="t('agentChat.remove')" :disabled="busy" @click="deleteTarget = item"/>
-            </div>
-            <ContentLoading v-if="historyBusy"/>
-            <v-btn v-else-if="nextHistory" variant="text" size="small" @click="loadHistory(true)">{{ t('agentChat.more') }}</v-btn>
+        <h2 class="agent-history-title">{{ t('agentChat.history') }}</h2>
+        <div class="agent-history-list">
+          <ContentLoadError v-if="historyError" :message="historyError" @retry="loadHistory()"/>
+          <div v-for="item in conversations" :key="item.id" class="agent-history-row" :class="{'is-selected':item.id === id}">
+            <router-link :to="chatRoute(item.id)" :aria-current="item.id === id ? 'page' : undefined" @click="historyOpen = false">
+              {{ chatTitle(item) }}
+            </router-link>
+            <v-btn v-if="!item.accessRestricted" icon="mdi-pencil-outline" variant="text" size="x-small"
+              :aria-label="t('agentChat.rename') + ' · ' + chatTitle(item)" :title="t('agentChat.rename')" :disabled="busy" @click="startRename(item)"/>
+            <v-btn icon="mdi-delete-outline" variant="text" size="x-small" :aria-label="t('agentChat.remove') + ' · ' + (chatTitle(item))"
+                   :title="t('agentChat.remove')" :disabled="busy" @click="deleteTarget = item"/>
           </div>
+          <ContentLoading v-if="historyBusy"/>
+          <v-btn v-else-if="nextHistory" variant="text" size="small" @click="loadHistory(true)">{{ t('agentChat.more') }}</v-btn>
         </div>
       </aside>
       <div class="agent-main">
-        <header v-if="!shareId || historyOpen" class="agent-top">
+        <header class="agent-top">
           <v-btn icon="mdi-history" class="agent-mobile" size="small" variant="text" :aria-label="t('agentChat.history')" @click="historyOpen = true"/>
           <h1><v-icon v-if="conversation" icon="mdi-chat-outline" size="19"/>{{ conversation?.title }}</h1>
           <v-btn v-if="conversation" icon="mdi-pencil-outline" size="small" variant="text" :aria-label="t('agentChat.rename')" :title="t('agentChat.rename')" :disabled="busy" @click="startRename(conversation)"/>
@@ -40,11 +32,7 @@
           <v-btn v-if="conversation?.parentId" :to="chatRoute(conversation.parentId)" icon="mdi-source-branch" size="small" variant="text" :aria-label="t('agentChat.openParent')" :title="t('agentChat.openParent')"/>
           <v-btn v-if="artifacts.length" icon="mdi-folder-outline" size="small" variant="text" :aria-label="t('agentChat.files')" :title="t('agentChat.files')" :aria-expanded="filesOpen" @click="openFile()"/>
         </header>
-        <template v-if="shareId && owner">
-          <v-btn class="agent-mobile align-self-start" icon="mdi-history" size="small" variant="text" :aria-label="t('agentChat.history')" @click="historyOpen = true"/>
-          <AgentSharedView :key="owner + shareId" :share-id="shareId" @fork="openedFork"/>
-        </template>
-        <ContentLoading v-else-if="loading || resolving" class="agent-fill"/>
+        <ContentLoading v-if="loading || resolving" class="agent-fill"/>
         <ContentLoadError v-else-if="error && !conversation || legacyError" class="agent-fill" :message="legacyError || error" @retry="retryLoad"/>
         <template v-else>
           <div ref="log" class="agent-log" :class="{'is-empty':!turns.length && !firstSend}">
@@ -83,7 +71,7 @@
         </template>
       </v-dialog>
     </div>
-    <v-dialog v-model="shareDialog" :persistent="shareBusy" max-width="520" :aria-label="t('agentChat.share')">
+    <v-dialog v-model="shareDialog" :persistent="shareBusy" scrollable max-width="580" :aria-label="t('agentChat.share')">
       <AgentShareDialog v-if="shareDialog && id" :key="id" :conversation-id="id" :turns="turns" @busy="shareBusy = $event" @close="shareDialog = false"/>
     </v-dialog>
     <v-dialog v-model="renameOpen" :persistent="busy" max-width="440" :aria-label="t('agentChat.rename')">
@@ -107,14 +95,12 @@ import {useRoute, useRouter} from 'vue-router'
 import {useI18n} from 'vue-i18n'
 import {AgentAPI} from '@/apis/AgentAPI'
 import {useAgentConversation} from '@/composables/useAgentConversation'
-import {agentTurnActive, type AgentArtifact, type AgentBranchMode, type AgentConversation, type AgentTurn, type AgentMention} from '@/models/agentChat'
+import {agentTurnActive, createAgentRequestId, type AgentArtifact, type AgentBranchMode, type AgentConversation, type AgentTurn, type AgentMention} from '@/models/agentChat'
 import {useAuthStore} from '@/stores/auth'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import ContentLoading from '@/components/common/ContentLoading.vue'
 import AgentShareDialog from '@/components/agent/AgentShareDialog.vue'
-import AgentReceivedList from '@/components/agent/AgentReceivedList.vue'
-import AgentSharedView from '@/components/agent/AgentSharedView.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
 import type {AgentModelProvider,AgentModelSelection} from '@/models/agentChat'
 import AgentComposer from '@/components/agent/AgentComposer.vue'
@@ -132,20 +118,11 @@ const id = computed(() => typeof route.params.conversationId === 'string' ? rout
 const {conversations, conversation, turns, artifacts, active, error, historyError, loading, historyBusy, loadingOlder, nextBefore,
   nextHistory, reconnecting, remember, load, loadHistory, openCreated, acceptFirstTurn} = useAgentConversation(owner, id)
 const chatRoute = (key?: string) => ({name:'agent-chat', params:{conversationId:key ?? ''}})
-const shareId = computed(() => typeof route.query.share === 'string' && !id.value ? route.query.share : undefined)
-const received = ref(Boolean(shareId.value))
-function switchList(event: KeyboardEvent): void {
-  if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) { return }
-  event.preventDefault()
-  received.value = event.key === 'Home' ? false : event.key === 'End' || !received.value
-  document.getElementById(received.value ? 'agent-shared-tab' : 'agent-history-tab')?.focus()
-}
 const shareDialog = ref(false)
 const shareBusy = ref(false)
 const renameTarget = ref<AgentConversation>()
 const titleInput = ref('')
 const renameOpen = computed({get: () => !!renameTarget.value, set: open => { if (!open) { renameTarget.value = undefined } }})
-watch(shareId, key => { if (key) { received.value = true; historyOpen.value = false } })
 const actionError = ref('')
 const actionBusy = ref(false)
 const firstSend = shallowRef<{text: string; mentions: AgentMention[]; draft: Draft; origin: string; destination?: string}>()
@@ -311,15 +288,8 @@ function renameChat(): void {
     }
   })
 }
-function openedFork(item: AgentConversation): void {
-  remember(item)
-  received.value = false
-  historyOpen.value = false
-  void router.push(chatRoute(item.id))
-}
 function newChat(): void
 {
-  received.value = false
   historyOpen.value = false
   cancelEdit()
   void router.push(chatRoute())
@@ -339,13 +309,9 @@ function identifier(value: Draft, key: string): string
   if (value.key !== key || !value.clientId)
   {
     value.key = key
-    value.clientId = requestId()
+    value.clientId = createAgentRequestId()
   }
   return value.clientId
-}
-function requestId(): string
-{
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('')
 }
 async function older(): Promise<void>
 {
@@ -426,7 +392,7 @@ async function submit(): Promise<void>
     ? [{providerId:value.providerId, reasoningEffort:value.reasoningEffort}] : []
   const editingTurn = editing.value
   const running = active.value
-  if (!source) { value.creationId ??= requestId() }
+  if (!source) { value.creationId ??= createAgentRequestId() }
   const clientId = identifier(value, JSON.stringify([value.creationId ?? source, editingTurn?.id, running?.id, text, references, model, ...choice]))
   if (value.creationId && !running && !editingTurn)
   {
@@ -513,13 +479,7 @@ function removeChat(): void
 .agent-history { flex: 0 0 clamp(180px, 20%, 272px); display: flex; flex-direction: column; min-width: 0; padding: 13px 10px; background: var(--agent-sidebar); border-inline-end: var(--agent-border); }
 .agent-history header,.agent-top,.agent-edit { display: flex; align-items: center; gap: 6px; }
 .agent-history header { justify-content: space-between; }
-.agent-scope { display:flex; align-items:stretch; gap:clamp(10px,1vw,18px); margin:14px 10px 8px; }
-.agent-scope button { appearance:none; position:relative; min-width:0; min-height:32px; padding:4px 0 8px; border:0; border-radius:0; box-shadow:none; background:transparent; color:rgba(var(--v-theme-on-surface),.65); font:inherit; font-size:.8rem; line-height:1.35; cursor:pointer; }
-.agent-scope button:hover { color:rgb(var(--v-theme-on-surface)); }
-.agent-scope button[aria-selected="true"] { color:var(--agent-emphasis); }
-.agent-scope button[aria-selected="true"]::after { content:""; position:absolute; inset:auto 0 1px; height:2px; background:currentColor; border-radius:1px; }
-.agent-scope button:focus-visible { outline:2px solid rgb(var(--v-theme-primary)); outline-offset:2px; }
-.agent-list-panel { display:grid; min-height:0; }
+.agent-history-title { margin: 14px 10px 8px; color: rgba(var(--v-theme-on-surface), .65); font-size: .8rem; font-weight: 600; }
 .agent-new { justify-content: start; }
 .agent-history-list { display: grid; align-content: start; min-height: 0; overflow-y: auto; }
 .agent-history-row { display: flex; align-items: center; min-width: 0; border-radius: 9px; }

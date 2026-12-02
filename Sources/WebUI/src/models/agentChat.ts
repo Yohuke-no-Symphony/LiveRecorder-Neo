@@ -104,6 +104,10 @@ export function agentTurnActive(state: string): boolean
   return state === 'Queued' || state === 'Running' || state === 'AwaitingApproval'
 }
 
+export function createAgentRequestId(): string
+{
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+}
 
 export interface AgentSharedTurn
 {
@@ -122,10 +126,23 @@ export interface AgentSharedTurn
   artifactIds: string[]
 }
 
-export interface AgentShareItem {id: string; title: string; publishedAtUtc: string}
-export interface AgentSharePage extends AgentShareItem
+export interface AgentShareLink
 {
+  id: string
+  token: string
+  throughTurnId: string
+  throughQuestion: string
+  publishedAtUtc: string
+  allowUnprivilegedView: boolean
+}
+
+export interface AgentSharePage
+{
+  id: string
+  title: string
+  publishedAtUtc: string
   revision: string
+  canJoin: boolean
   turns: AgentSharedTurn[]
   files: Omit<AgentArtifact, 'turnId'>[]
   nextBefore?: string | null

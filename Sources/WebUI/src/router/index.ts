@@ -18,6 +18,7 @@ const applicationRoutes: RouteRecordRaw[] = [
   { path: '/sessions/:id', component: routePage(() => import('@/views/SessionView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library', to: '/' }, { titleKey: 'shell.nav.playRecording' }] } },
   { path: '/clips', component: routePage(() => import('@/views/ClipsView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.clips' }] } },
   { path: '/shares/clips/:id/:token', name: 'shared-clip', component: routePage(() => import('@/views/ClipShareView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.sharedClip' }] } },
+  { path: '/shares/agent/:token', name: 'shared-agent', component: routePage(() => import('@/views/AgentShareView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.sharedAgent' }] } },
   { path: '/users/:userId', name: 'user-profile', component: routePage(() => import('@/views/UserProfileView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.userProfile' }] } },
   { path: '/jobs', component: routePage(() => import('@/views/JobsView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.jobs' }] } },
   { path: '/trash', component: routePage(() => import('@/views/TrashView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.trash' }] } },

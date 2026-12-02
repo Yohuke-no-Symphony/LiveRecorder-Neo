@@ -59,9 +59,9 @@ describe('Agent 内嵌 HTML 报告', () => {
   it('分享与文件列表使用各自的鉴权入口，关闭预览后迟到的内容不会展示', async () => {
     const privateRead = vi.spyOn(AgentAPI, 'artifact').mockImplementation(async () => new Response(html))
     const sharedRead = vi.spyOn(AgentAPI, 'sharedArtifact').mockImplementation(async () => new Response(html))
-    vi.spyOn(AgentAPI, 'sharedPage').mockResolvedValue({id:'s',revision:'1',title:'快照',publishedAtUtc:'2026-01-01',
+    vi.spyOn(AgentAPI, 'sharedPage').mockResolvedValue({id:'s',revision:'1',canJoin:false,title:'快照',publishedAtUtc:'2026-01-01',
       turns:[{...turn,state:'Completed',draft:'[报告](first)',model:'m',mentions:[],guidanceOffsets:[],activities:[],artifactIds:['first']}],files:[first]})
-    const shared = mount(AgentSharedView, {global,props:{shareId:'s'}})
+    const shared = mount(AgentSharedView, {global,props:{token:'s'}})
     mounted.push(shared)
     await flushPromises()
     expect(shared.get('iframe').attributes('title')).toBe(first.name)

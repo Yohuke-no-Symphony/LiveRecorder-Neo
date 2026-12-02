@@ -1,34 +1,29 @@
 using System.Security.Claims;
 using System.Text.Json.Nodes;
-using Yohuke.LiveRecorder.Infrastructure.Agent;
+using Yohuke.LiveRecorder.Application.Auth;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Agent;
+using Yohuke.LiveRecorder.Server.Contracts;
 
 namespace Yohuke.LiveRecorder.Server.Endpoints;
 
 internal static class AgentSharingEndpoints
 {
-    internal static void Map(RouteGroupBuilder api, RouteGroupBuilder conversations)
+    internal static void Map(RouteGroupBuilder links, RouteGroupBuilder conversations)
     {
-        api.MapGet("/recipients", (HttpContext h, string? q, AgentConversationStore store, CancellationToken ct) =>
-            store.RecipientsAsync(User(h), q, ct));
-        api.MapGet("/shares", (HttpContext h, string? before, AgentConversationStore store, CancellationToken ct) =>
-            store.ReceivedSharesAsync(User(h), before, ct));
-        api.MapGet("/shares/{id}", (HttpContext h, string id, string? before, AgentConversationStore store, CancellationToken ct) =>
-            store.SharedPageAsync(User(h), id, before, ct));
-        api.MapPost("/shares/{id}/fork", (HttpContext h, string id, JsonObject body, AgentConversationStore store, CancellationToken ct) =>
-            store.ForkShareAsync(User(h), id, Value(body, "revision"), Value(body, "clientId"), ct));
-        api.MapGet("/shares/{id}/artifacts/{fileId}", async (HttpContext h, string id, string fileId, AgentConversationStore store, CancellationToken ct) =>
-            FileResult(h, await store.OpenSharedAsync(User(h), id, fileId, ct)));
-        conversations.MapGet("/{id}/shares", (HttpContext h, string id, AgentConversationStore store, CancellationToken ct) =>
-            store.ManagedSharesAsync(User(h), id, ct));
-        conversations.MapPut("/{id}/shares/{recipient}", async (HttpContext h, string id, string recipient, JsonObject body, AgentConversationStore store, CancellationToken ct) =>
+        links.MapGet("", (HttpContext h, string token, string? before, AgentConversationStore store, CancellationToken ct) =>
+            store.SharedPageAsync(User(h), token, before, ct));
+        links.MapGet("/artifacts/{fileId}", async (HttpContext h, string token, string fileId, AgentConversationStore store, CancellationToken ct) =>
+            FileResult(h, await store.OpenSharedAsync(User(h), token, fileId, ct)));
+        links.MapPost("/join", (HttpContext h, string token, AgentConversationStore store, CancellationToken ct) =>
+            store.JoinShareAsync(User(h), token, ct)).RequireAuthorization(UserPermissionNames.AGENT_USE);
+        conversations.MapGet("/{id}/share-links", (HttpContext h, string id, AgentConversationStore store, CancellationToken ct) =>
+            store.ShareLinksAsync(User(h), id, ct));
+        conversations.MapPost("/{id}/share-links", (HttpContext h, string id, AgentShareLinkRequest body, AgentConversationStore store, CancellationToken ct) =>
+            store.PublishShareLinkAsync(User(h), id, body.ThroughTurnId, body.AllowUnprivilegedView, body.ClientId, ct));
+        conversations.MapDelete("/{id}/share-links/{shareId}", async (HttpContext h, string id, string shareId, AgentConversationStore store, CancellationToken ct) =>
         {
-            await store.PublishShareAsync(User(h), id, recipient, Value(body, "throughTurnId"), ct);
-            return Results.NoContent();
-        });
-        conversations.MapDelete("/{id}/shares/{recipient}", async (HttpContext h, string id, string recipient, AgentConversationStore store, CancellationToken ct) =>
-        {
-            await store.RevokeShareAsync(User(h), id, recipient, ct);
+            await store.RevokeShareLinkAsync(User(h), id, shareId, ct);
             return Results.NoContent();
         });
         conversations.MapPut("/{id}/title", (HttpContext h, string id, JsonObject body, AgentConversationStore store, CancellationToken ct) =>

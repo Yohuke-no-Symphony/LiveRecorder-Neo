@@ -5,44 +5,36 @@ namespace Yohuke.LiveRecorder.Infrastructure.Agent;
 
 public sealed partial class AgentConversationStore
 {
-    /// <summary>将可见快照复制到接收者账号，不继承源会话的节点、租约或私有文件。</summary>
-    public async Task<AgentConversation> ForkShareAsync(string recipient, string id, string revision, string clientId, CancellationToken ct)
+    /// <summary>将快照加入自己的会话记录，重复加入会打开已创建的副本。</summary>
+    public async Task<AgentConversation> JoinShareAsync(string recipient, string token, CancellationToken ct)
     {
         await using var guard = await LockAsync(ct);
-        var share = await ReceivedAsync(recipient, id, ct);
-        if (share.Revision != revision)
-        {
-            throw Conflict();
-        }
-        var targetId = Hash(recipient + ":shared-fork:" + id + ":" + clientId);
-        var target = await Conversations.Find(c => c.Id == targetId && c.OwnerId == recipient).FirstOrDefaultAsync(ct);
-        if (target is not null && (target.Deleted || target.ForkKey != revision))
-        {
-            throw Conflict();
-        }
+        var (share, _) = await OpenShareLinkAsync(recipient, token, joining: true, ct);
+        var target = await Conversations.Find(c => c.OwnerId == recipient && c.JoinedShareId == share.Id && !c.Deleted).FirstOrDefaultAsync(ct);
         if (target is { Initializing: false })
         {
-            return await OwnedAsync(targetId, recipient, ct);
+            return await OwnedAsync(target.Id, recipient, ct);
         }
         if (target is null)
         {
-            target = new AgentConversation
+            target = new()
             {
-                Id = targetId, OwnerId = recipient, Title = share.Title, ForkKey = revision, Initializing = true,
+                OwnerId = recipient, Title = share.Title, JoinedShareId = share.Id, Initializing = true,
                 SourceSessionIds = share.SourceSessionIds, RequiredPermissions = share.RequiredPermissions
             };
             await Conversations.InsertOneAsync(target, cancellationToken: ct);
         }
+        var targetId = target.Id;
         try
         {
-            using var cursor = await SharedTurns.Find(t => t.ShareId == id && t.Revision == revision).ToCursorAsync(ct);
+            using var cursor = await SharedTurns.Find(t => t.ShareId == share.Id && t.Revision == share.Revision).ToCursorAsync(ct);
             while (await cursor.MoveNextAsync(ct))
             {
                 foreach (var row in cursor.Current)
                 {
                     var turn = new AgentTurn
                     {
-                        Id = Hash(targetId + ":" + row.Id), OwnerId = recipient, ConversationId = targetId, CreatedAtUtc = row.CreatedAtUtc,
+                        Id = targetId + "-" + row.Id, OwnerId = recipient, ConversationId = targetId, CreatedAtUtc = row.CreatedAtUtc,
                         Question = row.Question, ModelQuestion = row.Question, Draft = row.Draft, Guidance = row.Guidance,
                         ScopeTracked = true, RequiredPermissions = share.RequiredPermissions, SourceSessionIds = share.SourceSessionIds,
                         GuidanceActivityCounts = row.GuidanceActivityCounts, GuidanceMentions = row.GuidanceMentions, GuidanceOffsets = row.GuidanceOffsets, Mentions = row.Mentions, Model = row.Model, State = row.State, SharedCopy = true,
@@ -81,16 +73,20 @@ public sealed partial class AgentConversationStore
                     }
                 }
             }
-            await CheckShareAsync(share, recipient, ct);
+            await CheckShareAccessAsync(share, recipient, joining: true, ct);
             target.Initializing = false;
             await Conversations.UpdateOneAsync(c => c.Id == targetId, Builders<AgentConversation>.Update.Set(c => c.Initializing, false), cancellationToken: ct);
             return target;
         }
         catch
         {
-            await Conversations.UpdateOneAsync(c => c.Id == targetId, Builders<AgentConversation>.Update.Set(c => c.Deleted, true), cancellationToken: CancellationToken.None);
-            await PurgeAsync(target, CancellationToken.None);
-            await Conversations.DeleteOneAsync(c => c.Id == targetId && c.Initializing && c.Deleted, CancellationToken.None);
+            var failed = await Conversations.UpdateOneAsync(c => c.Id == targetId && c.Initializing,
+                Builders<AgentConversation>.Update.Set(c => c.Deleted, true), cancellationToken: CancellationToken.None);
+            if (failed.MatchedCount > 0)
+            {
+                await PurgeAsync(target, CancellationToken.None);
+                await Conversations.DeleteOneAsync(c => c.Id == targetId && c.Initializing && c.Deleted, CancellationToken.None);
+            }
             throw;
         }
     }

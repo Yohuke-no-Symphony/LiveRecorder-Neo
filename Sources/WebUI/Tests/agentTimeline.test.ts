@@ -47,8 +47,8 @@ describe('Agent 工具与补充指引时间线', () => {
       activities:later.activities.map(a => ({name:a.name,state:a.state,draftOffset:a.draftOffset ?? 0})),
       guidance:later.guidance,guidanceOffsets:later.guidanceOffsets!,guidanceActivityCounts:later.guidanceActivityCounts,
       mentions:[],artifactIds:[],createdAtUtc:later.createdAtUtc}
-    vi.spyOn(AgentAPI,'sharedPage').mockResolvedValue({id:'s',title:'快照',revision:'1',publishedAtUtc:'2026-12-01',turns:[shared],files:[]})
-    const wrapper = mount(AgentSharedView,{props:{shareId:'s'},global})
+    vi.spyOn(AgentAPI,'sharedPage').mockResolvedValue({id:'s',title:'快照',revision:'1',canJoin:false,publishedAtUtc:'2026-12-01',turns:[shared],files:[]})
+    const wrapper = mount(AgentSharedView,{props:{token:'s'},global})
     mounted.push(wrapper)
     await flushPromises()
     expect(visibleItems(wrapper)).toEqual(visibleItems(owner(later)))
