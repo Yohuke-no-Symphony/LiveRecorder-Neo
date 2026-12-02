@@ -31,11 +31,12 @@
         <time class="task-time" :datetime="task.createdAtUtc">{{ formatDate(task.createdAtUtc) }}</time>
       </td>
       <td class="task-description">
-        <a v-if="task.canViewResults && task.sessionId" class="task-title"
-           :title="task.title || t('components.library.unnamedSession')" :href="recordingUrl(task)" target="_blank"
-           rel="noopener noreferrer">{{ task.title || t('components.library.unnamedSession') }}</a>
-        <strong v-else class="task-title" :title="task.title || t('components.library.unnamedSession')">{{ task.title ||
-          t('components.library.unnamedSession') }}</strong>
+        <button v-if="administration && task.kind === 'audienceMedal'" type="button" class="task-title"
+                :title="taskTitle(task)" @click="emit('stage', task, '')">{{ taskTitle(task) }}</button>
+        <a v-else-if="task.canViewResults && task.sessionId" class="task-title"
+           :title="taskTitle(task)" :href="recordingUrl(task)" target="_blank"
+           rel="noopener noreferrer">{{ taskTitle(task) }}</a>
+        <strong v-else class="task-title" :title="taskTitle(task)">{{ taskTitle(task) }}</strong>
         <div class="task-badges">
           <v-chip size="x-small">{{ taskTypeLabel(task.type) }}</v-chip>
           <v-chip size="x-small" variant="outlined">{{ t(`taskHistory.origins.${task.origin}`) }}</v-chip>
@@ -45,6 +46,8 @@
                   :title="task.workerOnline === false ? t('taskHistory.workerOffline') : undefined">{{ task.workerId ===
             'local' ? t('taskHistory.localWorker') : task.workerName || task.workerId }}<v-icon v-if="task.workerOnline === false" icon="mdi-lan-disconnect" size="12" class="ml-1"/>
           </v-chip>
+          <v-chip v-else-if="task.kind === 'audienceMedal' && ['Preparing', 'Queued', 'Running', 'Paused'].includes(task.state)"
+                  size="x-small">{{ t('taskHistory.unassignedWorker') }}</v-chip>
         </div>
       </td>
       <td class="task-creator">
@@ -83,7 +86,7 @@ import {useI18n} from 'vue-i18n'
 import {MediaAPI} from '@/apis/MediaAPI'
 import {useAuthStore} from '@/stores/auth'
 import type {TaskSummary} from '@/models/taskHistory'
-import {taskKey, taskTypeLabel} from '@/utilities/taskHistory'
+import {taskKey, taskTitle, taskTypeLabel} from '@/utilities/taskHistory'
 import {formatDate, formatDuration} from '@/utilities/format'
 import StatusChip from '@/components/common/StatusChip.vue'
 import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
@@ -136,6 +139,9 @@ function actions(task: TaskSummary): TaskAction[] {
   if (task.canRetry && !retired) {
     result.push({key: 'retry', label: t('taskHistory.retry'), icon: 'mdi-refresh', color: 'primary'})
   }
+  if (props.administration && auth.isAdmin && task.kind === 'audienceMedal' && task.canResume) {
+    result.push({key: 'resume', label: t('audienceMedals.resume'), icon: 'mdi-play', color: 'primary'})
+  }
   if (task.type === 'Merge' && task.state === 'Completed' && auth.canDownloadRecordings) {
     for (let index = 0; index < task.outputCount; index++) {
       result.push({
@@ -167,6 +173,8 @@ function actions(task: TaskSummary): TaskAction[] {
 function activate(task: TaskSummary, action: string): void {
   if (action === 'cancel' || action === 'retry') {
     emit('action', task, action)
+  } else if (action === 'resume') {
+    emit('stage', task, 'CollectingMedals')
   } else if (action === 'delete') {
     emit('delete', task)
   } else if (action === 'interrupt') {
@@ -218,7 +226,13 @@ function duration(task: TaskSummary): string {
   white-space: nowrap;
 }
 
-a.task-title:hover {
+button.task-title {
+  max-width: 100%;
+  text-align: start;
+}
+
+a.task-title:hover,
+button.task-title:hover {
   color: rgb(var(--v-theme-primary));
 }
 

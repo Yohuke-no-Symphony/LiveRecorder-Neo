@@ -9,7 +9,7 @@
     </div>
     <div v-for="task in tasks?.slice(0, 3)" :key="taskKey(task)" class="worker-task-item" :data-task-id="task.id">
       <span class="worker-task-title"
-            :title="task.title">{{ task.title || t('components.library.unnamedSession') }}</span>
+            :title="taskTitle(task)">{{ taskTitle(task) }}</span>
       <StatusChip :status="task.state"/>
       <TaskStages :stages="task.stages" :task-type="task.type" @select="emit('stage', task, $event)"/>
     </div>
@@ -23,7 +23,7 @@
 <script setup lang="ts">
 import {useI18n} from 'vue-i18n'
 import type {TaskSummary} from '@/models/taskHistory'
-import {taskKey} from '@/utilities/taskHistory'
+import {taskKey, taskTitle} from '@/utilities/taskHistory'
 import StatusChip from '@/components/common/StatusChip.vue'
 import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import TaskStages from './TaskStages.vue'

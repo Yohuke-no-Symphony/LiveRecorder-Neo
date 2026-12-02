@@ -167,7 +167,7 @@
     <TranscodingLogDialog v-if="logWorker" :worker="logWorker" @close="logWorker = undefined"/>
     <RecordingWorkerAssignmentsDialog v-if="assignmentWorker" :worker="assignmentWorker"
                                       @close="assignmentWorker = undefined"/>
-    <TaskStageDetailsDialog :task="selectedTask" :stage-id="selectedStageId" @close="selectedTask = undefined"/>
+    <TaskStageDetailsDialog :task="selectedTask" :stage-id="selectedStageId" @close="selectedTask = undefined" @changed="refreshTasks"/>
   </ContentCard>
 </template>
 
@@ -373,7 +373,7 @@ async function refreshTasks(): Promise<void> {
       return
     }
     activeTasks.value = Object.fromEntries(ids.map(id => [id, tasks[id] ?? []]))
-    if (selectedTask.value) {
+    if (selectedTask.value && selectedTask.value.kind !== 'audienceMedal') {
       const target = selectedTask.value
       const selected = Object.values(tasks).flat().find(task => task.kind === target.kind && task.id === target.id)
         ?? await TaskHistoryAPI.detail('administration', target, signal)

@@ -24,6 +24,10 @@ internal static class TaskHistoryProjection
         }
         if (administration)
         {
+            if (string.IsNullOrWhiteSpace(query.Kind) || query.Kind == "audienceMedal")
+            {
+                pipeline.Add(Union(AudienceMedalJob.COLLECTION, ById(AudienceMedals(), taskId)));
+            }
             pipeline.Add(Union("recordingSessionTasks", ById(Recording("snapshot"), taskId)));
             pipeline.Add(Union("recordingSessions", ById(Recording("receipt"), taskId)));
             pipeline.Add(Union("sessions", ById(Recording("library"), taskId)));
@@ -71,7 +75,7 @@ internal static class TaskHistoryProjection
         {
             filter["State"] = query.State switch
             {
-                "active" => new BsonDocument("$in", new BsonArray { "Queued", "Running", "Publishing" }),
+                "active" => new BsonDocument("$in", new BsonArray { "Preparing", "Queued", "Running", "Publishing", "Paused" }),
                 "failed" => new BsonDocument("$in", new BsonArray { "Failed", "Interrupted", "Partial" }),
                 _ => query.State
             };
@@ -191,6 +195,14 @@ internal static class TaskHistoryProjection
                 { "Stage", "$Stage" }, { "Stages", IfNull("$Stages", new BsonArray()) },
                 { "LastUpdatedAtUtc", "$LastProgressAtUtc" }, { "ErrorCode", "$ErrorCode" }
             })
+    ];
+
+    private static List<BsonDocument> AudienceMedals() =>
+    [
+        Project("audienceMedal", Literal("CollectAudienceMedals"), "$Kind", BsonNull.Value,
+            Cond(Eq("$Kind", "Scheduled"), "Automatic", "User"), "$OwnerId", Literal(""),
+            IfNull("$ExecutingWorkerId", "$WorkerId"), "$State", new BsonDocument("MedalJob", "$$ROOT")),
+        new("$unset", new BsonArray { "Data.MedalJob.AccountId", "Data.MedalJob.LastProcessedItemId" })
     ];
 
     private static List<BsonDocument> Recording(string source)

@@ -15,7 +15,8 @@ internal static class TaskSummaryMapper
 {
     private const int RECORDING_INTERRUPTION_GRACE_SECONDS = 30;
 
-    internal static BackgroundTaskSummary From(BsonDocument row, TaskHistoryViewer viewer, WorkerConnectionStatusTracker connections)
+    internal static BackgroundTaskSummary From(BsonDocument row, TaskHistoryViewer viewer, WorkerConnectionStatusTracker connections,
+        AudienceMedalJob? medalJob = null)
     {
         var data = row.GetValue("Data", new BsonDocument()).AsBsonDocument;
         var kind = Text(row, "Kind") ?? "";
@@ -23,8 +24,9 @@ internal static class TaskSummaryMapper
         var state = Text(row, "State") ?? "Queued";
         var worker = Text(row, "WorkerId");
         var abandonment = Text(data, "RecordingUploadAbandonmentState");
-        var updatedAt = Date(data, "LastUpdatedAtUtc");
-        var active = state is "Queued" or "Running" or "Publishing";
+        var updatedAt = medalJob?.FinishedAtUtc ?? medalJob?.CollectionStartedAtUtc ?? medalJob?.PreparedAtUtc
+            ?? medalJob?.PreparationStartedAtUtc ?? Date(data, "LastUpdatedAtUtc");
+        var active = state is "Queued" or "Running" or "Publishing" || kind == "audienceMedal" && state is ("Preparing" or "Paused");
         var terminal = IsTerminal(state);
         var mayOperate = viewer.IsAdmin || Text(row, "InitiatorUserId") == viewer.UserId;
         var permission = kind switch
@@ -32,12 +34,20 @@ internal static class TaskSummaryMapper
             "ai" => type == AiJobPurposes.LIVE_MARKERS && viewer.Has(PermissionIds.VIEW_RECORDINGS)
                 && viewer.Has(PermissionIds.GENERATE_LIVE_MARKERS),
             "media" => type == "Clip" ? viewer.Has(PermissionIds.CREATE_CLIPS) : viewer.IsAdmin,
-            "transcode" => viewer.IsAdmin,
+            "transcode" or "audienceMedal" => viewer.IsAdmin,
             _ => false
         };
-        var stages = kind == "recording" ? RecordingStages(row, data) : kind == "ai" ? AiStages(row, data) : WorkerStages(row, data);
+        var stages = kind switch
+        {
+            "recording" => RecordingStages(row, data),
+            "ai" => AiStages(row, data),
+            "audienceMedal" => medalJob is null ? [] : AudienceMedalStages.Summarize(medalJob),
+            _ => WorkerStages(row, data)
+        };
         stages = ApplyTerminalState(stages, state);
-        var error = kind == "recording" ? stages.Select(stage => stage.Error).FirstOrDefault(value => value is not null) : Error(data);
+        var error = kind == "recording" ? stages.Select(stage => stage.Error).FirstOrDefault(value => value is not null) : medalJob?.Error ?? Error(data);
+        var progress = medalJob is { Total: > 0 } ? 100d * medalJob.Processed / medalJob.Total
+            : (Number(row, "Progress") ?? 0) * (kind == "analytics" ? 100 : 1);
         if (!viewer.IsAdmin)
         {
             var publicError = LocalizedText.Get(MessageCode.TASK_EXECUTION_FAILED);
@@ -61,15 +71,17 @@ internal static class TaskSummaryMapper
             InitiatorProfileId = Text(row, nameof(BackgroundTaskSummary.InitiatorProfileId)),
             InitiatorAvatarUrl = Text(row, "InitiatorAvatarUrl"), WorkerId = worker, WorkerName = Text(row, "WorkerName"),
             WorkerOnline = worker is null or "local" ? null : connections.IsOnline(worker),
+            AudienceMedalKind = medalJob?.Kind, PreferredWorkerId = medalJob?.WorkerId, ExecutingWorkerId = medalJob?.ExecutingWorkerId,
             ProfileName = Text(data, "ProfileName"), Mode = Text(data, "Mode"),
-            LiveMarkerFileId = Text(data, "LiveMarkerFileId"), OperationsReportId = Text(data, "OperationsReportId"),
-            Progress = state == "Completed" ? 100 : Math.Clamp((Number(row, "Progress") ?? 0) * (kind == "analytics" ? 100 : 1), 0, 99.9),
+            LiveMarkerFileId = Text(data, "LiveMarkerFileId"), OperationsReportId = medalJob?.ReportId ?? Text(data, "OperationsReportId"),
+            Progress = state == "Completed" ? 100 : Math.Clamp(progress, 0, 99.9),
             Attempt = (int)(Number(row, "Attempt") ?? 0), CreatedAtUtc = Date(row, "CreatedAtUtc") ?? DateTime.UnixEpoch,
             FinishedAtUtc = Date(row, "FinishedAtUtc"), LastUpdatedAtUtc = updatedAt,
             Error = error, CancelRequested = Bool(data, "CancelRequested"),
             CanCancel = active && kind != "recording" && mayOperate && permission && !Bool(data, "CancelRequested")
                 && Text(data, "RawState") != "Completed"
                 && !(kind == "ai" && state == "Publishing"),
+            CanResume = viewer.IsAdmin && kind == "audienceMedal" && state == "Paused",
             CanRetry = mayOperate && permission && (kind == "transcode" ? state is "Failed" or "Cancelled" or "Skipped"
                 : kind == "media" && state is "Failed" or "Cancelled"),
             CanInterruptRecording = viewer.IsAdmin && kind == "recording" && state == "Running"
@@ -85,6 +97,7 @@ internal static class TaskSummaryMapper
                 "ai" => type == AiJobPurposes.LIVE_MARKERS && viewer.Has(PermissionIds.VIEW_RECORDINGS),
                 "analytics" => viewer.Has(PermissionIds.VIEW_RECORDINGS) && viewer.Has(PermissionIds.VIEW_OPERATIONS_ANALYTICS)
                     && Text(row, "InitiatorUserId") == viewer.UserId,
+                "audienceMedal" => false,
                 _ => viewer.Has(PermissionIds.VIEW_RECORDINGS)
             },
             OutputCount = (int)(Number(data, "OutputCount") ?? 0), Stages = stages

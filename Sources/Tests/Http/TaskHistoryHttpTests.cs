@@ -8,6 +8,7 @@ using Xunit;
 using Yohuke.LiveRecorder.Application.Tasks;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.AI;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Jobs;
 using Yohuke.LiveRecorder.Infrastructure.Recording;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
@@ -97,6 +98,120 @@ public sealed class TaskHistoryHttpTests
         Assert.Equal(new[] { "Preparing", "Downloading", "Indexing", "Uploading", "Reporting" }, staged!.Stages.Select(item => item.Id));
         Assert.Equal(75, staged.Stages[1].ElapsedMs);
         Assert.Equal(40, staged.Stages[2].Progress);
+    }
+
+    /// <summary>粉丝牌采集按原任务和阶段进入管理员列表，定时、手动和报表任务共用节点预览。</summary>
+    [MongoHttpFact]
+    public async Task AudienceMedalsShareTaskIdentityStagesAndWorkerPreviewsOnlyWithAdministrators()
+    {
+        await using var fixture = await FixtureAsync();
+        var collector = fixture.App.Services.GetServices<IHostedService>().OfType<AudienceMedalCollector>().Single();
+        await collector.StopAsync(CancellationToken.None);
+        var admin = await fixture.Admin.RefreshCsrfAsync();
+        var ownerId = admin["user"]!["id"]!.GetValue<string>();
+        var jobs = fixture.Context.Collection<AudienceMedalJob>(AudienceMedalJob.COLLECTION);
+        var now = DateTime.UtcNow;
+        await jobs.InsertManyAsync(
+        [
+            new() { Id = "medal-prepare", Kind = "All", State = "Preparing", WorkerId = "fixed", CreatedAtUtc = now },
+            new() { Id = "medal-queued", Kind = "Scheduled", State = "Queued", CreatedAtUtc = now.AddMinutes(-1) },
+            new()
+            {
+                Id = "medal-report", Kind = "Report", State = "Running", OwnerId = ownerId, ReportId = "report",
+                ExecutingWorkerId = "executor", CreatedAtUtc = now.AddMinutes(-2), Processed = 2, Total = 5,
+                AccountId = "private-medal-account", LastProcessedItemId = "private-medal-item"
+            },
+            new() { Id = "medal-paused", Kind = "All", State = "Paused", WorkerId = "fixed", Error = "AccountUnavailable", CreatedAtUtc = now.AddMinutes(-3) },
+            new() { Id = "medal-done", Kind = "Scheduled", State = "Completed", WorkerId = "fixed", CreatedAtUtc = now.AddMinutes(-5), FinishedAtUtc = now.AddMinutes(-4) }
+        ]);
+
+        const string path = "/api/admin/worker-tasks?kind=audienceMedal&type=CollectAudienceMedals";
+        using var response = await fixture.Admin.Client.GetAsync(path);
+        response.EnsureSuccessStatusCode();
+        Assert.DoesNotContain("private-medal-", await response.Content.ReadAsStringAsync());
+        var page = (await response.Content.ReadFromJsonAsync<TaskHistoryPage>())!;
+        Assert.Equal(5, page.Total);
+        Assert.All(page.Items, task => Assert.Equal(new[] { "Preparing", "CollectingMedals" }, task.Stages.Select(stage => stage.Id)));
+        var scheduled = Assert.Single(page.Items, task => task.Id == "medal-queued");
+        Assert.Equal("Scheduled", scheduled.AudienceMedalKind);
+        Assert.Equal("Automatic", scheduled.Origin);
+        Assert.Null(scheduled.WorkerId);
+        var report = Assert.Single(page.Items, task => task.Id == "medal-report");
+        Assert.Equal("Report", report.AudienceMedalKind);
+        Assert.Equal("User", report.Origin);
+        Assert.Equal(ownerId, report.InitiatorUserId);
+        Assert.Equal("executor", report.ExecutingWorkerId);
+        Assert.Null(report.PreferredWorkerId);
+        Assert.Equal(40d, report.Progress);
+        Assert.True(report.CanCancel);
+        Assert.False(report.CanResume);
+        Assert.Equal("WaitingForWorker", report.Stages[1].Substate);
+        var detail = (await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>("/api/admin/worker-tasks/audienceMedal/medal-report"))!;
+        Assert.Equal(report.Stages.Select(stage => (stage.Id, stage.State, stage.Substate)), detail.Stages.Select(stage => (stage.Id, stage.State, stage.Substate)));
+        var paused = Assert.Single(page.Items, task => task.State == "Paused");
+        Assert.Equal("All", paused.AudienceMedalKind);
+        Assert.Equal("fixed", paused.PreferredWorkerId);
+        Assert.True(paused.CanCancel);
+        Assert.True(paused.CanResume);
+        Assert.Equal("AccountUnavailable", paused.Stages[1].Substate);
+        Assert.False(paused.CanDelete);
+        Assert.False(paused.CanRetry);
+        var done = Assert.Single(page.Items, task => task.State == "Completed");
+        Assert.True(done.CanDelete);
+        Assert.False(done.CanCancel);
+        Assert.False(done.CanResume);
+
+        var active = (await fixture.Admin.Client.GetFromJsonAsync<TaskHistoryPage>(path + "&state=active&limit=2"))!;
+        Assert.Equal(4, active.Total);
+        Assert.Equal(new[] { "medal-prepare", "medal-queued" }, active.Items.Select(task => task.Id));
+        var next = (await fixture.Admin.Client.GetFromJsonAsync<TaskHistoryPage>(path + "&state=active&limit=2&cursor=" + Uri.EscapeDataString(active.NextCursor!)))!;
+        Assert.Equal(new[] { report.Id, paused.Id }, next.Items.Select(task => task.Id));
+        var onFixed = (await fixture.Admin.Client.GetFromJsonAsync<TaskHistoryPage>(path + "&state=Paused&workerId=fixed"))!;
+        Assert.Equal(paused.Id, Assert.Single(onFixed.Items).Id);
+        using var preview = await fixture.Admin.SendAsync(HttpMethod.Post, "/api/admin/worker-tasks/active", new TaskHistoryActiveRequest(["fixed", "executor"]));
+        preview.EnsureSuccessStatusCode();
+        var nodes = (await preview.Content.ReadFromJsonAsync<Dictionary<string, BackgroundTaskSummary[]>>())!;
+        Assert.Equal("medal-prepare", Assert.Single(nodes["fixed"]).Id);
+        Assert.Equal(report.Id, Assert.Single(nodes["executor"]).Id);
+
+        Assert.Empty((await fixture.Admin.Client.GetFromJsonAsync<TaskHistoryPage>("/api/tasks?kind=audienceMedal"))!.Items);
+        using var ownReport = await fixture.Admin.Client.GetAsync("/api/tasks/audienceMedal/medal-report");
+        Assert.Equal(HttpStatusCode.NotFound, ownReport.StatusCode);
+        using var dismissed = await fixture.Admin.SendAsync(HttpMethod.Delete, "/api/admin/worker-tasks/audienceMedal/medal-done",
+            new TaskHistoryDeleteRequest(done.Attempt, done.FinishedAtUtc!.Value, done.State));
+        Assert.Equal(HttpStatusCode.NoContent, dismissed.StatusCode);
+        Assert.True(await jobs.Find(job => job.Id == done.Id).AnyAsync());
+        Assert.DoesNotContain((await fixture.Admin.Client.GetFromJsonAsync<TaskHistoryPage>(path))!.Items, task => task.Id == done.Id);
+    }
+
+    /// <summary>限流生效时各视图使用相同等待原因和采集进度。</summary>
+    [MongoHttpFact]
+    public async Task MedalTaskStagesUseTheSamePlatformCooldownAcrossViews()
+    {
+        await using var fixture = await FixtureAsync();
+        var retryAt = DateTime.UtcNow.AddMinutes(5);
+        var job = new AudienceMedalJob
+        {
+            Id = "limited-medals", Kind = "All", State = "Running", WorkerId = "sampler",
+            ExecutingWorkerId = "sampler", Total = 3, Processed = 1
+        };
+        await fixture.Context.Collection<AudienceMedalJob>(AudienceMedalJob.COLLECTION).InsertOneAsync(job);
+        await fixture.Context.Collection<AudienceMedalClock>("audience_medal_clock").ReplaceOneAsync(clock => clock.Id == "global",
+            new() { CooldownUntilUtc = retryAt, RateLimitedUntilUtc = retryAt }, new ReplaceOptions { IsUpsert = true });
+
+        const string path = "/api/admin/worker-tasks";
+        var list = (await fixture.Admin.Client.GetFromJsonAsync<TaskHistoryPage>(path + "?kind=audienceMedal"))!;
+        var detail = (await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>(path + "/audienceMedal/" + job.Id))!;
+        using var response = await fixture.Admin.SendAsync(HttpMethod.Post, path + "/active", new TaskHistoryActiveRequest(["sampler"]));
+        response.EnsureSuccessStatusCode();
+        var preview = (await response.Content.ReadFromJsonAsync<Dictionary<string, BackgroundTaskSummary[]>>())!;
+        foreach (var task in new[] { Assert.Single(list.Items), detail, Assert.Single(preview["sampler"]) })
+        {
+            var collection = Assert.Single(task.Stages, stage => stage.Id == "CollectingMedals");
+            Assert.Equal("Waiting", collection.State);
+            Assert.Equal("RateLimited", collection.Substate);
+            Assert.Equal(100d / 3, collection.Progress);
+        }
     }
 
     /// <summary>个人页包含本人手动来源，管理员页包含全部来源且不暴露私有字段。</summary>

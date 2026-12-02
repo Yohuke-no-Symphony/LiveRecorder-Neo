@@ -59,7 +59,9 @@ public sealed class OperationsMedalAnalyticsService
         bool allowStaleSnapshot = false)
     {
         var users = await reports.ReadMedalAudienceAsync(id, ownerId, cancellationToken, allowStaleSnapshot);
-        return await collection.QueueReportAsync(id, ownerId, users, null, cancellationToken);
+        var job = await collection.QueueReportAsync(id, ownerId, users, null, cancellationToken);
+        await collection.RefreshWaitingAsync([job], cancellationToken);
+        return job;
     }
 
     /// <summary>读取当前报表内最近一次勋章墙采集的进度。</summary>

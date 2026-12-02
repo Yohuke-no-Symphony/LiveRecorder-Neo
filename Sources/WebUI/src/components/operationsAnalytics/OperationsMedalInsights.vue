@@ -36,6 +36,7 @@ import { AudienceMedalsAPI } from '@/apis/AudienceMedalsAPI'
 import ContentCard from '@/components/common/ContentCard.vue'
 import { useContentResource } from '@/composables/useContentResource'
 import { usePolling } from '@/composables/usePolling'
+import { isActiveMedalJob } from '@/models/audienceMedals'
 import type { OperationsAnalyticsReport } from '@/models/operationsAnalytics'
 import { formatNumber } from '@/utilities/format'
 import MedalDistributionChart from './MedalDistributionChart.vue'
@@ -49,7 +50,7 @@ const { t, locale } = useI18n()
 const controller = new AbortController()
 const { data: insights, loading, error, load } = useContentResource(() => AudienceMedalsAPI.report(props.report.reportId, controller.signal))
 const { data: job, error: jobError, load: loadJob } = useContentResource(() => AudienceMedalsAPI.reportJob(props.report.reportId, controller.signal))
-const jobActive = computed(() => job.value && ['Preparing','Queued','Running','Paused'].includes(job.value.state))
+const jobActive = computed(() => isActiveMedalJob(job.value))
 const syncing = ref(false)
 const syncError = ref('')
 const time = (value: string | null | undefined) => reportingTime(value, locale.value, props.report.timeZone)

@@ -81,7 +81,7 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<ISettingsStore>(), provider.GetRequiredService<AudienceMedalStore>(),
             provider.GetRequiredService<AudienceMedalEligibility>(), provider.GetRequiredService<Bilibili.BilibiliService>(),
             provider.GetRequiredService<OperationsAnalyticsReportService>(), provider.GetRequiredService<IAppPaths>(),
-            provider.GetRequiredService<TimeProvider>()));
+            provider.GetRequiredService<TimeProvider>(), provider.GetRequiredService<WorkerConnectionStatusTracker>()));
         services.AddHostedService<AudienceMedalCollector>();
         services.AddHostedService<OperationsAnalyticsReconciler>();
         return services;

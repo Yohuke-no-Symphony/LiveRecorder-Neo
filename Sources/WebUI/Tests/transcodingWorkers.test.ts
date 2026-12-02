@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import TranscodingWorkersPanel from '../src/components/common/TranscodingWorkersPanel.vue'
 import StatusChip from '../src/components/common/StatusChip.vue'
+import { useAuthStore } from '../src/stores/auth'
 import { TranscodingAPI } from '../src/apis/TranscodingAPI'
 import { TaskHistoryAPI } from '../src/apis/TaskHistoryAPI'
 import type { TaskSummary } from '../src/models/taskHistory'
@@ -24,6 +25,7 @@ const stubs = {
   VDialog: { props: ['modelValue'], template: '<div v-if="modelValue" role="dialog"><slot /></div>' },
   VAlert: { template: '<div role="alert"><slot /><slot name="append" /></div>' }, VSpacer: true, VIcon: true,
   VSkeletonLoader: true, VProgressLinear: true, VProgressCircular: true, VChip: { template: '<span><slot /></span>' },
+  MedalCollectionTaskDialog: true,
 }
 const mounted: VueWrapper[] = []
 let worker: TranscodingWorker
@@ -174,6 +176,26 @@ describe('Worker管理', () =>
     await allTasks.trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/admin/worker-tasks?workerId=node-1&state=active')
+  })
+
+  it('分析节点预览使用采集范围标题并打开选中任务的阶段', async () =>
+  {
+    useAuthStore().user = { id: 'admin', displayName: '管理员', email: 'admin@example.test', role: 'Admin', status: 'Active', permissions: [] }
+    vi.mocked(TranscodingAPI.workers).mockResolvedValue([{ ...worker, kind: 'Analytics', configuration: defaultWorkerConfiguration('Analytics') }])
+    vi.mocked(TaskHistoryAPI.active).mockResolvedValue({ 'node-1': [{
+      id: 'scheduled-medals', kind: 'audienceMedal', type: 'CollectAudienceMedals', audienceMedalKind: 'Scheduled',
+      sessionId: '', title: '', state: 'Running', origin: 'Automatic', workerId: 'node-1',
+      progress: 50, attempt: 0, createdAtUtc: '2026-11-17T00:00:00Z', cancelRequested: false,
+      canCancel: true, canRetry: false, canDelete: false, canViewResults: false, outputCount: 0,
+      stages: [{ id: 'CollectingMedals', state: 'Running', progress: 50, metrics: [] }],
+    }] })
+    const wrapper = await open('Analytics')
+    const preview = wrapper.get('[data-task-id="scheduled-medals"]')
+    expect(preview.text()).toContain('定时采集')
+    await preview.get('[data-stage-id="CollectingMedals"]').trigger('click')
+    expect(wrapper.getComponent({ name: 'MedalCollectionTaskDialog' }).props()).toMatchObject({
+      modelValue: true, jobId: 'scheduled-medals', stageId: 'CollectingMedals',
+    })
   })
 
   it('Worker 首次加载展示节点轮廓，确认空列表后轮询保留空态', async () =>

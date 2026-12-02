@@ -1,11 +1,13 @@
 using System.Globalization;
 using System.Text.Json;
 using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Application.Tasks;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
@@ -13,10 +15,11 @@ using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 namespace Yohuke.LiveRecorder.Infrastructure.Tasks;
 
 /// <summary>统一查询业务任务，并独立清理个人或管理员的历史展示记录。</summary>
-public sealed class TaskHistoryService(IMongoContext context, WorkerConnectionStatusTracker connections, IAppPaths paths)
+public sealed class TaskHistoryService(IMongoContext context, WorkerConnectionStatusTracker connections, IAppPaths paths,
+    AudienceMedalCollectionService audienceMedals)
 {
-    private static readonly HashSet<string> Kinds = ["media", "ai", "transcode", "recording", "analytics"];
-    private static readonly HashSet<string> States = ["all", "active", "failed", "Queued", "Running", "Publishing", "Completed", "Failed", "Cancelled", "Skipped", "Partial", "Interrupted"];
+    private static readonly HashSet<string> Kinds = ["media", "ai", "transcode", "recording", "analytics", "audienceMedal"];
+    private static readonly HashSet<string> States = ["all", "active", "failed", "Preparing", "Queued", "Running", "Publishing", "Paused", "Completed", "Failed", "Cancelled", "Skipped", "Partial", "Interrupted"];
 
     /// <summary>批量投影每个节点最新的三条活动任务。</summary>
     public async Task<IReadOnlyDictionary<string, IReadOnlyList<BackgroundTaskSummary>>> ActiveAsync(TaskHistoryActiveRequest request,
@@ -32,13 +35,18 @@ public sealed class TaskHistoryService(IMongoContext context, WorkerConnectionSt
             return new Dictionary<string, IReadOnlyList<BackgroundTaskSummary>>();
         }
         var pipeline = TaskHistoryProjection.Build(viewer, true, new() { State = "active" });
-        pipeline.Add(new("$match", new BsonDocument("WorkerId", new BsonDocument("$in", new BsonArray(request.WorkerIds.Distinct())))));
+        pipeline.Add(new("$match", new BsonDocument
+        {
+            { "WorkerId", new BsonDocument("$in", new BsonArray(request.WorkerIds.Distinct())) },
+            { "State", new BsonDocument("$ne", "Paused") }
+        }));
         pipeline.Add(TaskHistoryProjection.Sort());
         pipeline.Add(new("$group", new BsonDocument { { "_id", "$WorkerId" }, { "items", new BsonDocument("$push", "$$ROOT") } }));
         pipeline.Add(new("$project", new BsonDocument("items", new BsonDocument("$slice", new BsonArray { "$items", 3 }))));
         var groups = await Rows.Aggregate<BsonDocument>(pipeline, new AggregateOptions { AllowDiskUse = true }).ToListAsync(cancellationToken);
-        return groups.ToDictionary(group => group["_id"].AsString,
-            group => (IReadOnlyList<BackgroundTaskSummary>)group["items"].AsBsonArray.Select(row => TaskSummaryMapper.From(row.AsBsonDocument, viewer, connections)).ToArray(), StringComparer.Ordinal);
+        var items = await SummarizeAsync(groups.SelectMany(group => group["items"].AsBsonArray.Select(row => row.AsBsonDocument)), viewer, cancellationToken);
+        return items.GroupBy(task => task.WorkerId!, StringComparer.Ordinal).ToDictionary(group => group.Key,
+            group => (IReadOnlyList<BackgroundTaskSummary>)group.ToArray(), StringComparer.Ordinal);
     }
 
     /// <summary>读取管理员筛选所需的公开姓名与节点名称。</summary>
@@ -77,7 +85,7 @@ public sealed class TaskHistoryService(IMongoContext context, WorkerConnectionSt
         }));
         var result = await Rows.Aggregate<BsonDocument>(pipeline, new AggregateOptions { AllowDiskUse = true }).FirstOrDefaultAsync(cancellationToken);
         var rows = result?["items"].AsBsonArray.Select(value => value.AsBsonDocument).ToArray() ?? [];
-        var items = rows.Take(query.Limit).Select(row => TaskSummaryMapper.From(row, viewer, connections)).ToArray();
+        var items = await SummarizeAsync(rows.Take(query.Limit), viewer, cancellationToken);
         var total = result?["total"].AsBsonArray.FirstOrDefault()?.AsBsonDocument["value"].ToInt64() ?? 0;
         return new(items, total, rows.Length > query.Limit && items.Length > 0 ? Encode(items[^1]) : null);
     }
@@ -92,7 +100,24 @@ public sealed class TaskHistoryService(IMongoContext context, WorkerConnectionSt
         pipeline.Add(new("$limit", 1));
         var row = await Rows.Aggregate<BsonDocument>(pipeline).FirstOrDefaultAsync(cancellationToken)
             ?? throw new InfrastructureException(MessageCode.REQUEST_ENDPOINT_NOT_FOUND, 404);
-        return TaskSummaryMapper.From(row, viewer, connections);
+        return (await SummarizeAsync([row], viewer, cancellationToken))[0];
+    }
+
+    private async Task<BackgroundTaskSummary[]> SummarizeAsync(IEnumerable<BsonDocument> rows, TaskHistoryViewer viewer,
+        CancellationToken cancellationToken)
+    {
+        var entries = rows.Select(row =>
+        {
+            var data = row["Data"].AsBsonDocument;
+            var job = data.TryGetValue("MedalJob", out var value) ? BsonSerializer.Deserialize<AudienceMedalJob>(value.AsBsonDocument) : null;
+            return (Row: row, MedalJob: job);
+        }).ToArray();
+        var jobs = entries.Select(entry => entry.MedalJob).OfType<AudienceMedalJob>().ToArray();
+        if (jobs.Length > 0)
+        {
+            await audienceMedals.RefreshWaitingAsync(jobs, cancellationToken);
+        }
+        return entries.Select(entry => TaskSummaryMapper.From(entry.Row, viewer, connections, entry.MedalJob)).ToArray();
     }
 
     /// <summary>由管理员确认缓存丢失后结束历史任务；较新的场次进度使确认失效。</summary>

@@ -43,9 +43,9 @@
     </nav>
   </div>
   <TaskStageDetailsDialog :task="selectedTask" :stage-id="selectedStageId" :scope="scope"
-                          @close="selectedTask = undefined"/>
+                          @close="selectedTask = undefined" @changed="refresh"/>
   <ConfirmDialog :model-value="!!deleteTarget" :title="t('taskHistory.deleteTitle')"
-                 :message="t('taskHistory.deleteMessage', { title: deleteTarget?.title || t('components.library.unnamedSession') })"
+                 :message="t('taskHistory.deleteMessage', { title: deleteTarget ? taskTitle(deleteTarget) : '' })"
                  :action-label="t('taskHistory.delete')" danger :busy="!!actionKey" :error="actionError"
                  @update:model-value="!$event && !actionKey && (deleteTarget = undefined)" @confirm="dismiss"/>
   <ConfirmDialog :model-value="!!interruptTarget" :title="t('taskHistory.interruptRecording')"
@@ -71,7 +71,7 @@ import {useTaskHistory} from '@/composables/useTaskHistory'
 import {useAuthStore} from '@/stores/auth'
 import type {TaskFilters, TaskQuery, TaskScope} from '@/models/taskHistory'
 import {formatDate, formatNumber} from '@/utilities/format'
-import {taskTypeLabel} from '@/utilities/taskHistory'
+import {taskTitle, taskTypeLabel} from '@/utilities/taskHistory'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import TaskTable from './TaskTable.vue'
@@ -82,10 +82,11 @@ const {t} = useI18n()
 const auth = useAuthStore()
 const route = useRoute()
 const administration = computed(() => props.scope === 'administration')
-const stateFromQuery = (value: unknown) => typeof value === 'string' && ['all', 'active', 'Completed', 'failed', 'Cancelled', 'Skipped'].includes(value) ? value : 'all'
+const filterStates = computed(() => ['all', 'active', ...(administration.value ? ['Paused'] : []), 'Completed', 'failed', 'Cancelled', 'Skipped'])
+const stateFromQuery = (value: unknown) => typeof value === 'string' && filterStates.value.includes(value) ? value : 'all'
 const taskTypes = computed(() => ['Clip', 'LiveMarkers',
   ...(auth.isAdmin ? ['Transcode', 'Repair', 'Merge'] : []),
-  ...(administration.value ? ['Recording', 'IndexSession'] : []),
+  ...(administration.value ? ['Recording', 'IndexSession', 'CollectAudienceMedals'] : []),
   ...(administration.value || auth.canViewOperationsAnalytics ? ['BuildReport'] : [])])
 const typeFromQuery = (value: unknown) => typeof value === 'string' && taskTypes.value.includes(value) ? value : 'all'
 const searchFromQuery = (value: unknown) => typeof value === 'string' ? value.trim() : ''
@@ -113,7 +114,7 @@ const {
   openStage, nextPage, previousPage
 } = useTaskHistory(() => props.scope, () => filters.value)
 const pageActionError = computed(() => deleteTarget.value || interruptTarget.value || abandonUploadTarget.value || clearPreview.value ? '' : actionError.value)
-const stateOptions = computed(() => ['all', 'active', 'Completed', 'failed', 'Cancelled', 'Skipped'].map(value => ({
+const stateOptions = computed(() => filterStates.value.map(value => ({
   value,
   title: t(`taskHistory.states.${value}`)
 })))

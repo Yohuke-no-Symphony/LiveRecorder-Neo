@@ -1,5 +1,8 @@
 <template>
-  <v-dialog :model-value="!!stage" max-width="640" scrollable :aria-labelledby="titleId"
+  <MedalCollectionTaskDialog v-if="task?.kind === 'audienceMedal' && scope === 'administration' && auth.isAdmin"
+                            :model-value="true" :job-id="task.id" :stage-id="stageId || undefined"
+                            @update:model-value="!$event && emit('close')" @changed="emit('changed')"/>
+  <v-dialog v-else :model-value="!!stage" max-width="640" scrollable :aria-labelledby="titleId"
             @update:model-value="!$event && emit('close')">
     <ContentCard v-if="stage && task" :title="taskStageLabel(stage.id, task.type)" :title-id="titleId">
       <div class="stage-context">
@@ -31,6 +34,7 @@ import {formatDate} from '@/utilities/format'
 import {taskKey, taskStageError, taskStageLabel} from '@/utilities/taskHistory'
 import ContentCard from '@/components/common/ContentCard.vue'
 import StatusChip from '@/components/common/StatusChip.vue'
+import MedalCollectionTaskDialog from '@/components/operationsAnalytics/MedalCollectionTaskDialog.vue'
 import TaskStageDetails from './TaskStageDetails.vue'
 import TaskStages from './TaskStages.vue'
 import TaskStageLogs from './TaskStageLogs.vue'
@@ -40,7 +44,7 @@ const props = withDefaults(defineProps<{
   stageId: string;
   scope?: TaskScope
 }>(), {scope: 'administration'})
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; changed: [] }>()
 const {t} = useI18n()
 const auth = useAuthStore()
 const titleId = useId()

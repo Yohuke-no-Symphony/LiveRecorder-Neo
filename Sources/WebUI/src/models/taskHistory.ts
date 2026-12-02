@@ -1,4 +1,6 @@
-export type TaskKind = 'media' | 'ai' | 'transcode' | 'recording' | 'analytics'
+import type { AudienceMedalJob } from './audienceMedals'
+
+export type TaskKind = 'media' | 'ai' | 'transcode' | 'recording' | 'analytics' | 'audienceMedal'
 export type TaskScope = 'personal' | 'administration'
 
 export interface TaskMetric
@@ -27,6 +29,7 @@ export interface TaskSummary
   id: string
   kind: TaskKind
   operationsReportId?: string | null
+  audienceMedalKind?: AudienceMedalJob['kind'] | null
   type: string
   sessionId: string
   title: string
@@ -50,6 +53,7 @@ export interface TaskSummary
   cancelRequested: boolean
   canCancel: boolean
   canRetry: boolean
+  canResume?: boolean
   canInterruptRecording?: boolean
   canAbandonRecordingUpload?: boolean
   recordingUploadAbandonmentState?: 'Pending' | 'Completed' | null

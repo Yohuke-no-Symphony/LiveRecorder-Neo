@@ -25,6 +25,7 @@ const definitions: Record<string, { labelKey: string; color: string; icon?: stri
   disconnected: {labelKey: 'transcoding.offline', color: 'secondary'},
   queued: {labelKey: 'components.status.queued', color: 'warning', icon: 'mdi-timer-outline'},
   pending: {labelKey: 'components.status.pending', color: 'warning', icon: 'mdi-timer-outline'},
+  preparing: {labelKey: 'audienceMedals.states.Preparing', color: 'info'},
   running: {labelKey: 'components.status.running', color: 'info'},
   publishing: {labelKey: 'components.status.publishing', color: 'info'},
   finalizing: {labelKey: 'components.status.finalizing', color: 'info'},

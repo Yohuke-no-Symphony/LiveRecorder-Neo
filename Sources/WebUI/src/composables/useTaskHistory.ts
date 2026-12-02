@@ -3,6 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { TaskHistoryAPI } from '@/apis/TaskHistoryAPI'
 import { MediaAPI } from '@/apis/MediaAPI'
 import { AiAnalysisAPI } from '@/apis/AiAnalysisAPI'
+import { AudienceMedalsAPI } from '@/apis/AudienceMedalsAPI'
 import { TranscodingAPI } from '@/apis/TranscodingAPI'
 import { useAuthStore } from '@/stores/auth'
 import type { TaskClearPreview, TaskQuery, TaskScope, TaskSummary } from '@/models/taskHistory'
@@ -56,7 +57,7 @@ export function useTaskHistory(scope: () => TaskScope, filters: () => TaskQuery)
       total.value = result.total
       nextCursor.value = result.nextCursor
       error.value = ''
-      if (selectedTask.value)
+      if (selectedTask.value && selectedTask.value.kind !== 'audienceMedal')
       {
         const target = selectedTask.value
         const selected = result.items.find(item => taskKey(item) === taskKey(target))
@@ -114,6 +115,7 @@ export function useTaskHistory(scope: () => TaskScope, filters: () => TaskQuery)
   async function act(task: TaskSummary, action: 'cancel' | 'retry'): Promise<void>
   {
     if (!(action === 'cancel' ? task.canCancel : task.canRetry)) { return }
+    if (task.kind === 'audienceMedal' && (scope() !== 'administration' || !auth.isAdmin || action !== 'cancel')) { return }
     await perform(`${taskKey(task)}:${action}`, async () =>
     {
       if (task.kind === 'transcode')
@@ -122,6 +124,7 @@ export function useTaskHistory(scope: () => TaskScope, filters: () => TaskQuery)
         else { await TranscodingAPI.retryJob(task.id) }
       }
       else if (task.kind === 'ai') { await AiAnalysisAPI.cancel(task.id) }
+      else if (task.kind === 'audienceMedal') { await AudienceMedalsAPI.cancel(task.id) }
       else if (task.kind === 'media')
       {
         if (action === 'cancel') { await MediaAPI.cancelJob(task.id) }

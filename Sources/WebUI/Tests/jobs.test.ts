@@ -14,6 +14,8 @@ import type { WorkerLogEntry, WorkerLogPage } from '../src/models/transcoding'
 import { i18n } from '../src/plugins/i18n'
 
 const api = vi.hoisted(() => ({ list: vi.fn(), detail: vi.fn(), logs: vi.fn(), filters: vi.fn(), previewClear: vi.fn(), clearCompleted: vi.fn(), interruptRecording: vi.fn(), abandonRecordingUpload: vi.fn(), dismiss: vi.fn(), cancelMedia: vi.fn(), retryMedia: vi.fn(), cancelAi: vi.fn(), cancelTranscode: vi.fn(), retryTranscode: vi.fn(), download: vi.fn() }))
+const medalApi = vi.hoisted(() => ({ cancel: vi.fn() }))
+vi.mock('../src/apis/AudienceMedalsAPI', () => ({ AudienceMedalsAPI: medalApi }))
 vi.mock('../src/apis/TaskHistoryAPI', () => ({ TaskHistoryAPI: api }))
 vi.mock('../src/apis/MediaAPI', () => ({ MediaAPI: { cancelJob: api.cancelMedia, retryJob: api.retryMedia, downloadJobOutput: api.download } }))
 vi.mock('../src/apis/AiAnalysisAPI', () => ({ AiAnalysisAPI: { cancel: api.cancelAi } }))
@@ -26,7 +28,7 @@ const input = defineComponent({ props: ['modelValue', 'label'], emits: ['update:
 const dialog = defineComponent({ props: ['modelValue', 'persistent'], setup: (props, { slots }) => () => props.modelValue ? h('div', { role: 'dialog' }, slots.default?.()) : null })
 const table = defineComponent({ setup: (_, { slots }) => () => h('table', slots.default?.()) })
 const tooltip = defineComponent({ props: ['text'], setup: (props, { slots }) => () => h('span', { 'data-tooltip': props.text }, slots.activator?.({ props: {} })) })
-const stubs = { VBtn: button, VCard: card, ContentCard: card, VTable: table, VChip: container, VAvatar: container, VImg: true, VSelect: select, VTextField: input, VDialog: dialog, VProgressLinear: true, VProgressCircular: true, VAlert: container, VIcon: true, VTooltip: tooltip }
+const stubs = { VBtn: button, VCard: card, ContentCard: card, VTable: table, VChip: container, VAvatar: container, VImg: true, VSelect: select, VTextField: input, VDialog: dialog, VProgressLinear: true, VProgressCircular: true, VAlert: container, VIcon: true, VTooltip: tooltip, MedalCollectionTaskDialog: true }
 const mounted: VueWrapper[] = []
 let pinia: Pinia
 function viewer(role: 'Admin' | 'User' = 'User'): UserProfile { return { id: 'viewer', email: 'viewer@example.test', displayName: '观众', role, status: 'Active', permissions: ['recordings.view', 'clips.create', 'recordings.download', 'analytics.view'] } }
@@ -72,6 +74,50 @@ afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); dispo
 
 describe('统一任务表格', () =>
 {
+  it('从采集筛选打开选中的阶段或暂停任务，取消精确作用于该任务', async () =>
+  {
+    useAuthStore().user = viewer('Admin')
+    api.list.mockResolvedValue(page([task({
+      id: 'medal-manual', kind: 'audienceMedal', type: 'CollectAudienceMedals', audienceMedalKind: 'All',
+      state: 'Paused', title: '', sessionId: '', workerId: null, canResume: true, canViewResults: false,
+      stages: [
+        { id: 'Preparing', state: 'Completed', progress: 100, metrics: [] },
+        { id: 'CollectingMedals', state: 'Waiting', progress: 50, metrics: [] },
+      ],
+    })]))
+
+    const wrapper = await open(true, '?type=CollectAudienceMedals')
+    expect(api.list).toHaveBeenCalledWith('administration', expect.objectContaining({ type: 'CollectAudienceMedals' }), expect.any(AbortSignal))
+    const row = wrapper.get('[data-job-id="medal-manual"]')
+    expect(row.text()).toContain('全量采集')
+    expect(row.get('[data-stage-id="Preparing"]').attributes('aria-label')).toContain('准备观众范围')
+    await row.get('[data-stage-id="Preparing"]').trigger('click')
+    const details = wrapper.getComponent({ name: 'MedalCollectionTaskDialog' })
+    expect(details.props()).toMatchObject({ modelValue: true, jobId: 'medal-manual', stageId: 'Preparing' })
+    api.list.mockResolvedValueOnce(page([]))
+    details.vm.$emit('changed')
+    await flushPromises()
+    expect(api.detail).not.toHaveBeenCalled()
+    expect(details.props('jobId')).toBe('medal-manual')
+    details.vm.$emit('update:modelValue', false)
+    await nextTick()
+    await findButton(wrapper, '刷新').trigger('click')
+    await flushPromises()
+    const paused = wrapper.get('[data-job-id="medal-manual"]')
+    await findButton(paused, '继续剩余观众').trigger('click')
+    expect(wrapper.getComponent({ name: 'MedalCollectionTaskDialog' }).props()).toMatchObject({ jobId: 'medal-manual', stageId: 'CollectingMedals' })
+    await findButton(paused, '取消').trigger('click')
+    await flushPromises()
+    expect(medalApi.cancel).toHaveBeenCalledWith('medal-manual')
+  })
+
+  it('个人任务页不接受全站粉丝牌任务的类型筛选', async () =>
+  {
+    const wrapper = await open(false, '?type=CollectAudienceMedals')
+    expect(api.list.mock.calls[0]![1].type).toBeUndefined()
+    expect(wrapper.get('select[aria-label="类型"]').text()).not.toContain('粉丝牌采集')
+  })
+
   it('个人页默认全部并仅调用统一的权限分页接口，表格保留创建人和紧凑badge', async () =>
   {
     const wrapper = await open()

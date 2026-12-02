@@ -9,6 +9,7 @@ using Xunit;
 using Yohuke.DanmuCore.Models.Accounts;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Application;
+using Yohuke.LiveRecorder.Application.Tasks;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Agent;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
@@ -21,6 +22,28 @@ public sealed class AudienceMedalCollectionHttpTests
 {
     private const string ADMIN_API = "/api/settings/audience-medals/jobs";
     private const string WORKER_API = "/api/worker/analytics/medals";
+
+    [Theory]
+    [InlineData("Failed", "CollectionFailed")]
+    [InlineData("Cancelled", null)]
+    public void StopsAtPreparationWhenCollectionNeverStarted(string state, string? error)
+    {
+        var start = DateTime.UtcNow.AddMinutes(-1);
+        var finish = start.AddSeconds(5);
+        var stages = AudienceMedalStages.Summarize(new()
+        {
+            State = state, Error = error, PreparationStartedAtUtc = start, FinishedAtUtc = finish
+        });
+        Assert.Equal(state, stages[0].State);
+        Assert.Equal(error, stages[0].Error);
+        Assert.Equal(start, stages[0].StartedAtUtc);
+        Assert.Equal(finish, stages[0].FinishedAtUtc);
+        Assert.Equal(5000d, stages[0].ElapsedMs);
+        Assert.Equal("Skipped", stages[1].State);
+        Assert.Null(stages[1].StartedAtUtc);
+        Assert.Null(stages[1].FinishedAtUtc);
+        Assert.Null(stages[1].Error);
+    }
 
     [MongoHttpFact]
     public async Task SavesShortPositiveMedalIntervals()
@@ -45,11 +68,81 @@ public sealed class AudienceMedalCollectionHttpTests
     }
 
     [MongoHttpFact]
-    public async Task HonorsFixedWorkerAndIssuesOneCredentialPerUidAndKeepsImmutableHistory()
+    public async Task ReadsCurrentFullJobAndIndividualHistoricalDetailsIndependentlyOfTheRecentWindow()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
         await fixture.InstallAsync();
         await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        var current = ADMIN_API + "/current";
+        var empty = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>(current);
+        Assert.Null(empty!["job"]);
+        var jobs = fixture.Context.Collection<AudienceMedalJob>(AudienceMedalJob.COLLECTION);
+        var time = DateTime.UtcNow.AddDays(-3);
+        var active = new AudienceMedalJob
+        {
+            Kind = "All", State = "Paused", Error = "AccountUnavailable", CreatedAtUtc = time,
+            Total = 10, Processed = 2, Succeeded = 1, Hidden = 1, AccountId = "admin-only"
+        };
+        var finished = new AudienceMedalJob
+        {
+            Kind = "All", State = "Completed", CreatedAtUtc = time.AddMinutes(1), FinishedAtUtc = time.AddMinutes(2)
+        };
+        await jobs.InsertManyAsync([active, finished]);
+        await jobs.InsertManyAsync(Enumerable.Range(1, 55).Select(index => new AudienceMedalJob
+        {
+            Kind = index % 2 == 0 ? "Report" : "Scheduled", State = "Completed",
+            CreatedAtUtc = time.AddHours(index), FinishedAtUtc = time.AddHours(index)
+        }));
+        var recent = await fixture.Admin.Client.GetFromJsonAsync<AudienceMedalManagementStatus>(ADMIN_API);
+        Assert.DoesNotContain(recent!.Jobs, row => row.Id == active.Id);
+
+        var selected = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>(current);
+        Assert.Equal(active.Id, selected!["job"]!["id"]!.GetValue<string>());
+        var details = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>(ADMIN_API + "/" + active.Id);
+        Assert.True(JsonNode.DeepEquals(selected, details));
+        var stages = details!["job"]!["stages"]!.Deserialize<TaskStageSummary[]>(JsonFiles.Options)!;
+        Assert.Equal(new[] { "Preparing", "CollectingMedals" }, stages.Select(stage => stage.Id));
+        Assert.Equal("Completed", stages[0].State);
+        Assert.Null(stages[0].StartedAtUtc);
+        Assert.Null(stages[0].FinishedAtUtc);
+        Assert.Equal("Waiting", stages[1].State);
+        Assert.Equal("AccountUnavailable", stages[1].Substate);
+        Assert.Equal(20d, stages[1].Progress);
+        Assert.Equal(2d, Assert.Single(stages[1].Metrics, metric => metric.Key == "processedViewers").Value);
+        Assert.Null(details["cooldownUntilUtc"]);
+
+        using var cancelled = await fixture.Admin.SendAsync(HttpMethod.Post, ADMIN_API + "/" + active.Id + "/cancel");
+        cancelled.EnsureSuccessStatusCode();
+        var cancelledJob = await cancelled.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("Cancelled", cancelledJob!["stages"]![1]!["state"]!.GetValue<string>());
+        var latest = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>(current);
+        Assert.Equal(finished.Id, latest!["job"]!["id"]!.GetValue<string>());
+        Assert.Equal("Skipped", latest["job"]!["stages"]![1]!["state"]!.GetValue<string>());
+        using var missing = await fixture.Admin.Client.GetAsync(ADMIN_API + "/unknown");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        var viewer = await fixture.CreateUserAsync("medal-viewer@example.test");
+        using var browser = fixture.NewBrowser();
+        await browser.LoginAsync(viewer.Email, HttpServerFixture.USER_PASSWORD);
+        using var forbidden = await browser.Client.GetAsync(ADMIN_API + "/" + active.Id);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+
+        var service = fixture.App.Services.GetRequiredService<AudienceMedalCollectionService>();
+        var emptyJob = await service.QueueAllAsync(null, default);
+        await service.TickAsync(default);
+        var (noViewers, _) = await service.ReadJobAsync(emptyJob.Id, default);
+        Assert.Equal("Completed", noViewers!.State);
+        Assert.NotNull(noViewers.PreparationStartedAtUtc);
+        Assert.Equal(noViewers.FinishedAtUtc, noViewers.PreparedAtUtc);
+        Assert.Null(noViewers.CollectionStartedAtUtc);
+        Assert.Equal("Skipped", AudienceMedalStages.Summarize(noViewers)[1].State);
+    }
+
+    [MongoHttpFact]
+    public async Task HonorsFixedWorkerAndIssuesOneCredentialPerUidAndKeepsImmutableHistory()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        var login = await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
         await SeedAudienceAsync(fixture, ["42"]);
 
         var protector = fixture.App.Services.GetRequiredService<ISecretProtector>();
@@ -64,10 +157,16 @@ public sealed class AudienceMedalCollectionHttpTests
         using var submitted = await fixture.Admin.SendAsync(HttpMethod.Post, ADMIN_API, new { accountId = account.Id, workerId = worker.Id });
         submitted.EnsureSuccessStatusCode();
         var job = (await submitted.Content.ReadFromJsonAsync<AudienceMedalJob>())!;
+        Assert.Equal(login["user"]!["id"]!.GetValue<string>(), job.OwnerId);
         var collection = fixture.App.Services.GetRequiredService<AudienceMedalCollectionService>();
         Assert.Equal(job.Id, (await collection.QueueAllAsync(account.Id, default, worker.Id)).Id);
         await collection.TickAsync(default);
         Assert.Null(await collection.ClaimAsync(other.Id, other.SecretHash, default));
+        var (queued, _) = await collection.ReadJobAsync(job.Id, default);
+        Assert.True(queued!.WaitingForWorker);
+        Assert.NotNull(queued.PreparationStartedAtUtc);
+        Assert.True(queued.PreparedAtUtc >= queued.PreparationStartedAtUtc);
+        Assert.Null(queued.CollectionStartedAtUtc);
         using var node = new HttpClient { BaseAddress = fixture.Address };
         node.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "fixture");
         node.DefaultRequestHeaders.Add("X-Worker-Id", worker.Id);
@@ -81,6 +180,10 @@ public sealed class AudienceMedalCollectionHttpTests
         var accountData = await node.GetFromJsonAsync<AudienceMedalCredentials>(endpoint + "/credentials");
         Assert.Equal("99", accountData!.AccountUid);
         Assert.Equal(credentials.Cookie, accountData.Cookie);
+        var (sampling, ordinaryCooldown) = await collection.ReadJobAsync(job.Id, default);
+        Assert.Equal("Running", AudienceMedalStages.Summarize(sampling!)[1].State);
+        Assert.True(sampling!.CollectionStartedAtUtc >= sampling.PreparedAtUtc);
+        Assert.Null(ordinaryCooldown);
         using var repeated = await node.GetAsync(endpoint + "/credentials");
         Assert.Equal(HttpStatusCode.Conflict, repeated.StatusCode);
         using var invalid = await node.PostAsJsonAsync(endpoint + "/complete", new AudienceMedalWorkerResult("Hidden",
@@ -98,6 +201,8 @@ public sealed class AudienceMedalCollectionHttpTests
         Assert.Equal(1, finished.Processed);
         Assert.Equal(1, finished.Succeeded);
         Assert.True(management.CooldownUntilUtc > DateTime.UtcNow);
+        Assert.Equal(sampling.CollectionStartedAtUtc, finished.CollectionStartedAtUtc);
+        Assert.True(finished.FinishedAtUtc >= finished.CollectionStartedAtUtc);
         var snapshots = fixture.Context.Collection<AudienceMedalSnapshot>(AudienceMedalSnapshot.COLLECTION);
         var first = Assert.Single(await snapshots.Find(FilterDefinition<AudienceMedalSnapshot>.Empty).ToListAsync());
         var store = fixture.App.Services.GetRequiredService<AudienceMedalStore>();
@@ -110,6 +215,9 @@ public sealed class AudienceMedalCollectionHttpTests
         var nextJob = await collection.QueueAllAsync(account.Id, default, worker.Id);
         await collection.TickAsync(default);
         Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        var (waiting, intervalEnd) = await collection.ReadJobAsync(nextJob.Id, default);
+        Assert.Equal(management.CooldownUntilUtc, intervalEnd);
+        Assert.Equal("RequestInterval", AudienceMedalStages.Summarize(waiting!)[1].Substate);
         var clock = fixture.Context.Collection<AudienceMedalClock>("audience_medal_clock");
         async Task<AudienceMedalAssignment> ReopenRequestWindowAsync()
         {
@@ -128,6 +236,9 @@ public sealed class AudienceMedalCollectionHttpTests
         var cooling = await clock.Find(row => row.Id == "global").SingleAsync();
         Assert.Equal(1, cooling.RateLimitedAttempts);
         Assert.True(cooling.CooldownUntilUtc > DateTime.UtcNow.AddMinutes(59));
+        var (limited, explicitCooldown) = await collection.ReadJobAsync(nextJob.Id, default);
+        Assert.Equal(cooling.CooldownUntilUtc, explicitCooldown);
+        Assert.Equal("RateLimited", AudienceMedalStages.Summarize(limited!)[1].Substate);
         Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
 
         var expired = await ReopenRequestWindowAsync();
@@ -143,7 +254,9 @@ public sealed class AudienceMedalCollectionHttpTests
         Assert.Equal(replacement.Id, (await collection.ResumeAsync(nextJob.Id, replacement.Id, default)).AccountId);
         var resumed = await ReopenRequestWindowAsync();
         await collection.CompleteAsync(worker.Id, worker.SecretHash, nextJob.Id, resumed.LeaseToken, new("Hidden", []), default);
-        Assert.Equal(1, (await collection.StatusAsync(default)).Jobs.Single(row => row.Id == nextJob.Id).Hidden);
+        var (recovered, _) = await collection.ReadJobAsync(nextJob.Id, default);
+        Assert.Equal(1, recovered!.Hidden);
+        Assert.Equal(limited!.CollectionStartedAtUtc, recovered.CollectionStartedAtUtc);
         Assert.Equal(0, (await clock.Find(row => row.Id == "global").SingleAsync()).RateLimitedAttempts);
     }
 

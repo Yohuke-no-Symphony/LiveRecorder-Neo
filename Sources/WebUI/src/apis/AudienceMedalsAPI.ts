@@ -1,12 +1,13 @@
 import { post, query, request } from './APIBase'
-import type { AudienceMedalJob, AudienceMedalReport, AudienceMedalSnapshot, AudienceMedalChange } from '@/models/audienceMedals'
+import type { AudienceMedalJob, AudienceMedalJobStatus, AudienceMedalReport, AudienceMedalSnapshot, AudienceMedalChange } from '@/models/audienceMedals'
 
 const jobsPath = 'settings/audience-medals/jobs'
 const reportPath = (id: string) => 'operations-analytics/reports/' + encodeURIComponent(id) + '/medals'
 const historyPath = (uid: string) => 'operations-analytics/audience/' + encodeURIComponent(uid) + '/medals'
 
 export const AudienceMedalsAPI = {
-  jobs: (signal?: AbortSignal) => request<{ jobs: AudienceMedalJob[]; cooldownUntilUtc: string | null }>(jobsPath, { signal }),
+  currentJob: (signal?: AbortSignal) => request<AudienceMedalJobStatus>(jobsPath + '/current', { signal }),
+  job: (id: string, signal?: AbortSignal) => request<AudienceMedalJobStatus>(jobsPath + '/' + encodeURIComponent(id), { signal }),
   fetchAll: (accountId: string | null, workerId: string | null) => post<AudienceMedalJob>(jobsPath, { accountId, workerId }),
   resume: (id: string, accountId: string | null) => post<AudienceMedalJob>(jobsPath + '/' + encodeURIComponent(id) + '/resume', { accountId }),
   cancel: (id: string) => post<AudienceMedalJob>(jobsPath + '/' + encodeURIComponent(id) + '/cancel'),

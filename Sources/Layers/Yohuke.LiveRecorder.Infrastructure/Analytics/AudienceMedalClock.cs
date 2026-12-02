@@ -15,6 +15,7 @@ internal sealed class AudienceMedalClock
     public string? CompletedJobId { get; set; }
     public string? CompletedWorkerId { get; set; }
     public DateTime? CooldownUntilUtc { get; set; }
+    public DateTime? RateLimitedUntilUtc { get; set; }
     public int RateLimitedAttempts { get; set; }
     public DateTime? LastRequestAtUtc { get; set; }
     public DateTime? LastScanUtc { get; set; }

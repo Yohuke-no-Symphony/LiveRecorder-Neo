@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using Yohuke.LiveRecorder.Analytics.Contracts;
+using MongoDB.Bson;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Localization;
@@ -10,6 +11,7 @@ using Yohuke.LiveRecorder.Infrastructure.Bilibili;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
 using Yohuke.LiveRecorder.Infrastructure.Jobs;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
+using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 
@@ -25,10 +27,12 @@ public sealed partial class AudienceMedalCollectionService
     private readonly OperationsAnalyticsReportService reports;
     private readonly IAppPaths paths;
     private readonly TimeProvider time;
+    private readonly WorkerConnectionStatusTracker connections;
     private bool indexed;
 
     internal AudienceMedalCollectionService(IMongoContext context, ISettingsStore settings, AudienceMedalStore store,
-        AudienceMedalEligibility eligibility, BilibiliService bilibili, OperationsAnalyticsReportService reports, IAppPaths paths, TimeProvider time)
+        AudienceMedalEligibility eligibility, BilibiliService bilibili, OperationsAnalyticsReportService reports, IAppPaths paths,
+        TimeProvider time, WorkerConnectionStatusTracker connections)
     {
         this.context = context;
         this.settings = settings;
@@ -38,9 +42,10 @@ public sealed partial class AudienceMedalCollectionService
         this.reports = reports;
         this.paths = paths;
         this.time = time;
+        this.connections = connections;
     }
 
-    private IMongoCollection<AudienceMedalJob> Jobs => context.Collection<AudienceMedalJob>("audience_medal_jobs");
+    private IMongoCollection<AudienceMedalJob> Jobs => context.Collection<AudienceMedalJob>(AudienceMedalJob.COLLECTION);
     private IMongoCollection<AudienceMedalWorkItem> Items => context.Collection<AudienceMedalWorkItem>("audience_medal_work");
     private IMongoCollection<AudienceMedalClock> Clock => context.Collection<AudienceMedalClock>("audience_medal_clock");
     private static UpdateDefinitionBuilder<AudienceMedalJob> Set => Builders<AudienceMedalJob>.Update;
@@ -60,22 +65,19 @@ public sealed partial class AudienceMedalCollectionService
     {
         var job = await Jobs.Find(row => row.Kind == "Report" && row.OwnerId == ownerId && row.ReportId == reportId)
             .SortByDescending(row => row.CreatedAtUtc).FirstOrDefaultAsync(ct);
-        if (job?.State is "Running" or "Queued")
+        if (job is not null)
         {
-            var seenAfter = Now.AddSeconds(-30);
-            job.WaitingForWorker = !await Workers.Find(node => node.Enabled && node.Kind == "Analytics" &&
-                (job.WorkerId == null || node.Id == job.WorkerId) && node.LastSeenAtUtc >= seenAfter &&
-                node.Capabilities.AudienceMedalExecutionVersion >= AudienceMedalAssignment.EXECUTION_VERSION).AnyAsync(ct);
+            await RefreshWaitingAsync([job], ct);
         }
         return job;
     }
 
     /// <summary>为全站已知观众建立一次强制刷新任务。</summary>
-    public async Task<AudienceMedalJob> QueueAllAsync(string? accountId, CancellationToken ct, string? workerId = null)
+    public async Task<AudienceMedalJob> QueueAllAsync(string? accountId, CancellationToken ct, string? workerId = null, string? ownerId = null)
     {
         await using var guard = await CommandLockAsync(ct);
         var existing = await Jobs.Find(job => job.Kind == "All" && Active.Contains(job.State)).FirstOrDefaultAsync(ct);
-        return existing ?? await CreateAsync("All", null, null, accountId, ct, workerId);
+        return existing ?? await CreateAsync("All", null, ownerId, accountId, ct, workerId);
     }
 
     /// <summary>仅为报告拥有者的固定观众范围安排过期及首次采集。</summary>
@@ -181,8 +183,11 @@ public sealed partial class AudienceMedalCollectionService
             await store.EnsureIndexesAsync(ct);
             await Items.Indexes.CreateOneAsync(new CreateIndexModel<AudienceMedalWorkItem>(Builders<AudienceMedalWorkItem>.IndexKeys
                 .Ascending(row => row.JobId).Ascending(row => row.State).Ascending(row => row.Uid)), cancellationToken: ct);
-            await Jobs.Indexes.CreateOneAsync(new CreateIndexModel<AudienceMedalJob>(Builders<AudienceMedalJob>.IndexKeys.Ascending(row => row.State)
-                .Ascending(row => row.CreatedAtUtc)), cancellationToken: ct);
+            var jobKeys = Builders<AudienceMedalJob>.IndexKeys;
+            await Jobs.Indexes.CreateManyAsync([
+                new(jobKeys.Ascending(row => row.State).Ascending(row => row.CreatedAtUtc)),
+                new(jobKeys.Ascending(row => row.Kind).Descending(row => row.CreatedAtUtc).Descending(row => row.Id))
+            ], ct);
             indexed = true;
         }
         var policy = (await settings.GetAsync(ct)).AudienceMedals;
@@ -211,7 +216,11 @@ public sealed partial class AudienceMedalCollectionService
     private async Task RecoverPreparationAsync(AudienceMedalJob job, CancellationToken ct, IEnumerable<string>? captured = null)
     {
         await using var guard = await MediaJobExecutionLock.AcquireAsync(paths, "audience-medal-prepare-" + job.Id, ct);
-        if (!await Jobs.Find(row => row.Id == job.Id && row.State == "Preparing").AnyAsync(ct))
+        var filters = Builders<AudienceMedalJob>.Filter;
+        var preparing = filters.Where(row => row.Id == job.Id && row.State == "Preparing");
+        var started = await Jobs.UpdateOneAsync(preparing & filters.Type(nameof(AudienceMedalJob.PreparationStartedAtUtc), BsonType.Null),
+            Set.Set(row => row.PreparationStartedAtUtc, Now), cancellationToken: ct);
+        if (started.MatchedCount == 0 && !await Jobs.Find(preparing).AnyAsync(ct))
         {
             return;
         }
@@ -254,9 +263,10 @@ public sealed partial class AudienceMedalCollectionService
     private Task SetClockAsync(UpdateDefinition<AudienceMedalClock> update, CancellationToken ct) =>
         Clock.UpdateOneAsync(row => row.Id == "global", update, new UpdateOptions { IsUpsert = true }, ct);
 
-    private async Task FinishItemAsync(AudienceMedalWorkItem item, string status, CancellationToken ct, string? error = null)
+    private async Task FinishItemAsync(AudienceMedalJob job, AudienceMedalWorkItem item, string status, CancellationToken ct, string? error = null)
     {
-        var update = Set.Inc(job => job.Processed, 1).Set(job => job.LastProcessedItemId, item.Id);
+        var update = Set.Inc(row => row.Processed, 1).Set(row => row.LastProcessedItemId, item.Id);
+        update = StartCollection(job, update);
         update = status switch
         {
             "Hidden" => update.Inc(job => job.Hidden, 1),
@@ -272,6 +282,12 @@ public sealed partial class AudienceMedalCollectionService
         await Jobs.UpdateOneAsync(job => job.Id == item.JobId && (job.State == "Queued" || job.State == "Running")
             && job.Processed == job.Total, Set.Set(job => job.State, "Completed").Set(job => job.FinishedAtUtc, Now),
             cancellationToken: ct);
+    }
+
+    private UpdateDefinition<AudienceMedalJob> StartCollection(AudienceMedalJob job, UpdateDefinition<AudienceMedalJob> update)
+    {
+        return job.CollectionStartedAtUtc is null && job.ExecutingWorkerId is null && job.Processed == 0
+            ? update.Set(row => row.CollectionStartedAtUtc, Now) : update;
     }
 
     private async Task PrepareAsync(AudienceMedalJob job, IAsyncEnumerable<string> users, CancellationToken ct)
@@ -297,9 +313,10 @@ public sealed partial class AudienceMedalCollectionService
         }
         await WriteBatchAsync();
         var total = checked((int)await Items.CountDocumentsAsync(row => row.JobId == job.Id, cancellationToken: ct));
+        var prepared = Now;
         await Jobs.UpdateOneAsync(row => row.Id == job.Id && row.State == "Preparing",
             Set.Set(row => row.State, total == 0 ? "Completed" : "Queued").Set(row => row.Total, total)
-                .Set(row => row.FinishedAtUtc, total == 0 ? Now : null), cancellationToken: ct);
+                .Set(row => row.PreparedAtUtc, prepared).Set(row => row.FinishedAtUtc, total == 0 ? prepared : null), cancellationToken: ct);
 
         async Task WriteBatchAsync()
         {

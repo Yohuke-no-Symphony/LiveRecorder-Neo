@@ -21,12 +21,12 @@ public static class OperationsMedalEndpoints
         api.MapGet("", async (string id, bool? snapshot, ClaimsPrincipal user, OperationsMedalAnalyticsService service, CancellationToken ct) =>
             Results.Ok(await service.ReadAsync(id, user.FindFirstValue(ClaimTypes.NameIdentifier)!, ct, snapshot ?? false)));
         api.MapPost("/sync", async (string id, bool? snapshot, ClaimsPrincipal user, OperationsMedalAnalyticsService service, CancellationToken ct) =>
-            Results.Accepted(value: OperationsMedalJobProgress.From(
+            Results.Accepted(value: new OperationsMedalJobProgress(
                 await service.QueueAsync(id, user.FindFirstValue(ClaimTypes.NameIdentifier)!, ct, snapshot ?? false))));
         api.MapGet("/sync", async (string id, bool? snapshot, ClaimsPrincipal user, OperationsMedalAnalyticsService service, CancellationToken ct) =>
         {
             var job = await service.StatusAsync(id, user.FindFirstValue(ClaimTypes.NameIdentifier)!, ct, snapshot ?? false);
-            return job is null ? Results.NoContent() : Results.Ok(OperationsMedalJobProgress.From(job));
+            return job is null ? Results.NoContent() : Results.Ok(new OperationsMedalJobProgress(job));
         });
         return endpoints;
     }

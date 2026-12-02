@@ -17,6 +17,9 @@ public sealed record BackgroundTaskSummary
     public string? WorkerId { get; init; }
     public string? WorkerName { get; init; }
     public bool? WorkerOnline { get; init; }
+    public string? PreferredWorkerId { get; init; }
+    public string? ExecutingWorkerId { get; init; }
+    public string? AudienceMedalKind { get; init; }
     public string? ProfileName { get; init; }
     public string? Mode { get; init; }
     public string? LiveMarkerFileId { get; init; }
@@ -29,6 +32,7 @@ public sealed record BackgroundTaskSummary
     public string? Error { get; init; }
     public bool CancelRequested { get; init; }
     public bool CanCancel { get; init; }
+    public bool CanResume { get; init; }
     public bool CanRetry { get; init; }
     public bool CanInterruptRecording { get; init; }
     public bool CanAbandonRecordingUpload { get; init; }

@@ -1,3 +1,5 @@
+import type { TaskStage } from './taskHistory'
+
 export interface AudienceMedalSettings
 {
   enabled: boolean
@@ -24,7 +26,7 @@ export interface AudienceMedalJob
   kind: 'All' | 'Scheduled' | 'Report'
   reportId?: string | null
   state: 'Preparing' | 'Queued' | 'Running' | 'Paused' | 'Completed' | 'Cancelled' | 'Failed'
-  accountId: string | null
+  accountId?: string | null
   workerId?: string | null
   executingWorkerId?: string | null
   waitingForWorker?: boolean
@@ -34,9 +36,21 @@ export interface AudienceMedalJob
   hidden: number
   failed: number
   failureReasons?: Record<string, number>
+  stages: TaskStage[]
   createdAtUtc: string
   finishedAtUtc?: string | null
   error?: string | null
+}
+
+export interface AudienceMedalJobStatus
+{
+  job: AudienceMedalJob | null
+  cooldownUntilUtc: string | null
+}
+
+export function isActiveMedalJob(job: AudienceMedalJob | null | undefined): boolean
+{
+  return !!job && ['Preparing', 'Queued', 'Running', 'Paused'].includes(job.state)
 }
 
 export interface AudienceMedal

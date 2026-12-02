@@ -47,12 +47,12 @@ public sealed partial class AudienceMedalCollectionService
             var recorded = await store.AttemptAsync(item.Id, ct);
             if (recorded is not null)
             {
-                await FinishItemAsync(item, recorded.Status, ct, recorded.Error);
+                await FinishItemAsync(job, item, recorded.Status, ct, recorded.Error);
                 continue;
             }
             if (!await eligibility.ContainsAsync(item.Uid, ct) || job.Kind != "All" && !(await DueAsync([item.Uid], policy, Now, ct)).Contains(item.Uid))
             {
-                await FinishItemAsync(item, "Skipped", ct);
+                await FinishItemAsync(job, item, "Skipped", ct);
                 continue;
             }
             if (job.AccountId is null || !await bilibili.IsMedalAccountValidAsync(job.AccountId, ct))
@@ -63,11 +63,12 @@ public sealed partial class AudienceMedalCollectionService
             var token = TranscodeWorkerService.NewSecret();
             var until = Now.AddMinutes(2);
             await Jobs.UpdateOneAsync(row => row.Id == job.Id && (row.State == "Queued" || row.State == "Running"),
-                Set.Set(row => row.State, "Running").Set(row => row.ExecutingWorkerId, workerId), cancellationToken: ct);
+                StartCollection(job, Set.Set(row => row.State, "Running").Set(row => row.ExecutingWorkerId, workerId)), cancellationToken: ct);
             await SetClockAsync(ClockUpdate.Set(row => row.JobId, job.Id).Set(row => row.Uid, item.Uid)
                 .Set(row => row.WorkerId, workerId).Set(row => row.WorkerCredentialHash, credentialHash)
                 .Set(row => row.LeaseTokenHash, TranscodeWorkerService.SecretHash(token))
-                .Set(row => row.LeaseUntilUtc, until).Set(row => row.AccountVersion, null), ct);
+                .Set(row => row.LeaseUntilUtc, until).Set(row => row.AccountVersion, null)
+                .Set(row => row.RateLimitedUntilUtc, null), ct);
             return new(job.Id, item.Uid, token, until);
         }
         return null;
@@ -135,8 +136,9 @@ public sealed partial class AudienceMedalCollectionService
         {
             var count = Math.Min(7, clock.RateLimitedAttempts + 1);
             var seconds = Math.Max(policy.RequestIntervalSeconds, result.RetryAfterSeconds ?? 60 * (1 << (count - 1)));
+            var until = Now.AddSeconds(seconds);
             await ReleaseLeaseAsync(clock, true, ct, ClockUpdate.Set(row => row.RateLimitedAttempts, count)
-                .Max(row => row.CooldownUntilUtc, Now.AddSeconds(seconds)));
+                .Max(row => row.CooldownUntilUtc, until).Max(row => row.RateLimitedUntilUtc, until));
             return;
         }
         if (active)
@@ -158,11 +160,11 @@ public sealed partial class AudienceMedalCollectionService
                         Medals = result.Medals.Select(row => new AudienceMedalBadge(row.TargetUid, row.TargetName, row.Name,
                             row.Level, row.Wearing)).ToArray()
                     }, ct);
-                    await FinishItemAsync(item, result.Status, ct, result.Error);
+                    await FinishItemAsync(job, item, result.Status, ct, result.Error);
                 }
                 else
                 {
-                    await FinishItemAsync(item, "Skipped", ct);
+                    await FinishItemAsync(job, item, "Skipped", ct);
                 }
                 if (clock.RateLimitedAttempts > 0 && result.Status != "Failed")
                 {

@@ -4,6 +4,15 @@ import { formatBytes, formatDate, formatDuration, formatNumber } from './format'
 
 export const taskKey = (task: Pick<TaskSummary, 'kind' | 'id'>) => `${task.kind}:${task.id}`
 
+export function taskTitle(task: TaskSummary): string
+{
+  if (task.kind === 'audienceMedal')
+  {
+    return task.audienceMedalKind ? i18n.global.t(`audienceMedals.jobs.${task.audienceMedalKind}`) : taskTypeLabel(task.type)
+  }
+  return task.title || i18n.global.t('components.library.unnamedSession')
+}
+
 export function taskStageProgress(stage: TaskStage): string
 {
   return typeof stage.progress === 'number' && Number.isFinite(stage.progress)
@@ -12,6 +21,7 @@ export function taskStageProgress(stage: TaskStage): string
 
 export function taskStageLabel(id: string, taskType?: string): string
 {
+  if (taskType === 'CollectAudienceMedals' && id === 'Preparing') { return i18n.global.t('taskHistory.stages.PreparingAudience') }
   if (id === 'Encoding' && taskType === 'Clip') { return i18n.global.t('taskHistory.stages.Exporting') }
   if (id === 'Reporting' && (taskType === 'BuildReport' || taskType === 'IndexSession'))
   {
