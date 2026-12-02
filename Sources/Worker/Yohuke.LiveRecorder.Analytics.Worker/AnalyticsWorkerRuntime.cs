@@ -17,7 +17,7 @@ internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer
     private readonly AnalyticsIndexExecution index = new(transport, workspace);
     private readonly AnalyticsReportExecution report = new(transport, workspace);
     private AnalyticsWorkerConfiguration configuration = new();
-    private Task medalTask = Task.CompletedTask;
+    private Task<bool>? medalTask;
 
     public int ExecutionVersion => OperationsAnalyticsAssignment.EXECUTION_VERSION;
 
@@ -50,17 +50,37 @@ internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer
                 }, transport, cancellationToken);
             }
         }
-        if (medalTask.IsCompleted)
+    }
+
+    public async Task WaitForNextHeartbeatAsync(TimeSpan interval, CancellationToken cancellationToken)
+    {
+        var heartbeat = Task.Delay(interval, cancellationToken);
+        if (medalTask?.IsCompletedSuccessfully == true)
         {
-            medalTask = SampleMedalAsync(cancellationToken);
+            medalTask = null;
         }
+        while (!heartbeat.IsCompleted)
+        {
+            medalTask ??= SampleMedalAsync(cancellationToken);
+            if (await Task.WhenAny(heartbeat, medalTask) == heartbeat)
+            {
+                break;
+            }
+            var continueSampling = await medalTask;
+            medalTask = null;
+            if (!continueSampling)
+            {
+                break;
+            }
+        }
+        await heartbeat;
     }
 
     public async Task StopAsync()
     {
         try
         {
-            await Task.WhenAll(jobs.Values.Select(job => job.Task).Append(medalTask));
+            await Task.WhenAll(jobs.Values.Select(job => job.Task).Append(medalTask ?? Task.CompletedTask));
         }
         finally
         {
@@ -71,11 +91,16 @@ internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer
         }
     }
 
-    private async Task SampleMedalAsync(CancellationToken ct)
+    private async Task<bool> SampleMedalAsync(CancellationToken ct)
     {
         try
         {
-            await medals.RunOnceAsync(ct);
+            var delay = await medals.RunOnceAsync(ct);
+            if (delay.HasValue)
+            {
+                await Task.Delay(delay.Value, ct);
+                return true;
+            }
         }
         catch (WorkerLeaseLostException)
         {
@@ -90,6 +115,7 @@ internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer
         {
             Log("Medal sampling was interrupted (" + error.GetType().Name + ").", "Warning");
         }
+        return false;
     }
 
     private async Task ApplyLeasesAsync(IReadOnlyList<WorkerLeaseStatus> leases)

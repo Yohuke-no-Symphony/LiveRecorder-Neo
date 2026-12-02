@@ -254,13 +254,14 @@ public sealed partial class AudienceMedalCollectionService
     private Task SetClockAsync(UpdateDefinition<AudienceMedalClock> update, CancellationToken ct) =>
         Clock.UpdateOneAsync(row => row.Id == "global", update, new UpdateOptions { IsUpsert = true }, ct);
 
-    private async Task FinishItemAsync(AudienceMedalWorkItem item, string status, CancellationToken ct)
+    private async Task FinishItemAsync(AudienceMedalWorkItem item, string status, CancellationToken ct, string? error = null)
     {
         var update = Set.Inc(job => job.Processed, 1).Set(job => job.LastProcessedItemId, item.Id);
         update = status switch
         {
             "Hidden" => update.Inc(job => job.Hidden, 1),
-            "Failed" => update.Inc(job => job.Failed, 1),
+            "Failed" => update.Inc(job => job.Failed, 1)
+                .Inc(job => job.FailureReasons[error ?? "RequestFailed"], 1),
             "Complete" or "Partial" or "WornOnly" => update.Inc(job => job.Succeeded, 1),
             _ => update
         };

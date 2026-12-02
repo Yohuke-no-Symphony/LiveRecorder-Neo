@@ -15,7 +15,7 @@ export function validAudienceMedalSettings(value: AudienceMedalSettings): boolea
 {
   const within = (input: number, min: number, max: number) => Number.isInteger(input) && input >= min && input <= max
   return within(value.scanIntervalMinutes, 1, 10080) && within(value.refreshAfterDays, 1, 365)
-    && within(value.requestIntervalSeconds, 10, 86400)
+    && within(value.requestIntervalSeconds, 1, 86400)
 }
 
 export interface AudienceMedalJob
@@ -33,6 +33,7 @@ export interface AudienceMedalJob
   succeeded: number
   hidden: number
   failed: number
+  failureReasons?: Record<string, number>
   createdAtUtc: string
   finishedAtUtc?: string | null
   error?: string | null

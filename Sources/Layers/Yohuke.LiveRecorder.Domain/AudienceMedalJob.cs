@@ -17,6 +17,7 @@ public sealed class AudienceMedalJob : Entity
     public int Total { get; set; }
     public int Processed { get; set; }
     public int Failed { get; set; }
+    public Dictionary<string, int> FailureReasons { get; set; } = new();
     public int Hidden { get; set; }
     public int Succeeded { get; set; }
     public string? Error { get; set; }

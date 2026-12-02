@@ -6,7 +6,7 @@ import { i18n } from '../src/plugins/i18n'
 import { AudienceMedalsAPI } from '../src/apis/AudienceMedalsAPI'
 import { AuthAPI } from '../src/apis/AuthAPI'
 import { TranscodingAPI } from '../src/apis/TranscodingAPI'
-import { defaultAudienceMedalSettings, type AudienceMedalJob, type AudienceMedalSnapshot } from '../src/models/audienceMedals'
+import { defaultAudienceMedalSettings, validAudienceMedalSettings, type AudienceMedalJob, type AudienceMedalSnapshot } from '../src/models/audienceMedals'
 import MedalLevelChart from '../src/components/operationsAnalytics/MedalLevelChart.vue'
 import MedalDistributionChart from '../src/components/operationsAnalytics/MedalDistributionChart.vue'
 import MedalCollectionSettings from '../src/components/operationsAnalytics/MedalCollectionSettings.vue'
@@ -19,19 +19,34 @@ import type { Worker } from '../src/models/transcoding'
 import type { OperationsAnalyticsReport } from '../src/models/operationsAnalytics'
 
 const uid = '9223372036854775807'
-const content = { template: '<section><slot name="header-actions"/><slot/></section>' }
+const content = { template: '<section><slot name="header-actions"/><slot/><slot name="actions"/></section>' }
 const button = { template: '<button><slot/></button>' }
 const select = {
   props: ['label','modelValue','items'], emits: ['update:modelValue'],
   template: '<select :aria-label="label" :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value || null)"><option v-for="item in items" :key="item.value" :value="item.value" :disabled="item.props?.disabled">{{item.title}}</option></select>',
 }
-const stubs = { ContentCard: content, VBtn: button, VSelect: select, VTextField: true, VSwitch: true, VDivider: true,
+const dialog = { props: ['modelValue'], template: '<div v-if="modelValue" role="dialog"><slot/></div>' }
+const stubs = { VDialog: dialog, ContentCard: content, VBtn: button, VSelect: select, VTextField: true, VSwitch: true, VDivider: true,
   VAlert: true, VProgressLinear: true, VPagination: true, OperationsDataTable: true }
 
 beforeEach(() => { i18n.global.locale.value = 'zh-CN' })
 afterEach(() => vi.restoreAllMocks())
 
 describe('粉丝牌运营分析', () => {
+  it('三项采集参数按各自单位接受正整数，请求间隔可低至 1 秒', () => {
+    const defaults = defaultAudienceMedalSettings()
+    expect(defaults.requestIntervalSeconds).toBe(10)
+    for (const requestIntervalSeconds of [1, 2, 10, 86400]) {
+      expect(validAudienceMedalSettings({ ...defaults, requestIntervalSeconds })).toBe(true)
+    }
+    expect(validAudienceMedalSettings({ ...defaults, scanIntervalMinutes: 1, refreshAfterDays: 1 })).toBe(true)
+    expect(validAudienceMedalSettings({ ...defaults, scanIntervalMinutes: 10080, refreshAfterDays: 365 })).toBe(true)
+    for (const invalid of [{ requestIntervalSeconds: 0 }, { requestIntervalSeconds: 0.5 }, { requestIntervalSeconds: 86401 },
+      { scanIntervalMinutes: 0 }, { scanIntervalMinutes: 10081 }, { refreshAfterDays: 0 }, { refreshAfterDays: 366 }]) {
+      expect(validAudienceMedalSettings({ ...defaults, ...invalid })).toBe(false)
+    }
+  })
+
   it('等级分组复用报告的样本分母，并保留无牌与未知', () => {
     const sample = { samples: 3, payingSamples: 1, observedAmount: 30, interactions: 9, payingRate: 1 / 3,
       amountPerSample: 10, interactionsPerSample: 3 }
@@ -73,26 +88,55 @@ describe('粉丝牌运营分析', () => {
       { id: 'online', kind: 'Analytics', name: '白天采样', enabled: true, isOnline: true, capabilities: { audienceMedalExecutionVersion: 1 } },
       { id: 'old', kind: 'Analytics', name: '旧版分析', enabled: true, isOnline: true, capabilities: { audienceMedalExecutionVersion: 0 } },
     ] as Worker[])
-    vi.spyOn(AudienceMedalsAPI, 'jobs').mockResolvedValue({ jobs: [paused, { ...paused, id: 'report', kind: 'Report',
-      state: 'Queued', error: null, executingWorkerId: 'offline' }], cooldownUntilUtc: null })
-    const start = vi.spyOn(AudienceMedalsAPI, 'fetchAll').mockResolvedValue({ ...paused, id: 'all', kind: 'All', state: 'Queued' })
+    const jobs: AudienceMedalJob[] = [paused, { ...paused, id: 'report', kind: 'Report',
+      state: 'Queued', error: null, executingWorkerId: 'offline' }]
+    vi.spyOn(AudienceMedalsAPI, 'jobs').mockImplementation(async () => ({ jobs: [...jobs], cooldownUntilUtc: null }))
+    const start = vi.spyOn(AudienceMedalsAPI, 'fetchAll').mockImplementation(async () => {
+      const job: AudienceMedalJob = { ...paused, id: 'all', kind: 'All', state: 'Running', accountId: 'valid', failed: 4,
+        failureReasons: { InvalidResponse: 3, OtherNewError: 1 }, error: null }
+      jobs.unshift(job)
+      return job
+    })
+    const cancel = vi.spyOn(AudienceMedalsAPI, 'cancel').mockResolvedValue({ ...paused, id: 'all', kind: 'All', state: 'Cancelled' })
     const resume = vi.spyOn(AudienceMedalsAPI, 'resume').mockResolvedValue({ ...paused, state: 'Queued' })
     const view = mount(MedalCollectionSettings, { props: { modelValue: settings, disabled: false }, global: { plugins: [i18n], stubs } })
     try {
       await flushPromises()
       const runAccount = view.get('select[aria-label="本次全量获取账号"]')
       expect(runAccount.text()).not.toContain('旧账号')
-      expect(view.text()).toContain('旧账号 · ')
-      expect(view.text()).toContain('已处理 5 / 15，可用 2，不可见 2，失败 1')
-      expect(view.text()).toContain('指定节点尚不可用')
-      expect(view.text()).toContain('执行节点 夜间采样')
+      expect(view.find('[role="dialog"]').exists()).toBe(false)
+      expect(view.text()).not.toContain('已处理 5 / 15')
+      const click = async (label: string) => {
+        await view.findAll('button').find(b => b.text() === label)!.trigger('click')
+        await flushPromises()
+      }
+      await click('采集任务')
+      const details = () => view.get('[role="dialog"]')
+      expect(details().text()).toContain('旧账号 · ')
+      expect(details().text()).toContain('未记录失败原因（1 人）')
+      expect(details().text()).toContain('已处理 5 / 15，可用 2，不可见 2，失败 1')
+      await details().get('select[aria-label="任务"]').setValue('report')
+      expect(details().text()).toContain('指定节点尚不可用')
+      expect(details().text()).toContain('执行节点 夜间采样')
+      await click('关闭')
+      expect(view.find('[role="dialog"]').exists()).toBe(false)
       await view.get('select[aria-label="定时和报表采样节点"]').setValue('online')
       await runAccount.setValue('valid')
       const runWorker = view.get('select[aria-label="本次全量获取节点"]')
       expect(runWorker.text()).not.toContain('旧版分析')
       await runWorker.setValue('offline')
-      await view.findAll('button').find(b => b.text() === '立即获取全部已知观众')!.trigger('click')
-      await flushPromises()
+      await click('立即获取全部已知观众')
+      expect(details().text()).toContain('牌墙响应格式异常（3 人）')
+      expect(details().text()).toContain('其他采样错误（1 人）')
+      expect(details().get<HTMLSelectElement>('select[aria-label="任务"]').element.value).toBe('all')
+      await click('关闭')
+      expect(cancel).not.toHaveBeenCalled()
+      expect(view.text()).not.toContain('已处理 5 / 15')
+      await click('采集任务')
+      expect(details().get<HTMLSelectElement>('select[aria-label="任务"]').element.value).toBe('all')
+      await click('取消采集')
+      expect(cancel).toHaveBeenCalledExactlyOnceWith('all')
+      await details().get('select[aria-label="任务"]').setValue('job')
       expect(start).toHaveBeenCalledExactlyOnceWith('valid','offline')
       expect(settings).toMatchObject({ enabled: false, accountId: 'expired', workerId: 'online' })
       await view.get('select[aria-label="恢复任务使用的账号"]').setValue('valid')
@@ -106,8 +150,9 @@ describe('粉丝牌运营分析', () => {
     const old: AudienceMedalSnapshot = { id: 'old', uid, observedAtUtc: '2026-10-01T01:00:00Z', status: 'WornOnly', medals: [], changes: [] }
     const later: AudienceMedalSnapshot = { ...old, id: 'new', observedAtUtc: '2026-11-11T00:00:00Z', status: 'Complete' }
     const hidden: AudienceMedalSnapshot = { ...later, id: 'hidden', status: 'Hidden' }
+    const failed: AudienceMedalSnapshot = { ...old, id: 'failed', status: 'Failed', error: 'ApiError' }
     const history = vi.spyOn(AudienceMedalsAPI, 'history').mockImplementation(async (_, page) => ({
-      items: page === 1 ? [later, hidden] : [old], page, pageSize: 2, total: 3,
+      items: page === 1 ? [later, hidden, failed] : [old], page, pageSize: 3, total: 4,
     }))
     const changes = [{ kind: 'FirstSeen' as const, targetUid: uid, level: 12 }]
     const compare = vi.spyOn(AudienceMedalsAPI, 'compare').mockResolvedValue({ beforeId: 'old', afterId: 'new',
@@ -119,6 +164,7 @@ describe('粉丝牌运营分析', () => {
       await view.get('button').trigger('click')
       await flushPromises()
       expect(view.findAll('.medal-observation')[1]!.findAll('button')).toHaveLength(0)
+      expect(view.findAll('.medal-observation')[2]!.get('details').text()).toContain('哔哩哔哩接口返回错误')
       await view.findAll('button').find(b => b.text() === '选为观测 A')!.trigger('click')
       await view.findAll('button').find(b => b.text() === '下一页')!.trigger('click')
       await flushPromises()

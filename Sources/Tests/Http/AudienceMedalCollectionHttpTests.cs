@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using Xunit;
@@ -20,6 +21,28 @@ public sealed class AudienceMedalCollectionHttpTests
 {
     private const string ADMIN_API = "/api/settings/audience-medals/jobs";
     private const string WORKER_API = "/api/worker/analytics/medals";
+
+    [MongoHttpFact]
+    public async Task SavesShortPositiveMedalIntervals()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        var settings = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>("/api/settings");
+        var policy = settings!["audienceMedals"]!.AsObject();
+        Assert.Equal(10, policy["requestIntervalSeconds"]!.GetValue<int>());
+        foreach (var seconds in new[] { 2, 1 })
+        {
+            policy["requestIntervalSeconds"] = seconds;
+            using var response = await fixture.Admin.SendAsync(HttpMethod.Put, "/api/settings", settings);
+            response.EnsureSuccessStatusCode();
+            var stored = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>("/api/settings");
+            Assert.True(JsonNode.DeepEquals(policy, stored!["audienceMedals"]));
+        }
+        policy["requestIntervalSeconds"] = 0;
+        using var invalid = await fixture.Admin.SendAsync(HttpMethod.Put, "/api/settings", settings);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+    }
 
     [MongoHttpFact]
     public async Task HonorsFixedWorkerAndIssuesOneCredentialPerUidAndKeepsImmutableHistory()
@@ -178,8 +201,13 @@ public sealed class AudienceMedalCollectionHttpTests
         await Assert.ThrowsAsync<InfrastructureException>(() =>
             collection.ReadCredentialsAsync(worker.Id, worker.SecretHash, job.Id, interrupted.LeaseToken, default));
         await collection.ReadCredentialsAsync(other.Id, other.SecretHash, job.Id, resumed.LeaseToken, default);
-        await collection.CompleteAsync(other.Id, other.SecretHash, job.Id, resumed.LeaseToken, new("Hidden", []), default);
-        Assert.Equal(2, Assert.Single((await collection.StatusAsync(default)).Jobs).Processed);
+        var invalid = new AudienceMedalWorkerResult("Failed", [], "InvalidResponse");
+        await collection.CompleteAsync(other.Id, other.SecretHash, job.Id, resumed.LeaseToken, invalid, default);
+        await collection.CompleteAsync(other.Id, other.SecretHash, job.Id, resumed.LeaseToken, invalid, default);
+        var completed = Assert.Single((await collection.StatusAsync(default)).Jobs);
+        Assert.Equal(2, completed.Processed);
+        Assert.Equal(1, completed.Failed);
+        Assert.Equal(1, completed.FailureReasons["InvalidResponse"]);
     }
 
     private static async Task SeedAudienceAsync(HttpServerFixture fixture, string[] uids)

@@ -15,6 +15,7 @@
       <div v-for="snapshot in items" :key="snapshot.id" class="medal-observation">
         <details>
           <summary>{{ date(snapshot.observedAtUtc) }} · {{ t('audienceMedals.status.' + snapshot.status) }}</summary>
+          <p v-if="snapshot.error" class="text-body-2">{{ medalFailureLabel(snapshot.error) }}</p>
           <OperationsDataTable v-if="snapshot.medals.length" :headers="medalHeaders" :rows="medalRows(snapshot)"
                                :label="t('audienceMedals.visibleMedals')" :text-columns="[1,3]"/>
           <p v-else-if="snapshot.status === 'Complete'" class="text-body-2">{{ t('audienceMedals.emptyWall') }}</p>
@@ -55,7 +56,7 @@ import type { AudienceMedalSnapshot } from '@/models/audienceMedals'
 import { formatNumber } from '@/utilities/format'
 import OperationsDataTable from './OperationsDataTable.vue'
 import MedalChangesTable from './MedalChangesTable.vue'
-import { reportingTime } from './reportDisplay'
+import { medalFailureLabel, reportingTime } from './reportDisplay'
 
 const props = defineProps<{ uid: string; timeZone: string }>()
 const { t, locale } = useI18n()

@@ -12,6 +12,6 @@ public sealed record AudienceMedalSettings
 
     /// <summary>验证管理员可以保存的周期、间隔及绑定账号标识。</summary>
     public bool IsValid() => ScanIntervalMinutes is >= 1 and <= 10080 && RefreshAfterDays is >= 1 and <= 365
-        && RequestIntervalSeconds is >= 10 and <= 86400 && (WorkerId is null || !string.IsNullOrWhiteSpace(WorkerId))
+        && RequestIntervalSeconds is >= 1 and <= 86400 && (WorkerId is null || !string.IsNullOrWhiteSpace(WorkerId))
         && (AccountId is null || !string.IsNullOrWhiteSpace(AccountId));
 }

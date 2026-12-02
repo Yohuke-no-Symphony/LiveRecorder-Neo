@@ -57,7 +57,7 @@ internal sealed class AudienceMedalWallReader(HttpMessageHandler? handler = null
                 return new("Failed", [], "HttpError");
             }
             using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-            return AudienceMedalWallParser.Parse(body.RootElement, uid, credentials.AccountUid == uid);
+            return AudienceMedalWallParser.Parse(body.RootElement, uid, credentials.AccountUid);
         }
         catch (JsonException)
         {

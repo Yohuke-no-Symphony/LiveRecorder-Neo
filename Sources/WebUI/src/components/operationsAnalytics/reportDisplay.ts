@@ -2,6 +2,7 @@ import { useTheme } from 'vuetify'
 import { computed } from 'vue'
 import type { GridComponentOption, ScrollableLegendComponentOption } from 'echarts'
 import { getServerUrl } from '@/apis/ServerURL'
+import { i18n } from '@/plugins/i18n'
 import { formatNumber } from '@/utilities/format'
 import type { OperationsAnalyticsMetrics, OperationsAnalyticsOverlap, OperationsAnalyticsReport } from '@/models/operationsAnalytics'
 
@@ -47,6 +48,12 @@ export function chartRoomBadges(rooms: Iterable<readonly [string, OperationsRoom
       return entry.avatar + '{roomName|' + name + '}'
     },
   }
+}
+
+export function medalFailureLabel(reason: string): string
+{
+  const key = 'audienceMedals.failureReasons.' + reason
+  return i18n.global.te(key) ? i18n.global.t(key) : i18n.global.t('audienceMedals.failureReasons.Other')
 }
 
 export function share(numerator: number, denominator: number): number | undefined

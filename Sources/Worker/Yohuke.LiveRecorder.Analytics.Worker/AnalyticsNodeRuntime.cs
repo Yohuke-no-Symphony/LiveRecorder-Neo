@@ -52,7 +52,7 @@ internal sealed class AnalyticsNodeRuntime(WorkerConnectionOptions options, Work
                         logs.Acknowledge(state.LogAcknowledgement);
                         await ConfigureAsync(state.Configuration, state.ConfigurationRevision, lifetime.Token);
                         await analytics.ApplyAsync(state, lifetime.Token);
-                        await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(welcome.HeartbeatSeconds, 1, 10)), lifetime.Token);
+                        await analytics.WaitForNextHeartbeatAsync(TimeSpan.FromSeconds(Math.Clamp(welcome.HeartbeatSeconds, 1, 10)), lifetime.Token);
                     }
                 }
                 catch (WorkerAuthenticationException)

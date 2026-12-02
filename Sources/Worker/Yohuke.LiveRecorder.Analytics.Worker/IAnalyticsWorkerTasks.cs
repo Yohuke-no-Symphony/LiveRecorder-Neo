@@ -8,5 +8,6 @@ internal interface IAnalyticsWorkerTasks
     List<WorkerJobProgress> Snapshot();
     void Configure(WorkerConfiguration configuration);
     Task ApplyAsync(WorkerState state, CancellationToken cancellationToken);
+    Task WaitForNextHeartbeatAsync(TimeSpan interval, CancellationToken cancellationToken);
     Task StopAsync();
 }

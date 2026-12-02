@@ -47,7 +47,7 @@ public sealed partial class AudienceMedalCollectionService
             var recorded = await store.AttemptAsync(item.Id, ct);
             if (recorded is not null)
             {
-                await FinishItemAsync(item, recorded.Status, ct);
+                await FinishItemAsync(item, recorded.Status, ct, recorded.Error);
                 continue;
             }
             if (!await eligibility.ContainsAsync(item.Uid, ct) || job.Kind != "All" && !(await DueAsync([item.Uid], policy, Now, ct)).Contains(item.Uid))
@@ -98,7 +98,7 @@ public sealed partial class AudienceMedalCollectionService
         var now = Now;
         await SetClockAsync(ClockUpdate.Set(row => row.AccountVersion, account.Value.Version).Set(row => row.LastRequestAtUtc, now)
             .Max(row => row.CooldownUntilUtc, now.AddSeconds(policy.RequestIntervalSeconds)), ct);
-        return account.Value.Credentials;
+        return account.Value.Credentials with { RequestIntervalSeconds = policy.RequestIntervalSeconds };
     }
 
     /// <summary>校验节点回传，将公开观测归档并推进进度或全站退避。</summary>
@@ -158,7 +158,7 @@ public sealed partial class AudienceMedalCollectionService
                         Medals = result.Medals.Select(row => new AudienceMedalBadge(row.TargetUid, row.TargetName, row.Name,
                             row.Level, row.Wearing)).ToArray()
                     }, ct);
-                    await FinishItemAsync(item, result.Status, ct);
+                    await FinishItemAsync(item, result.Status, ct, result.Error);
                 }
                 else
                 {

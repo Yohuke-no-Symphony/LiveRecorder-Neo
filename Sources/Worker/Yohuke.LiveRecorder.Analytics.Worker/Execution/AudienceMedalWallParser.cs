@@ -6,7 +6,7 @@ namespace Yohuke.LiveRecorder.Analytics.Worker.Execution;
 
 internal static class AudienceMedalWallParser
 {
-    internal static AudienceMedalWorkerResult Parse(JsonElement root, string requestedUid, bool ownWall)
+    internal static AudienceMedalWorkerResult Parse(JsonElement root, string requestedUid, string accountUid)
     {
         if (!Integer(root, "code", out var code))
         {
@@ -30,12 +30,21 @@ internal static class AudienceMedalWallParser
         {
             return new("Hidden", []);
         }
-        if (data.TryGetProperty("uid", out _) && (!Integer(data, "uid", out var owner) ||
-            owner.ToString(CultureInfo.InvariantCulture) != requestedUid))
+        var requireVisibilityFlags = requestedUid == accountUid;
+        if (data.TryGetProperty("uid", out _))
         {
-            return new("Failed", [], "InvalidResponse");
+            if (!Integer(data, "uid", out var uid))
+            {
+                return new("Failed", [], "InvalidResponse");
+            }
+            var identity = uid.ToString(CultureInfo.InvariantCulture);
+            if (identity != accountUid && identity != requestedUid)
+            {
+                return new("Failed", [], "InvalidResponse");
+            }
+            requireVisibilityFlags |= identity == accountUid;
         }
-        if (ownWall && (closed is null || onlyWorn is null))
+        if (requireVisibilityFlags && (closed is null || onlyWorn is null))
         {
             return new("Failed", [], "VisibilityUnknown");
         }

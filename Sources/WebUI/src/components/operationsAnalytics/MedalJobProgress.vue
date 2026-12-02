@@ -15,7 +15,12 @@
     </p>
     <v-progress-linear v-if="active" :indeterminate="job.state === 'Preparing'" :model-value="job.total ? 100 * job.processed / job.total : 0"
                        :aria-label="t('audienceMedals.progress')" color="primary"/>
-    <span class="text-body-2">{{ t('audienceMedals.counts', { done: job.processed, total: job.total, ok: job.succeeded, hidden: job.hidden, failed: job.failed }) }}</span>
+    <div class="text-body-2">
+      <p>{{ t('audienceMedals.counts', { done: job.processed, total: job.total, ok: job.succeeded, hidden: job.hidden, failed: job.failed }) }}</p>
+      <ul v-if="failures.length" class="ps-5">
+        <li v-for="[reason, count] in failures" :key="reason">{{ t('audienceMedals.failuresByReason', { reason: medalFailureLabel(reason), count }) }}</li>
+      </ul>
+    </div>
     <p v-if="job.error" class="text-body-2">{{ t(job.error === 'AccountUnavailable' ? 'audienceMedals.accountUnavailable' : 'audienceMedals.jobFailed') }}</p>
     <slot/>
   </div>
@@ -25,8 +30,15 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AudienceMedalJob } from '@/models/audienceMedals'
 import { formatDate } from '@/utilities/format'
+import { medalFailureLabel } from './reportDisplay'
 
 const props = defineProps<{ job: AudienceMedalJob; account?: string; workerName?: (id?: string | null) => string; waitingForWorker?: boolean }>()
 const { t } = useI18n()
 const active = computed(() => ['Preparing', 'Running', 'Queued'].includes(props.job.state))
+const failures = computed(() => {
+  const entries = Object.entries(props.job.failureReasons ?? {}).filter(([, count]) => count > 0)
+  const unrecorded = props.job.failed - entries.reduce((sum, [, count]) => sum + count, 0)
+  if (unrecorded > 0) { entries.push(['Unspecified', unrecorded]) }
+  return entries
+})
 </script>
