@@ -1,7 +1,8 @@
 <template>
-  <span class="operations-room-badge" :title="room.name">
-    <UserAvatar :name="room.name" :avatar-url="avatar" :size="20"/>
-    <span class="operations-room-name">{{ room.name }}</span>
+  <span class="operations-room-badge" :title="room?.name">
+    <UserAvatar v-if="room" :name="room.name" :avatar-url="avatar" :size="20"/>
+    <SkeletonBlock v-else width="20px" height="20px" rounded="50%"/>
+    <span class="operations-room-name"><template v-if="room">{{ room.name }}</template><SkeletonBlock v-else width="6ch"/></span>
   </span>
 </template>
 
@@ -9,11 +10,12 @@
 import { computed } from 'vue'
 import { getServerUrl } from '@/apis/ServerURL'
 import UserAvatar from '@/components/common/UserAvatar.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import type { OperationsRoomIdentity } from './reportDisplay'
 
-const props = defineProps<{ room: OperationsRoomIdentity }>()
-const avatar = computed(() => props.room.avatarUrl?.startsWith('/api/')
-  ? getServerUrl(props.room.avatarUrl) : props.room.avatarUrl)
+const props = defineProps<{ room?: OperationsRoomIdentity }>()
+const avatar = computed(() => props.room?.avatarUrl?.startsWith('/api/')
+  ? getServerUrl(props.room.avatarUrl) : props.room?.avatarUrl)
 </script>
 
 <style scoped>

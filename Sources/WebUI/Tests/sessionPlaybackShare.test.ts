@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import { createPinia, disposePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { MediaAPI } from '../src/apis/MediaAPI'
@@ -10,6 +10,7 @@ import type { SessionDetail } from '../src/models/media'
 import { i18n } from '../src/plugins/i18n'
 import { useAuthStore } from '../src/stores/auth'
 import SessionView from '../src/views/SessionView.vue'
+import SessionPlaybackLoading from '../src/components/player/SessionPlaybackLoading.vue'
 
 const id = 'session /中文'
 const sessionPath = `/sessions/${encodeURIComponent(id)}`
@@ -36,7 +37,7 @@ const container = { template: '<div><slot /></div>' }
 let wrapper: VueWrapper | undefined
 let pinia: Pinia | undefined
 
-async function open(query = '')
+async function open(query = '', delays: { detail?: Promise<void>; streamers?: Promise<void> } = {})
 {
   i18n.global.locale.value = 'zh-CN'
   const detail: SessionDetail = {
@@ -48,8 +49,8 @@ async function open(query = '')
     },
     segments: [], durationMs: 10000, gaps: [{ startMs: 4000, endMs: 4500 }],
   }
-  vi.spyOn(MediaAPI, 'session').mockResolvedValue(detail)
-  vi.spyOn(MediaAPI, 'streamers').mockResolvedValue([])
+  vi.spyOn(MediaAPI, 'session').mockImplementation(async () => { await delays.detail; return detail })
+  vi.spyOn(MediaAPI, 'streamers').mockImplementation(async () => { await delays.streamers; return [] })
   vi.spyOn(MediaAPI, 'bookmarks').mockResolvedValue([])
   pinia = createPinia()
   useAuthStore(pinia).user = {
@@ -89,6 +90,41 @@ afterEach(() =>
 
 describe('录播时间点分享', () =>
 {
+  it('等待详情时根据用户权限预留操作按钮，片段数量由实际详情决定', async () =>
+  {
+    let release!: () => void
+    const detail = new Promise<void>(resolve => { release = resolve })
+    const { view } = await open('', { detail })
+    expect(view.findAll('.session-actions .skeleton-block')).toHaveLength(1)
+    expect(view.find('.session-segments').exists()).toBe(false)
+    const user = useAuthStore(pinia!).user!
+    user.role = 'Admin'
+    await nextTick()
+    expect(view.findAll('.session-actions .skeleton-block')).toHaveLength(7)
+    user.role = 'User'
+    release()
+    await flushPromises()
+    expect(view.find('.session-actions .skeleton-block').exists()).toBe(false)
+    expect(view.find('.session-segments').exists()).toBe(false)
+  })
+
+  it.each(['detail', 'streamers'] as const)('等待 %s 时以录播详情决定播放器首屏', async slow =>
+  {
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const { view } = await open('', { [slow]: pending })
+    expect(view.findComponent(SessionPlaybackLoading).exists()).toBe(slow === 'detail')
+    if (slow === 'detail') {
+      expect(view.find('.video-stage-placeholder').exists()).toBe(true)
+      expect(view.find('.playback-feed').exists()).toBe(true)
+    }
+    expect(view.findComponent(player).exists()).toBe(slow === 'streamers')
+    release()
+    await flushPromises()
+    expect(view.findComponent(SessionPlaybackLoading).exists()).toBe(false)
+    expect(view.findComponent(player).exists()).toBe(true)
+  })
+
   it('打开场次时传入时间点，切换到同一场次的零时间链接时定位', async () =>
   {
     const { view, router } = await open('?at=4000.25')

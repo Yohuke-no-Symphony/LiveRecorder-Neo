@@ -9,6 +9,7 @@ const PAGE_SIZE = 50
 export function useSessionPages(parameters: () => { streamerId?: string; search?: string })
 {
   const sessions = ref<BroadcastSession[]>([])
+  const ready = ref(false)
   const loading = ref(false)
   const loadingMore = ref(false)
   const hasMore = ref(false)
@@ -17,7 +18,8 @@ export function useSessionPages(parameters: () => { streamerId?: string; search?
   let cursor: string | undefined
   let generation = 0
   let retentionRevision = 0
-  let refreshing = false
+  let refreshingGeneration: number | undefined
+  let retryRequest = reload
 
   function merge(first: BroadcastSession[], second: BroadcastSession[]): BroadcastSession[]
   {
@@ -41,6 +43,7 @@ export function useSessionPages(parameters: () => { streamerId?: string; search?
     const operation = ++generation
     removedIds.clear()
     sessions.value = []
+    ready.value = false
     cursor = undefined
     hasMore.value = false
     loadingMore.value = false
@@ -51,12 +54,17 @@ export function useSessionPages(parameters: () => { streamerId?: string; search?
       const page = await fetchPage()
       if (operation !== generation) { return }
       sessions.value = merge(page, [])
+      ready.value = true
       cursor = page.at(-1)?.id
       hasMore.value = page.length === PAGE_SIZE
     }
     catch (value)
     {
-      if (operation === generation) { error.value = value instanceof Error ? value.message : i18n.global.t('components.library.loadFailed') }
+      if (operation === generation)
+      {
+        retryRequest = reload
+        error.value = value instanceof Error ? value.message : i18n.global.t('components.library.loadFailed')
+      }
     }
     finally
     {
@@ -66,7 +74,7 @@ export function useSessionPages(parameters: () => { streamerId?: string; search?
 
   async function loadMore(): Promise<void>
   {
-    if (!hasMore.value || loading.value || loadingMore.value || refreshing) { return }
+    if (!hasMore.value || loading.value || loadingMore.value || refreshingGeneration === generation) { return }
     const operation = generation
     loadingMore.value = true
     error.value = ''
@@ -80,7 +88,11 @@ export function useSessionPages(parameters: () => { streamerId?: string; search?
     }
     catch (value)
     {
-      if (operation === generation) { error.value = value instanceof Error ? value.message : i18n.global.t('components.library.loadFailed') }
+      if (operation === generation)
+      {
+        retryRequest = loadMore
+        error.value = value instanceof Error ? value.message : i18n.global.t('components.library.loadFailed')
+      }
     }
     finally
     {
@@ -90,14 +102,14 @@ export function useSessionPages(parameters: () => { streamerId?: string; search?
 
   async function refresh(): Promise<void>
   {
-    if (loading.value || loadingMore.value || refreshing) { return }
-    if (!sessions.value.length) { await reload(); return }
+    if (loading.value || loadingMore.value || refreshingGeneration === generation) { return }
+    if (!ready.value) { await reload(); return }
     const operation = generation
     const retentionAtStart = retentionRevision
     const existingIds = new Set(sessions.value.map(session => session.id))
     const collected: BroadcastSession[] = []
     let before: string | undefined
-    refreshing = true
+    refreshingGeneration = operation
     try
     {
       while (true)
@@ -105,11 +117,11 @@ export function useSessionPages(parameters: () => { streamerId?: string; search?
         const page = await fetchPage(before)
         if (operation !== generation || retentionAtStart !== retentionRevision) { return }
         collected.push(...page)
-        if (page.length < PAGE_SIZE)
+        if (page.length < PAGE_SIZE || !existingIds.size)
         {
           sessions.value = merge(collected, [])
           cursor = page.at(-1)?.id ?? collected.at(-1)?.id
-          hasMore.value = false
+          hasMore.value = page.length === PAGE_SIZE
           break
         }
         if (page.some(session => existingIds.has(session.id)))
@@ -125,11 +137,15 @@ export function useSessionPages(parameters: () => { streamerId?: string; search?
     }
     catch (value)
     {
-      if (operation === generation && retentionAtStart === retentionRevision) { error.value = value instanceof Error ? value.message : i18n.global.t('components.library.refreshFailed') }
+      if (operation === generation && retentionAtStart === retentionRevision)
+      {
+        retryRequest = refresh
+        error.value = value instanceof Error ? value.message : i18n.global.t('components.library.refreshFailed')
+      }
     }
     finally
     {
-      refreshing = false
+      if (refreshingGeneration === operation) { refreshingGeneration = undefined }
     }
   }
 
@@ -150,5 +166,5 @@ export function useSessionPages(parameters: () => { streamerId?: string; search?
   watch(() => [parameters().streamerId, parameters().search], () => { void reload() }, { immediate: true })
   usePolling(refresh, 15000, false)
   onScopeDispose(() => { generation++ })
-  return { sessions, loading, loadingMore, hasMore, error, reload, loadMore, refresh, removeSessions, updateSessionRetention }
+  return { sessions, ready, loading, loadingMore, hasMore, error, reload, retry: () => retryRequest(), loadMore, refresh, removeSessions, updateSessionRetention }
 }

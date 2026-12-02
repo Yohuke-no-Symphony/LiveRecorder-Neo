@@ -100,6 +100,19 @@ afterEach(() =>
 
 describe('录播库操作', () =>
 {
+  it('有管理权限时首屏预留同一个多选按钮，列表就绪后启用', async () =>
+  {
+    const { wrapper } = await start([])
+    await wrapper.setProps({ title: '最近录播', loading: true })
+    const control = button(wrapper, '多选').element
+    expect(control).toHaveProperty('disabled', true)
+    await wrapper.setProps({ loading: false, sessions: [session('a')] })
+    expect(button(wrapper, '多选').element).toBe(control)
+    expect(control).toHaveProperty('disabled', false)
+    await wrapper.setProps({ sessions: [] })
+    expect(wrapper.text()).not.toContain('多选')
+  })
+
   it('右键打开菜单不进入播放，分析携带指定场次 ID', async () =>
   {
     const { wrapper, router } = await start()

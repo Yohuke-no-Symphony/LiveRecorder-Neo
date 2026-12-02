@@ -1,5 +1,5 @@
 <template>
-  <div class="relationship-charts">
+  <div class="relationship-charts" :inert="!report || undefined">
     <CardHeader embedded class="mb-4" :title="t('replay.title')">
       <template #actions>
         <div class="metric-select"><span>{{ t('views.common.superChat') }}</span>
@@ -9,16 +9,20 @@
         </div>
       </template>
     </CardHeader>
-    <EChartSurface :option="timelineOption" :label="t('replay.timeline')" :height="500" pointer-tooltip @zoom="selectRange"
+    <EChartSurface v-if="report" :option="timelineOption" :label="t('replay.timeline')" :height="500" pointer-tooltip @zoom="selectRange"
                    @point="selectPoint"/>
+    <div v-else class="timeline-placeholder" role="status" aria-busy="true" :aria-label="t('replay.timeline')">
+      <SkeletonBlock v-for="plot in 3" :key="plot" height="100%"/>
+    </div>
     <div class="scatter-heading">
       <div class="d-flex align-center ga-2">
         <h3 class="text-subtitle-1">{{ t('replay.scatter') }}</h3>
-        <v-tooltip :text="t('replay.scatterHelp')" location="top">
+        <v-tooltip v-if="report" :text="t('replay.scatterHelp')" location="top">
           <template #activator="{ props: tooltipProps }"><span v-bind="tooltipProps" class="text-caption muted"
                                                                tabindex="0">{{ t('replay.scatterCount', { count: points.length }) }}</span>
           </template>
         </v-tooltip>
+        <SkeletonBlock v-else width="5em"/>
       </div>
       <div class="metric-select"><span>{{ t('replay.comparison') }}</span>
         <v-combobox :key="scatterMetricRevision" :model-value="scatterMetric" :items="scatterMetricOptions"
@@ -26,7 +30,8 @@
                     hide-details class="metric-combobox" @update:model-value="setScatterMetric"/>
       </div>
     </div>
-    <EChartSurface :option="scatterOption" :label="t('replay.scatter')" :height="300" @point="selectPoint"/>
+    <EChartSurface v-if="report" :option="scatterOption" :label="t('replay.scatter')" :height="300" @point="selectPoint"/>
+    <div v-else class="scatter-placeholder" aria-hidden="true"><SkeletonBlock height="100%"/></div>
   </div>
 </template>
 
@@ -38,12 +43,13 @@ import type {Analytics} from '@/models/media'
 import type {AnalyticsRange} from '@/models/analyticsRange'
 import {formatDuration, formatMoney, formatNumber} from '@/utilities/format'
 import CardHeader from '@/components/common/CardHeader.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import {analyticsChartTooltip, type AnalyticsChartTooltipContent} from './analyticsChartTooltip'
 import EChartSurface from './EChartSurface.vue'
 import {clampAnalyticsRange, onlineCountAt, onlineLineData, relationshipBucketAt, relationshipPoints, type RelationshipMetric} from './relationshipData'
 
 const props = defineProps<{
-  report: Analytics;
+  report?: Analytics;
   durationMs: number;
   sessionId: string;
   range?: AnalyticsRange;
@@ -63,7 +69,8 @@ const scMetricOptions = computed(() => ['superChatCount', 'superChatAmount'].map
   title: metricLabel(value as RelationshipMetric)
 })))
 const scatterMetricOptions = computed(() => [{value: 'danmuCount', title: t('replay.danmu')}, ...scMetricOptions.value])
-const points = computed(() => relationshipPoints(props.report.buckets, scatterMetric.value, effectiveRange.value))
+const buckets = computed(() => props.report?.buckets ?? [])
+const points = computed(() => relationshipPoints(buckets.value, scatterMetric.value, effectiveRange.value))
 const colors = {online: '#54b9b0', danmu: '#9e96dd', superChat: '#d7a36a'}
 const chartBounds = {left: 70, right: 48, outerBoundsMode: 'none'}
 const axis = (gridIndex: number) => ({
@@ -108,7 +115,7 @@ const timelineOption = computed<EChartsCoreOption>(() => ({
       step: 'end',
       showSymbol: false,
       connectNulls: false,
-      data: onlineLineData(props.report.online?.intervals ?? []),
+      data: onlineLineData(props.report?.online?.intervals ?? []),
       lineStyle: {color: colors.online, width: 2},
       itemStyle: {color: colors.online},
       markLine: {
@@ -130,7 +137,7 @@ const timelineOption = computed<EChartsCoreOption>(() => ({
       type: 'bar',
       xAxisIndex: 1,
       yAxisIndex: 1,
-      data: props.report.buckets.map(bucket => [bucket.offsetMs, bucket.danmuCount]),
+      data: buckets.value.map(bucket => [bucket.offsetMs, bucket.danmuCount]),
       itemStyle: {color: colors.danmu},
       barMaxWidth: 12
     },
@@ -139,7 +146,7 @@ const timelineOption = computed<EChartsCoreOption>(() => ({
       type: 'bar',
       xAxisIndex: 2,
       yAxisIndex: 2,
-      data: props.report.buckets.map(bucket => [bucket.offsetMs, bucket[scMetric.value] ?? 0]),
+      data: buckets.value.map(bucket => [bucket.offsetMs, bucket[scMetric.value] ?? 0]),
       itemStyle: {color: colors.superChat},
       barMaxWidth: 12
     },
@@ -183,8 +190,8 @@ watch(() => props.sessionId, () => {
 
 function timelineTooltip({offsetMs}: {offsetMs?: number}): AnalyticsChartTooltipContent | undefined {
   if (typeof offsetMs !== 'number' || !Number.isFinite(offsetMs)) { return undefined }
-  const online = onlineCountAt(props.report.online?.intervals ?? [], offsetMs)
-  const bucket = relationshipBucketAt(props.report.buckets, offsetMs)
+  const online = onlineCountAt(props.report?.online?.intervals ?? [], offsetMs)
+  const bucket = relationshipBucketAt(buckets.value, offsetMs)
   return {
     title: formatDuration(offsetMs),
     rows: [
@@ -240,6 +247,22 @@ function selectPoint(offsetMs: number): void {
 </script>
 
 <style scoped>
+.timeline-placeholder, .scatter-placeholder {
+  display: grid;
+  padding: 35px 48px 40px 70px;
+}
+
+.timeline-placeholder {
+  grid-template-rows: 115px 105px 105px;
+  align-content: space-between;
+  height: 500px;
+}
+
+.scatter-placeholder {
+  height: 300px;
+  padding-bottom: 55px;
+}
+
 .metric-select {
   display: flex;
   align-items: center;

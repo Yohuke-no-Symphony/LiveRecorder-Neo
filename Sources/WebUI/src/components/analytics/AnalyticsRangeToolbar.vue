@@ -1,5 +1,5 @@
 <template>
-  <form class="analytics-range-toolbar" :aria-label="t('replay.rangeTitle')" :aria-busy="busy"
+  <form class="analytics-range-toolbar" :aria-label="t('replay.rangeTitle')" :aria-busy="loading || busy" :inert="loading || undefined"
         @submit.prevent="applyRange">
     <div class="range-description"><span class="range-title"><v-icon icon="mdi-clock-outline" size="18"/>{{ t('replay.rangeTitle') }}<v-tooltip
       :text="pinLabel" location="bottom"><template #activator="{ props: tooltipProps }"><v-btn v-bind="tooltipProps"
@@ -12,15 +12,18 @@
                                                                                                :aria-label="pinLabel"
                                                                                                :aria-pressed="pinned"
                                                                                                :disabled="pinSaving"
-                                                                                               @click="pinned = !pinned"/></template></v-tooltip></span><span
+                               @click="pinned = !pinned"/></template></v-tooltip></span>
+      <SkeletonBlock v-if="loading" width="42px" height="10px"/><span v-else
       class="text-caption muted">{{ rangeLabel }}</span></div>
     <div class="range-fields">
-      <label>{{ t('replay.start') }}<input v-model="startInput" class="mono" type="text" placeholder="00:00:00"
+      <label>{{ t('replay.start') }}<span v-if="loading" class="range-input-placeholder"><SkeletonBlock width="70%"/></span>
+        <input v-else v-model="startInput" class="mono" type="text" placeholder="00:00:00"
                                            :title="t('replay.timeFormat')" :aria-invalid="invalidRange"
                                            :aria-describedby="invalidRange ? errorId : undefined" autocomplete="off"
                                            spellcheck="false" required/></label>
       <span class="range-separator" aria-hidden="true">—</span>
-      <label>{{ t('replay.end') }}<input v-model="endInput" class="mono" type="text" placeholder="00:00:00"
+      <label>{{ t('replay.end') }}<span v-if="loading" class="range-input-placeholder"><SkeletonBlock width="70%"/></span>
+        <input v-else v-model="endInput" class="mono" type="text" placeholder="00:00:00"
                                          :title="t('replay.timeFormat')" :aria-invalid="invalidRange"
                                          :aria-describedby="invalidRange ? errorId : undefined" autocomplete="off"
                                          spellcheck="false" required/></label>
@@ -32,10 +35,10 @@
     </div>
     <p v-if="invalidRange" :id="errorId" role="alert" class="range-error text-error text-caption">{{
       t('replay.invalidRange') }} {{ t('replay.timeFormat') }}</p>
-    <div v-if="report" class="range-overview">
-      <AnalyticsRangeOverview :range="range" :duration-ms="durationMs" :report="report" :timeline="timeline"
+    <div v-if="loading || report" class="range-overview">
+      <AnalyticsRangeOverview :range="range" :duration-ms="durationMs" :report="loading ? undefined : report" :timeline="timeline"
                               @range="emit('range', $event)"/>
-      <div v-if="timelineLoading || timelineError" class="range-timeline-status text-caption muted">
+      <div v-if="!loading && (timelineLoading || timelineError)" class="range-timeline-status text-caption muted">
         <span v-if="timelineLoading">{{ t('components.player.timelineLoading') }}</span>
         <template v-if="timelineError"><span role="alert">{{ timelineError }}</span>
           <v-btn type="button" size="x-small" variant="text" :disabled="timelineLoading"
@@ -58,11 +61,13 @@ import type {SessionTimeline} from '@/models/sessionTimeline'
 import {formatDuration, formatTimecode} from '@/utilities/format'
 import {parseTimecode} from '@/utilities/timeline'
 import AnalyticsRangeOverview from './AnalyticsRangeOverview.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 
 const props = defineProps<{
   range?: AnalyticsRange;
   durationMs: number;
   busy?: boolean;
+  loading?: boolean;
   pinSaving?: boolean;
   report?: Analytics;
   timeline?: SessionTimeline;
@@ -168,7 +173,7 @@ function resetRange(): void {
   white-space: nowrap;
 }
 
-.range-fields input {
+.range-fields input, .range-input-placeholder {
   width: 120px;
   min-width: 0;
   padding: 4px 8px;
@@ -178,6 +183,11 @@ function resetRange(): void {
   color: rgb(var(--v-theme-on-surface));
   background: rgb(var(--v-theme-surface));
   font-size: .76rem;
+}
+
+.range-input-placeholder {
+  display: inline-flex;
+  align-items: center;
 }
 
 .range-fields input:focus-visible {
@@ -247,7 +257,7 @@ function resetRange(): void {
     min-width: 0;
   }
 
-  .range-fields input {
+  .range-fields input, .range-input-placeholder {
     width: 100%;
   }
 

@@ -10,9 +10,28 @@
       <v-btn icon="mdi-refresh" variant="text" :loading="loading" :aria-label="t('transcoding.refresh')"
              @click="refresh"/>
     </template>
-    <v-alert v-if="loadError || (error && !createOpen)" type="error" class="mb-4">{{ loadError || error }}</v-alert>
-    <v-alert v-if="taskLoadError" type="warning" density="compact" class="mb-4">{{ taskLoadError }}</v-alert>
-    <p v-if="!workers.length && !loading" class="muted">{{ t('transcoding.noWorkers') }}</p>
+    <v-alert v-if="error && !createOpen" type="error" class="mb-4">{{ error }}</v-alert>
+    <ContentLoadError v-if="loadError" :message="loadError" class="mb-4" @retry="refresh"/>
+    <ContentLoadError v-if="taskLoadError" :message="`${t('taskHistory.activeTasks')} · ${taskLoadError}`" class="mb-4" @retry="refreshTasks"/>
+    <ContentLoading v-if="!allWorkers && !loadError">
+      <div class="worker-list" aria-hidden="true">
+        <article v-for="index in 2" :key="index" class="worker-row">
+          <div class="d-flex align-center flex-wrap ga-3">
+            <strong><SkeletonBlock width="9ch"/></strong>
+            <SkeletonBlock width="4em" height="22px" rounded="8px"/>
+            <span class="text-caption"><SkeletonBlock width="11ch"/></span>
+            <v-spacer/>
+            <SkeletonBlock v-for="action in isRecording ? 4 : 3" :key="action" width="5em" height="28px" rounded="8px"/>
+            <SkeletonBlock width="32px" height="32px" rounded="50%"/>
+          </div>
+          <div class="text-caption muted mt-2">{{ t('transcoding.workerId') }} <SkeletonBlock width="12ch"/> ·
+            {{ t('transcoding.lastSeen') }} <SkeletonBlock width="15ch"/></div>
+          <div class="text-caption mt-2"><SkeletonBlock width="30ch"/></div>
+          <WorkerTaskPreview/>
+        </article>
+      </div>
+    </ContentLoading>
+    <p v-else-if="allWorkers && !workers.length" class="muted">{{ t('transcoding.noWorkers') }}</p>
     <div class="worker-list">
       <article v-for="worker in workers" :key="worker.id" class="worker-row">
         <div class="d-flex align-center flex-wrap ga-3"><strong>{{ worker.name }}</strong>
@@ -54,7 +73,7 @@
            class="text-caption text-warning mt-2">{{ t('transcoding.configurationPending') }}</p>
         <p v-if="isTranscoding && worker.telemetry?.cpuUnavailableReason" class="text-caption muted mt-2">{{
           worker.telemetry.cpuUnavailableReason }}</p>
-        <WorkerTaskPreview :worker-id="worker.id" :tasks="activeTasks[worker.id] ?? []" @stage="openTaskStage"/>
+        <WorkerTaskPreview :worker-id="worker.id" :tasks="activeTasks[worker.id]" :unavailable="!!taskLoadError" @stage="openTaskStage"/>
       </article>
     </div>
     <v-dialog :model-value="createOpen" max-width="480" :persistent="busy" :aria-label="t('transcoding.addWorker')"
@@ -168,6 +187,9 @@ import {
 } from '@/models/transcoding'
 import {formatBytes, formatDate} from '@/utilities/format'
 import ContentCard from './ContentCard.vue'
+import ContentLoading from './ContentLoading.vue'
+import SkeletonBlock from './SkeletonBlock.vue'
+import ContentLoadError from './ContentLoadError.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import StatusChip from './StatusChip.vue'
 import TranscodingLogDialog from './TranscodingLogDialog.vue'
@@ -269,8 +291,8 @@ const isTranscoding = computed(() => props.kind === 'Transcoding')
 const titleKey = computed(() => titleKeys[props.kind])
 const numericFields = computed(() => configurationFields.filter(field => !field.kinds || field.kinds.includes(props.kind))
   .map(field => ({...field, label: configurationLabels[props.kind][field.key] ?? field.label})))
-const allWorkers = ref<Worker[]>([])
-const workers = computed(() => allWorkers.value.filter(worker => (worker.kind ?? 'Transcoding') === props.kind))
+const allWorkers = ref<Worker[]>()
+const workers = computed(() => allWorkers.value?.filter(worker => (worker.kind ?? 'Transcoding') === props.kind) ?? [])
 const createFormId = useId()
 const editFormId = useId()
 const loading = ref(false)
@@ -300,6 +322,7 @@ const selectedTask = ref<TaskSummary>()
 const selectedStageId = ref('')
 let disposed = false
 let requestRevision = 0
+let taskRequest = 0
 let controller: AbortController | undefined
 
 function message(value: unknown): string {
@@ -311,39 +334,14 @@ async function refresh(): Promise<void> {
   controller?.abort()
   controller = new AbortController()
   loading.value = true
+  loadError.value = ''
   try {
     const result = await TranscodingAPI.workers(controller.signal)
     if (disposed || revision !== requestRevision) {
       return
     }
     allWorkers.value = result
-    loadError.value = ''
-    const ids = workers.value.map(worker => worker.id)
-    if (!ids.length) {
-      activeTasks.value = {};
-      taskLoadError.value = '';
-      return
-    }
-    try {
-      const tasks = await TaskHistoryAPI.active(ids, controller.signal)
-      if (disposed || revision !== requestRevision) {
-        return
-      }
-      activeTasks.value = tasks
-      taskLoadError.value = ''
-      if (selectedTask.value) {
-        const target = selectedTask.value
-        const selected = Object.values(tasks).flat().find(task => task.kind === target.kind && task.id === target.id)
-          ?? await TaskHistoryAPI.detail('administration', target, controller.signal)
-        if (!disposed && revision === requestRevision && selectedTask.value?.id === target.id && selectedTask.value.kind === target.kind) {
-          selectedTask.value = selected
-        }
-      }
-    } catch (value) {
-      if (!disposed && revision === requestRevision) {
-        taskLoadError.value = message(value)
-      }
-    }
+    await refreshTasks()
   } catch (value) {
     if (!disposed && revision === requestRevision) {
       loadError.value = message(value)
@@ -351,6 +349,37 @@ async function refresh(): Promise<void> {
   } finally {
     if (!disposed && revision === requestRevision) {
       loading.value = false
+    }
+  }
+}
+
+async function refreshTasks(): Promise<void> {
+  const request = ++taskRequest
+  const signal = controller?.signal
+  const current = () => !disposed && !signal?.aborted && request === taskRequest
+  const ids = workers.value.map(worker => worker.id)
+  taskLoadError.value = ''
+  if (!ids.length) {
+    activeTasks.value = {}
+    return
+  }
+  try {
+    const tasks = await TaskHistoryAPI.active(ids, signal)
+    if (!current()) {
+      return
+    }
+    activeTasks.value = Object.fromEntries(ids.map(id => [id, tasks[id] ?? []]))
+    if (selectedTask.value) {
+      const target = selectedTask.value
+      const selected = Object.values(tasks).flat().find(task => task.kind === target.kind && task.id === target.id)
+        ?? await TaskHistoryAPI.detail('administration', target, signal)
+      if (current() && selectedTask.value?.id === target.id && selectedTask.value.kind === target.kind) {
+        selectedTask.value = selected
+      }
+    }
+  } catch (value) {
+    if (current()) {
+      taskLoadError.value = message(value)
     }
   }
 }

@@ -1,88 +1,71 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { START_LOCATION, createRouter, createWebHistory, type RouteRecordRaw, type Router, type RouterHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { PERMISSIONS } from '@/models/auth'
 import { keepSharePassword } from '@/utilities/sharePassword'
-import { canAccessRoute } from './access'
+import { refreshRouteSession, sessionRedirect } from './access'
+import { routePage } from './routePage'
 
-const router = createRouter({
-  history: createWebHistory(),
-  routes: [
-    { path: '/setup', component: () => import('@/views/SetupView.vue'), meta: { public: true } },
-    { path: '/login', component: () => import('@/views/LoginView.vue'), meta: { public: true } },
-    { path: '/forgot-password', component: () => import('@/views/ForgotPasswordView.vue'), meta: { public: true } },
-    { path: '/reset-password', component: () => import('@/views/ResetPasswordView.vue'), meta: { public: true } },
-    { path: '/register', component: () => import('@/views/RegisterView.vue'), meta: { public: true } },
-    { path: '/oauth/callback/:providerId', component: () => import('@/views/OAuthCallbackView.vue'), meta: { public: true } },
-    { path: '/access', component: () => import('@/views/AccessView.vue'), meta: { public: true } },
-    { path: '/', component: () => import('@/views/LibraryView.vue'), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library' }] } },
-    { path: '/streamers/:id', component: () => import('@/views/StreamerView.vue'), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library', to: '/' }, { titleKey: 'shell.nav.streamerRecordings' }] } },
-    { path: '/sessions/:id', component: () => import('@/views/SessionView.vue'), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library', to: '/' }, { titleKey: 'shell.nav.playRecording' }] } },
-    { path: '/clips', component: () => import('@/views/ClipsView.vue'), meta: { breadcrumbs: [{ titleKey: 'shell.nav.clips' }] } },
-    { path: '/shares/clips/:id/:token', name: 'shared-clip', component: () => import('@/views/ClipShareView.vue'), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.sharedClip' }] } },
-    { path: '/users/:userId', name: 'user-profile', component: () => import('@/views/UserProfileView.vue'), meta: { breadcrumbs: [{ titleKey: 'shell.nav.userProfile' }] } },
-    { path: '/jobs', component: () => import('@/views/JobsView.vue'), meta: { breadcrumbs: [{ titleKey: 'shell.nav.jobs' }] } },
-    { path: '/trash', component: () => import('@/views/TrashView.vue'), meta: { breadcrumbs: [{ titleKey: 'shell.nav.trash' }] } },
-    { path: '/analytics', component: () => import('@/views/AnalyticsView.vue'), meta: { permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.viewAnalytics], breadcrumbs: [{ titleKey: 'shell.nav.analytics' }] } },
-    { path: '/operations-analytics', component: () => import('@/views/OperationsAnalyticsView.vue'), meta: { permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.viewOperationsAnalytics], breadcrumbs: [{ titleKey: 'shell.nav.operationsAnalytics' }] } },
-    { path: '/account', component: () => import('@/views/AccountView.vue'), meta: { breadcrumbs: [{ titleKey: 'shell.nav.account' }] } },
-    { path: '/admin/targets', component: () => import('@/views/TargetsView.vue'), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.targets' }] } },
-    { path: '/admin/accounts', component: () => import('@/views/AccountsView.vue'), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.accounts' }] } },
-    { path: '/admin/users', component: () => import('@/views/UsersView.vue'), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.users' }] } },
-    { path: '/admin/clips', component: () => import('@/views/ClipManagementView.vue'), meta: { permissions: [PERMISSIONS.manageClips], breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.clipManagement' }] } },
-    { path: '/admin/trash', component: () => import('@/views/TrashView.vue'), props: { management: true }, meta: { anyPermission: [PERMISSIONS.manageClips, PERMISSIONS.manageRecordings, PERMISSIONS.purgeRecordings], breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.trashManagement' }] } },
-    { path: '/admin/storage', component: () => import('@/views/StorageView.vue'), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.storage' }] } },
-    { path: '/admin/workers', component: () => import('@/views/WorkersView.vue'), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.workers' }] } },
-    { path: '/admin/worker-tasks', component: () => import('@/views/WorkerTasksView.vue'), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.workerTasks' }] } },
-    { path: '/admin/server-logs', component: () => import('@/views/ServerLogsView.vue'), meta: { admin: true, fillViewport: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.serverLogs' }] } },
-    { path: '/admin/settings', component: () => import('@/views/SettingsView.vue'), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.settings' }] } },
-    { path: '/:pathMatch(.*)*', redirect: '/' },
-  ],
-  scrollBehavior: () => ({ top: 0 }),
-})
+const applicationRoutes: RouteRecordRaw[] = [
+  { path: '/setup', component: routePage(() => import('@/views/SetupView.vue')), meta: { public: true, titleKey: 'views.setup.title' } },
+  { path: '/login', component: routePage(() => import('@/views/LoginView.vue')), meta: { public: true, titleKey: 'views.login.title' } },
+  { path: '/forgot-password', component: routePage(() => import('@/views/ForgotPasswordView.vue')), meta: { public: true, titleKey: 'passwordReset.forgot' } },
+  { path: '/reset-password', component: routePage(() => import('@/views/ResetPasswordView.vue')), meta: { public: true, titleKey: 'passwordReset.title' } },
+  { path: '/register', component: routePage(() => import('@/views/RegisterView.vue')), meta: { public: true, titleKey: 'views.register.title' } },
+  { path: '/oauth/callback/:providerId', component: routePage(() => import('@/views/OAuthCallbackView.vue')), meta: { public: true, titleKey: 'views.oauth.signingIn' } },
+  { path: '/access', component: routePage(() => import('@/views/AccessView.vue')), meta: { public: true } },
+  { path: '/', component: routePage(() => import('@/views/LibraryView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library' }] } },
+  { path: '/streamers/:id', component: routePage(() => import('@/views/StreamerView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library', to: '/' }, { titleKey: 'shell.nav.streamerRecordings' }] } },
+  { path: '/sessions/:id', component: routePage(() => import('@/views/SessionView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library', to: '/' }, { titleKey: 'shell.nav.playRecording' }] } },
+  { path: '/clips', component: routePage(() => import('@/views/ClipsView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.clips' }] } },
+  { path: '/shares/clips/:id/:token', name: 'shared-clip', component: routePage(() => import('@/views/ClipShareView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.sharedClip' }] } },
+  { path: '/users/:userId', name: 'user-profile', component: routePage(() => import('@/views/UserProfileView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.userProfile' }] } },
+  { path: '/jobs', component: routePage(() => import('@/views/JobsView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.jobs' }] } },
+  { path: '/trash', component: routePage(() => import('@/views/TrashView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.trash' }] } },
+  { path: '/analytics', component: routePage(() => import('@/views/AnalyticsView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.viewAnalytics], breadcrumbs: [{ titleKey: 'shell.nav.analytics' }] } },
+  { path: '/operations-analytics', component: routePage(() => import('@/views/OperationsAnalyticsView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.viewOperationsAnalytics], breadcrumbs: [{ titleKey: 'shell.nav.operationsAnalytics' }] } },
+  { path: '/account', component: routePage(() => import('@/views/AccountView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.account' }] } },
+  { path: '/admin/targets', component: routePage(() => import('@/views/TargetsView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.targets' }] } },
+  { path: '/admin/accounts', component: routePage(() => import('@/views/AccountsView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.accounts' }] } },
+  { path: '/admin/users', component: routePage(() => import('@/views/UsersView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.users' }] } },
+  { path: '/admin/clips', component: routePage(() => import('@/views/ClipManagementView.vue')), meta: { permissions: [PERMISSIONS.manageClips], breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.clipManagement' }] } },
+  { path: '/admin/trash', component: routePage(() => import('@/views/TrashView.vue')), props: { management: true }, meta: { anyPermission: [PERMISSIONS.manageClips, PERMISSIONS.manageRecordings, PERMISSIONS.purgeRecordings], breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.trashManagement' }] } },
+  { path: '/admin/storage', component: routePage(() => import('@/views/StorageView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.storage' }] } },
+  { path: '/admin/workers', component: routePage(() => import('@/views/WorkersView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.workers' }] } },
+  { path: '/admin/worker-tasks', component: routePage(() => import('@/views/WorkerTasksView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.workerTasks' }] } },
+  { path: '/admin/server-logs', component: routePage(() => import('@/views/ServerLogsView.vue')), meta: { admin: true, fillViewport: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.serverLogs' }] } },
+  { path: '/admin/settings', component: routePage(() => import('@/views/SettingsView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.settings' }] } },
+  { path: '/:pathMatch(.*)*', redirect: '/' },
+]
 
-router.beforeEach(async to =>
+export function createAppRouter(history: RouterHistory = createWebHistory(), routes = applicationRoutes): Router
 {
-  if (to.name === 'shared-clip' && 'pwd' in to.query)
-  {
-    const { pwd, ...query } = to.query
-    keepSharePassword(to.path, pwd)
-    const target = { path: to.path, query, hash: to.hash, replace: true }
-    if (window.location.pathname === to.path && new URLSearchParams(window.location.search).has('pwd'))
-    {
-      window.history.replaceState(window.history.state, '', router.resolve(target).href)
-    }
-    return target
-  }
-  const auth = useAuthStore()
-  await auth.bootstrap()
-  if (auth.user)
-  {
-    await auth.refresh()
-  }
-  if (!auth.installed && to.path !== '/setup')
-  {
-    return '/setup'
-  }
-  if (auth.installed && to.path === '/setup')
-  {
-    return auth.hasAccess ? auth.homePath : '/login'
-  }
-  if (!to.meta.public && !auth.user)
-  {
-    return { path: '/login', query: { returnTo: to.fullPath } }
-  }
-  if (!to.meta.public && !auth.hasAccess)
-  {
-    return '/access'
-  }
-  if (!canAccessRoute(to.meta, auth))
-  {
-    return auth.homePath
-  }
-  if (to.path === '/login' && auth.user)
-  {
-    return auth.hasAccess ? auth.homePath : '/access'
-  }
-})
+  const router = createRouter({ history, routes, scrollBehavior: () => ({ top: 0 }) })
 
-export default router
+  router.beforeEach(async to =>
+  {
+    if (to.name === 'shared-clip' && 'pwd' in to.query)
+    {
+      const { pwd, ...query } = to.query
+      keepSharePassword(to.path, pwd)
+      const target = { path: to.path, query, hash: to.hash, replace: true }
+      if (window.location.pathname === to.path && new URLSearchParams(window.location.search).has('pwd'))
+      {
+        window.history.replaceState(window.history.state, '', router.resolve(target).href)
+      }
+      return target
+    }
+    const auth = useAuthStore()
+    if (!auth.ready) { await auth.bootstrap() }
+    return sessionRedirect(to, auth)
+  })
+
+  router.afterEach((to, from, failure) =>
+  {
+    if (failure || from === START_LOCATION || to.path === from.path || to.meta.public) { return }
+    const auth = useAuthStore()
+    if (auth.user) { void refreshRouteSession(router, auth) }
+  })
+  return router
+}
+
+export default createAppRouter()

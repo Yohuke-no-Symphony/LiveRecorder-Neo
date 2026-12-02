@@ -20,8 +20,8 @@ const selectedAccounts = accounts.map(account => ({ ...account, isDefault: accou
 const waiting: BilibiliLoginSession = { sessionId: 'qr-session', status: 'Waiting' }
 const stubs = {
   PageHeader: container, EmptyState: true, BilibiliAccountCard: true, ConfirmDialog: true,
-  VProgressCircular: true, VIcon: true, VTabs: tabs, VTab: container, CaptchaChallenge: true,
-  VAlert: { template: '<div role="alert"><slot /></div>' },
+  VProgressCircular: true, VSkeletonLoader: true, VIcon: true, VTabs: tabs, VTab: container, CaptchaChallenge: true,
+  VAlert: { template: '<div role="alert"><slot /><slot name="append" /></div>' },
   VDialog: { props: ['modelValue'], emits: ['update:modelValue'], template: '<div v-if="modelValue" role="dialog"><slot /></div>' },
   ContentCard: { props: ['title'], template: '<section><h2>{{ title }}</h2><slot /><slot name="actions" /></section>' },
   VBtn: { props: ['disabled', 'loading', 'type'], template: '<button :type="type" :disabled="disabled || loading"><slot /></button>' },
@@ -68,6 +68,27 @@ function button(wrapper: VueWrapper, title: string)
 
 describe('默认采集账号与定向重新登录', () =>
 {
+  it('未收到账号列表时显示同款账号卡占位，重试取得空列表后轮询保留空态', async () =>
+  {
+    let fail!: (cause: Error) => void
+    vi.mocked(AuthAPI.bilibiliAccounts).mockReturnValueOnce(new Promise((_, reject) => { fail = reject })).mockResolvedValueOnce([])
+    const wrapper = await openAccounts()
+    expect(wrapper.find('[role="status"][aria-busy="true"] .accounts-grid').exists()).toBe(true)
+    expect(wrapper.findAllComponents(BilibiliAccountCard)).toHaveLength(3)
+    expect(wrapper.find('empty-state-stub').exists()).toBe(false)
+    fail(new Error('读取账号失败'))
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('读取账号失败')
+    expect(wrapper.find('empty-state-stub').exists()).toBe(false)
+    await button(wrapper, '重试').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('empty-state-stub').exists()).toBe(true)
+    vi.mocked(AuthAPI.bilibiliAccounts).mockReturnValueOnce(new Promise(() => {}))
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(wrapper.find('empty-state-stub').exists()).toBe(true)
+    expect(wrapper.find('.content-loading').exists()).toBe(false)
+  })
+
   it('设置默认使用接口返回的列表，不额外 GET，回退提示随结果消失', async () =>
   {
     const wrapper = await openAccounts()

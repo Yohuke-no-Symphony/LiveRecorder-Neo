@@ -1,5 +1,5 @@
 <template>
-  <v-table class="task-table" density="compact">
+  <v-table class="task-table" density="compact" :aria-busy="initialLoading" :aria-label="initialLoading ? t('taskHistory.loading') : undefined">
     <thead>
     <tr>
       <th>{{ t('taskHistory.status') }}</th>
@@ -9,7 +9,16 @@
       <th class="task-actions-heading">{{ t('taskHistory.actions') }}</th>
     </tr>
     </thead>
-    <tbody>
+    <tbody v-if="initialLoading" aria-hidden="true">
+      <tr v-for="row in 4" :key="row">
+        <td class="task-status"><SkeletonBlock width="4em" height="24px" rounded="12px"/><div class="task-time"><SkeletonBlock width="7em"/></div></td>
+        <td class="task-description"><SkeletonBlock width="76%"/><div class="task-badges"><SkeletonBlock width="6em" height="20px" rounded="10px"/></div></td>
+        <td class="task-creator"><div class="task-person"><SkeletonBlock width="26px" height="26px" rounded="50%"/><SkeletonBlock width="4em"/></div></td>
+        <td class="task-stage-cell"><SkeletonBlock width="65%" height="6px"/></td>
+        <td class="task-actions"><div class="action-buttons"><SkeletonBlock width="32px" height="32px" rounded="50%"/></div></td>
+      </tr>
+    </tbody>
+    <tbody v-else>
     <tr v-for="task in items" :key="taskKey(task)" :data-job-id="task.id" :data-job-kind="task.kind">
       <td class="task-status">
         <v-chip v-if="task.recordingUploadAbandonmentState" size="small"
@@ -77,10 +86,11 @@ import type {TaskSummary} from '@/models/taskHistory'
 import {taskKey, taskTypeLabel} from '@/utilities/taskHistory'
 import {formatDate, formatDuration} from '@/utilities/format'
 import StatusChip from '@/components/common/StatusChip.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import UserIdentityLink from '@/components/common/UserIdentityLink.vue'
 import TaskStages from './TaskStages.vue'
 
-const props = defineProps<{ items: TaskSummary[]; actionKey?: string; administration: boolean }>()
+const props = defineProps<{ items: TaskSummary[]; actionKey?: string; administration: boolean; initialLoading?: boolean }>()
 const emit = defineEmits<{
   stage: [task: TaskSummary, id: string];
   action: [task: TaskSummary, action: 'cancel' | 'retry'];

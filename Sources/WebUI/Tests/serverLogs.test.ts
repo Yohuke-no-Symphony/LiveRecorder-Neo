@@ -43,7 +43,7 @@ function openPage(): VueWrapper
         ContentCard: { template: '<section><slot /></section>' },
         VAlert: { template: '<div role="alert"><slot /></div>' },
         VBtn: { template: '<button type="button"><slot /></button>' },
-        VProgressLinear: true,
+        VSkeletonLoader: true,
         VSpacer: true,
         VTextField: {
           props: ['modelValue', 'label'],
@@ -88,6 +88,31 @@ async function advance(milliseconds: number): Promise<void>
 
 describe('管理员服务器日志', () =>
 {
+  it('首批日志在真实视口内占位，已确认的空日志在下一轮读取时保留', async () =>
+  {
+    const first = delayedResponse()
+    const next = delayedResponse()
+    fetchLogs.mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise)
+    const page = openPage()
+    await nextTick()
+    const viewport = page.get('[role="log"]')
+    expect(viewport.attributes('aria-busy')).toBe('true')
+    expect(viewport.findAll('.log-record .log-metadata')).toHaveLength(4)
+    expect(viewport.findAll('.log-record .log-message')).toHaveLength(4)
+    expect(viewport.find('[data-log-id]').exists()).toBe(false)
+    expect(viewport.text()).not.toContain(i18n.global.t('transcoding.logEmpty'))
+    first.resolve(response([], 'stream:0'))
+    await flushPromises()
+    expect(viewport.text()).toContain(i18n.global.t('transcoding.logEmpty'))
+    await advance(3000)
+    expect(viewport.attributes('aria-busy')).toBe('false')
+    expect(viewport.find('.log-record').exists()).toBe(false)
+    expect(viewport.text()).toContain(i18n.global.t('transcoding.logEmpty'))
+    next.resolve(response([entry(1)], 'stream:1'))
+    await flushPromises()
+    expect(viewport.get('.log-record').attributes('data-log-id')).toBe('1')
+  })
+
   it('使用会话和游标串行补读，并在三种语言下将消息渲染为纯文本', async () =>
   {
     const pending = delayedResponse()

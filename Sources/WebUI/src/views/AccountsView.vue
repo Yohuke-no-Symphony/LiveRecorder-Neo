@@ -3,14 +3,18 @@
     <v-btn color="primary" prepend-icon="mdi-plus" @click="openLogin()">{{ t('views.accounts.add') }}</v-btn>
   </PageHeader>
   <v-alert v-if="error" type="error" class="mb-6">{{ error }}</v-alert>
+  <ContentLoadError v-if="loadError" :message="loadError" class="mb-6" @retry="loadAccounts"/>
   <v-alert v-if="fallbackAccount" type="info" class="mb-6">{{ t('accountManagement.fallback', { name:
     fallbackAccount.userName }) }}
   </v-alert>
-  <div v-if="accounts.length" class="accounts-grid">
+  <ContentLoading v-if="!accounts && !loadError">
+    <div class="accounts-grid"><BilibiliAccountCard v-for="index in 3" :key="index"/></div>
+  </ContentLoading>
+  <div v-else-if="accounts?.length" class="accounts-grid">
     <BilibiliAccountCard v-for="account in accounts" :key="account.id" :account="account" :busy="busy"
                          @remove="selected = $event" @relogin="openLogin($event)" @set-default="setDefault"/>
   </div>
-  <EmptyState v-else-if="!busy" :title="t('views.accounts.empty')" icon="mdi-account-box-outline">
+  <EmptyState v-else-if="accounts" :title="t('views.accounts.empty')" icon="mdi-account-box-outline">
     <v-btn color="primary" @click="openLogin()">{{ t('views.accounts.add') }}</v-btn>
   </EmptyState>
   <v-dialog v-model="loginOpen" max-width="440" :aria-label="loginTitle">
@@ -77,6 +81,8 @@
 <script setup lang="ts">
 import {useI18n} from 'vue-i18n'
 import ContentCard from '@/components/common/ContentCard.vue'
+import ContentLoading from '@/components/common/ContentLoading.vue'
+import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import QRCode from 'qrcode'
 import {computed, onBeforeUnmount, ref, watch} from 'vue'
 import {AuthAPI} from '@/apis/AuthAPI'
@@ -91,7 +97,7 @@ import BilibiliAccountCard from '@/components/accounts/BilibiliAccountCard.vue'
 
 const {t} = useI18n()
 
-const accounts = ref<BilibiliAccount[]>([])
+const accounts = ref<BilibiliAccount[]>()
 const selected = ref<BilibiliAccount>()
 const loginTarget = ref<BilibiliAccount>()
 const loginOpen = ref(false)
@@ -102,13 +108,14 @@ const countryCode = ref('86')
 const phone = ref('')
 const smsCode = ref('')
 const {busy, error, run} = useAction()
+const {error: loadError, run: runLoad} = useAction()
 const loginBusy = ref(false)
 const loginError = ref('')
 let qrTimer: ReturnType<typeof setTimeout> | undefined
 let loginGeneration = 0
 let accountsGeneration = 0
 const loginTitle = computed(() => t(loginTarget.value ? 'accountManagement.reloginTitle' : 'views.accounts.addBilibili'))
-const fallbackAccount = computed(() => accounts.value.some(account => account.isDefault) ? accounts.value.find(account => account.isEffectiveDefault && !account.isDefault) : undefined)
+const fallbackAccount = computed(() => accounts.value?.some(account => account.isDefault) ? accounts.value.find(account => account.isEffectiveDefault && !account.isDefault) : undefined)
 const statusLabels = computed<Record<string, string>>(() => ({
   Waiting: t('views.accounts.waiting'),
   Scanned: t('views.accounts.scanned'),
@@ -120,15 +127,24 @@ const statusLabels = computed<Record<string, string>>(() => ({
   Failed: t('views.accounts.failed')
 }))
 const loginStatusLabel = computed(() => statusLabels.value[loginSession.value?.status ?? 'Waiting'] || loginSession.value?.message)
-usePolling(async () => {
-  await run(() => refreshAccounts())
-}, 30000)
+usePolling(loadAccounts, 30000)
+
+function loadAccounts(): Promise<unknown> {
+  return runLoad(() => refreshAccounts())
+}
 
 async function refreshAccounts(isValid: () => boolean = () => true): Promise<void> {
   const operation = ++accountsGeneration
-  const result = await AuthAPI.bilibiliAccounts()
-  if (operation === accountsGeneration && isValid()) {
-    accounts.value = result
+  try {
+    const result = await AuthAPI.bilibiliAccounts()
+    if (operation === accountsGeneration && isValid()) {
+      accounts.value = result
+      loadError.value = ''
+    }
+  } catch (value) {
+    if (operation === accountsGeneration && isValid()) {
+      throw value
+    }
   }
 }
 
@@ -279,6 +295,7 @@ async function setDefault(accountId: string | null): Promise<void> {
     const updated = await AuthAPI.setDefaultBilibiliAccount(accountId)
     accountsGeneration++
     accounts.value = updated
+    loadError.value = ''
   })
 }
 

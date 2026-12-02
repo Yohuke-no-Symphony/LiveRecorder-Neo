@@ -25,7 +25,7 @@ import OperationsRoomCombinations from '../src/components/operationsAnalytics/Op
 import OperationsUserRankings from '../src/components/operationsAnalytics/OperationsUserRankings.vue'
 import OperationsUserReport from '../src/components/operationsAnalytics/OperationsUserReport.vue'
 import OperationsValueFlow from '../src/components/operationsAnalytics/OperationsValueFlow.vue'
-import type { OperationsAnalyticsHistoryItem, OperationsAnalyticsMetrics, OperationsAnalyticsRankingPage, OperationsAnalyticsReport,
+import type { OperationsAnalyticsHistoryItem, OperationsAnalyticsHistoryPage, OperationsAnalyticsMetrics, OperationsAnalyticsRankingPage, OperationsAnalyticsReport,
   OperationsAnalyticsReportStatus, OperationsAnalyticsUserDetail, OperationsAnalyticsValueInsights } from '../src/models/operationsAnalytics'
 import { defaultOperationsAnalyticsParameters } from '../src/models/operationsAnalyticsParameters'
 import type { OperationsAiStatus } from '../src/models/operationsAi'
@@ -106,7 +106,7 @@ const preferencesDialog = defineComponent({
 const viewStubs = {
   VAutocomplete: rooms, VSelect: rooms, VTextField: textInput, VDialog: preferencesDialog, VCardText: container,
   VDateInput: dateInput, VListItem: roomAction, VBtn: button, VCard: container, VAlert: container,
-  VProgressLinear: true, VProgressCircular: true, VIcon: true, VDivider: true, VChip: container,
+  VSkeletonLoader: true, VProgressLinear: true, VProgressCircular: true, VIcon: true, VDivider: true, VChip: container,
   VCheckboxBtn: true, VFooter: true, VTabs: container, VTab: button,
   UserAvatar: true, ConfirmDialog: true, OperationsReportChat: true,
 }
@@ -565,6 +565,33 @@ describe('运营分析报表', () =>
     expect(form.get<HTMLInputElement>('input[aria-label="B 站 UID"]').element.value).toBe(uid)
     expect(form.findAll('input[data-calendar-input]').map(field => (field.element as HTMLInputElement).value)).toEqual([scope.startDate, scope.endDate])
     expect([...form.get<HTMLSelectElement>('select[multiple]').element.selectedOptions].map(option => option.value)).toEqual(scope.roomIds)
+  })
+
+  it('运营历史首屏按历史条目占位，已确认空列表在刷新期间保留', async () =>
+  {
+    const first = deferred<OperationsAnalyticsHistoryPage>()
+    const reload = deferred<OperationsAnalyticsHistoryPage>()
+    api.history.mockReturnValueOnce(first.promise).mockReturnValueOnce(reload.promise)
+    const wrapper = mount(OperationsHistoryList, { props: { roomIdentity: (id, room) => ({ name: room?.name ?? id }) },
+      global: { plugins: [i18n], stubs: viewStubs } })
+    mounted.push(wrapper)
+    await flushPromises()
+    const skeleton = wrapper.get('[role="status"] .history-list')
+    expect(skeleton.findAll('.history-entry')).toHaveLength(3)
+    expect(skeleton.find('.history-entry-range').exists()).toBe(true)
+    expect(skeleton.find('.operations-room-badge').exists()).toBe(true)
+    expect(skeleton.find('.history-entry-meta').exists()).toBe(true)
+    expect(skeleton.find('button').exists()).toBe(false)
+    first.resolve(noHistory)
+    await flushPromises()
+    const empty = i18n.global.t('operationsAnalytics.history.empty')
+    expect(wrapper.text()).toContain(empty)
+    await wrapper.get(`button[aria-label="${i18n.global.t('replay.refresh')}"]`).trigger('click')
+    expect(wrapper.text()).toContain(empty)
+    expect(wrapper.find('.content-loading').exists()).toBe(false)
+    reload.resolve({ ...noHistory, items: [historyItem], total: 1 })
+    await flushPromises()
+    expect(wrapper.get('.history-entry-open').text()).toContain('月光电台')
   })
 
   it('确认后删除历史快照并刷新列表', async () =>

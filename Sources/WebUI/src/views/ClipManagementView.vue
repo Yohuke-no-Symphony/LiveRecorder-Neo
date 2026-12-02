@@ -9,8 +9,21 @@
         t('views.common.refresh') }}
       </v-btn>
     </PageHeader>
-    <v-alert v-if="loadError" class="mb-6" type="error">{{ loadError }}</v-alert>
-    <v-card>
+    <ContentLoadError v-if="loadError" class="mb-6" :message="loadError" @retry="load"/>
+    <DataTableLoading v-else-if="total === undefined" :headers="headers" selection :label="t('shell.nav.clipManagement')">
+      <template #ownerDisplayName>
+        <div class="d-flex align-center ga-2">
+          <SkeletonBlock width="26px" height="26px" rounded="50%"/>
+          <SkeletonBlock width="4em"/>
+        </div>
+      </template>
+      <template #actions>
+        <div class="action-buttons">
+          <SkeletonBlock v-for="action in 4" :key="action" width="40px" height="40px" rounded="50%"/>
+        </div>
+      </template>
+    </DataTableLoading>
+    <v-card v-if="total !== undefined">
       <v-data-table-server
         v-model="selected"
         v-model:page="page"
@@ -20,10 +33,8 @@
         :items="items"
         :items-length="total"
         :items-per-page-options="[25, 50, 100]"
-        :loading="loading"
         :no-data-text="t('views.clips.empty')"
         :aria-label="t('shell.nav.clipManagement')"
-        :hide-no-data="!!loadError"
         item-value="id"
         select-strategy="page"
         must-sort
@@ -85,6 +96,9 @@ import {useI18n} from 'vue-i18n'
 import {MediaAPI} from '@/apis/MediaAPI'
 import ClipShareDialog from '@/components/clips/ClipShareDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import DataTableLoading from '@/components/common/DataTableLoading.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
+import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import UserIdentityLink from '@/components/common/UserIdentityLink.vue'
 import ClipPreviewDialog from '@/components/player/ClipPreviewDialog.vue'
@@ -99,7 +113,7 @@ const page = ref(1)
 const pageSize = ref(25)
 const sortBy = ref<readonly { key: string; order?: 'asc' | 'desc' | boolean }[]>([{key: 'createdAtUtc', order: 'desc'}])
 const items = ref<ManagedClip[]>([])
-const total = ref(0)
+const total = ref<number>()
 const selected = ref<string[]>([])
 const loading = ref(false)
 const loadError = ref('')
@@ -194,8 +208,9 @@ async function trash(): Promise<void> {
 
 watch([page, pageSize, sortBy, () => auth.canManageClips], () => {
   selected.value = []
-  items.value = []
   if (!auth.canManageClips) {
+    items.value = []
+    total.value = undefined
     pendingTrash.value = undefined
     previewClip.value = undefined
     sharingClip.value = undefined

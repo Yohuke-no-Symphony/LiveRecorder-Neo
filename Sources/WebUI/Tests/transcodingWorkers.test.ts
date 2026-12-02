@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import TranscodingWorkersPanel from '../src/components/common/TranscodingWorkersPanel.vue'
 import StatusChip from '../src/components/common/StatusChip.vue'
@@ -21,15 +22,18 @@ const stubs = {
   VTextField: field, VTextarea: field, VSelect: field,
   VSwitch: { props: ['modelValue', 'label', 'disabled'], emits: ['update:modelValue'], template: '<input type="checkbox" :aria-label="label" :checked="modelValue" :disabled="disabled" @change="$emit(\'update:modelValue\', $event.target.checked)" />' },
   VDialog: { props: ['modelValue'], template: '<div v-if="modelValue" role="dialog"><slot /></div>' },
-  VAlert: { template: '<div role="alert"><slot /></div>' }, VSpacer: true, VIcon: true, VProgressLinear: true, VProgressCircular: true, VChip: { template: '<span><slot /></span>' },
+  VAlert: { template: '<div role="alert"><slot /><slot name="append" /></div>' }, VSpacer: true, VIcon: true,
+  VSkeletonLoader: true, VProgressLinear: true, VProgressCircular: true, VChip: { template: '<span><slot /></span>' },
 }
 const mounted: VueWrapper[] = []
 let worker: TranscodingWorker
 let pinia: Pinia
+let router: Router
 
 async function open(kind?: WorkerKind): Promise<VueWrapper>
 {
-  const wrapper = mount(TranscodingWorkersPanel, { props: { kind }, attachTo: document.body, global: { plugins: [pinia, i18n], stubs } })
+  await router.push('/admin/workers')
+  const wrapper = mount(TranscodingWorkersPanel, { props: { kind }, attachTo: document.body, global: { plugins: [pinia, i18n, router], stubs } })
   mounted.push(wrapper)
   await flushPromises()
   return wrapper
@@ -45,6 +49,7 @@ beforeEach(() =>
   vi.resetAllMocks()
   vi.useFakeTimers()
   pinia = createPinia(); setActivePinia(pinia)
+  router = createRouter({ history: createMemoryHistory(), routes: [{path: '/:pathMatch(.*)*', component: {template: '<div/>'}}] })
   i18n.global.locale.value = 'zh-CN'
   worker = { id: 'node-1', name: '本地 Worker', enabled: true, configuration: defaultWorkerConfiguration(), configurationRevision: 4, appliedConfigurationRevision: 3, configurationError: null, capabilities: { operatingSystem: 'Darwin', architecture: 'Arm64', toolVersion: '7', encoders: [{ encoder: 'h264_videotoolbox', deviceId: null, available: true }] }, telemetry: { cpuPercent: null, cpuThreadBudget: 4, runningGpu: 1, runningCpu: 0, freeBytes: 1024 ** 3 }, lastSeenAtUtc: new Date().toISOString() }
   vi.mocked(TranscodingAPI.workers).mockResolvedValue([worker])
@@ -142,11 +147,61 @@ describe('Worker管理', () =>
     expect(TaskHistoryAPI.active).toHaveBeenCalledWith(['node-1', 'node-2'], expect.any(AbortSignal))
     expect(wrapper.findAll('.worker-row')[0]!.findAll('[data-task-id]')).toHaveLength(3)
     expect(wrapper.findAll('.worker-row')[1]!.findAll('[data-task-id]')).toHaveLength(1)
-    expect(wrapper.get('a[href="/admin/worker-tasks?workerId=node-1&state=active"]').text()).toContain('查看全部')
+    const allTasks = wrapper.get('a[href="/admin/worker-tasks?workerId=node-1&state=active"]')
+    expect(allTasks.text()).toContain('查看全部')
     expect(wrapper.text()).not.toContain('80 FPS')
     await wrapper.get('[data-task-id="1"] [data-stage-id="Encoding"]').trigger('click')
     expect(wrapper.get('[role="dialog"]').text()).toContain('80 FPS')
     expect(wrapper.get('[role="dialog"]').text()).toContain('编码')
+    let modifiedClickHandled = true
+    allTasks.element.addEventListener('click', event =>
+    {
+      modifiedClickHandled = event.defaultPrevented
+      event.preventDefault()
+    }, { once: true })
+    await allTasks.trigger('click', { ctrlKey: true })
+    expect(modifiedClickHandled).toBe(false)
+    expect(router.currentRoute.value.path).toBe('/admin/workers')
+    await allTasks.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/admin/worker-tasks?workerId=node-1&state=active')
+  })
+
+  it('Worker 首次加载展示节点轮廓，确认空列表后轮询保留空态', async () =>
+  {
+    let finish!: (workers: TranscodingWorker[]) => void
+    vi.mocked(TranscodingAPI.workers).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = await open()
+    expect(wrapper.find('[role="status"][aria-busy="true"] .worker-row').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain(i18n.global.t('transcoding.noWorkers'))
+    finish([])
+    await flushPromises()
+    expect(wrapper.text()).toContain(i18n.global.t('transcoding.noWorkers'))
+
+    vi.mocked(TranscodingAPI.workers).mockReturnValueOnce(new Promise(() => {}))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(wrapper.text()).toContain(i18n.global.t('transcoding.noWorkers'))
+    expect(wrapper.find('.content-loading').exists()).toBe(false)
+  })
+
+  it('节点先显示，活动任务失败后只重新请求该区块', async () =>
+  {
+    let fail!: (cause: Error) => void
+    vi.mocked(TaskHistoryAPI.active).mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    const wrapper = await open()
+    expect(wrapper.get('.worker-row').text()).toContain(worker.name)
+    expect(wrapper.get('.worker-task-preview').attributes('aria-busy')).toBe('true')
+    expect(wrapper.text()).not.toContain(i18n.global.t('taskHistory.noActiveTasks'))
+    fail(new Error('活动任务读取失败'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('活动任务读取失败')
+    expect(wrapper.text()).not.toContain(i18n.global.t('taskHistory.noActiveTasks'))
+    await button(wrapper, '重试').trigger('click')
+    await flushPromises()
+    expect(TranscodingAPI.workers).toHaveBeenCalledTimes(1)
+    expect(TaskHistoryAPI.active).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.worker-task-preview').attributes('aria-busy')).toBe('false')
+    expect(wrapper.text()).toContain(i18n.global.t('taskHistory.noActiveTasks'))
   })
 
   it('卸载面板取消批量任务请求，迟到的活动任务不会重新显示', async () =>

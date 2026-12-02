@@ -6,9 +6,9 @@
                        @details="aiDetailsOpen = true" @generate-live-markers="generateMarkers"
                        @live-marker-details="markerDetailsOpen = true"/>
     <AnalyticsExportButton v-if="selectedId && auth.canViewAnalytics" :session-id="selectedId" :range="appliedRange"
-                           :duration-ms="durationMs" :disabled="busy || rangeBusy || !analytics"/>
-    <v-btn v-if="selectedId" variant="text" icon="mdi-refresh" :aria-label="t('replay.refresh')" :disabled="busy"
-           @click="loadSession(selectedId)"/>
+                           :duration-ms="durationMs" :disabled="busy || rangeBusy || !analytics || !selectedSession"/>
+    <v-btn v-if="selectedId" variant="text" icon="mdi-refresh" :aria-label="t('replay.refresh')" :loading="busy || detailLoading"
+           @click="refreshSession"/>
     <v-btn variant="outlined" prepend-icon="mdi-folder-play-outline" append-icon="mdi-chevron-down"
            class="session-selector" :loading="sessionLoading" :title="selectedSessionLabel"
            :aria-label="t('views.analytics.selectRecording')" aria-haspopup="dialog" @click="sessionPickerOpen = true">
@@ -22,76 +22,66 @@
   <AiAnalysisDetailsDialog v-if="selectedId" v-model="markerDetailsOpen" purpose="LiveMarkers" :status="markerStatus"
                            :loading="markerLoading" :busy="markerBusy" :error="markerError" :ended="sessionEnded"
                            :can-cancel="canCancelMarkers" @refresh="refreshMarkers" @cancel="cancelMarkers"/>
-  <v-alert v-if="error || sessionError || streamerError" type="error" class="mb-6">{{ error || sessionError ||
-    streamerError }}
-  </v-alert>
+  <ContentLoadError v-if="sessionError" :message="sessionError" @retry="loadLatestSession"/>
+  <ContentLoadError v-if="reportError" :message="reportError" @retry="loadReport"/>
+  <ContentLoadError v-if="detailError" :message="detailError" @retry="loadDetails"/>
+  <ContentLoadError v-if="streamerError" :message="streamerError" @retry="loadStreamers"/>
+  <ContentLoadError v-if="rangeError" :message="rangeError" @retry="selectRange(failedRange)"/>
   <v-snackbar :model-value="Boolean(pinSaveError)" color="error"
               @update:model-value="pinSaveError = $event ? pinSaveError : ''">{{ pinSaveError }}
   </v-snackbar>
-  <v-progress-linear v-if="busy" indeterminate color="primary" class="mb-6"/>
-  <div v-if="analytics && selectedId" class="analytics-layout"
+  <div v-if="selectedId || sessionLoading" class="analytics-layout" :class="{ 'analytics-loading': waitingForReport }"
        :style="{ '--analytics-controls-height': `${rangePinned ? controlsHeight : 0}px`, '--analytics-navigation-height': `${navigationHeight}px` }">
     <div ref="navigationElement" class="analytics-navigation">
-      <AnalyticsContents :key="`${selectedId}:contents`" :sections="sections"
+      <AnalyticsContents :key="`${selectedId}:contents`" :sections="sections" :inert="!selectedId || undefined"
                          :scroll-offset="(rangePinned ? controlsHeight : 0) + navigationHeight"/>
     </div>
     <div ref="controlsElement" class="analytics-controls" :class="{ 'is-pinned': rangePinned }">
-      <AnalyticsRangeToolbar v-model:pinned="rangePinned" :pin-saving="auth.analyticsPreferenceSaving"
+      <AnalyticsRangeToolbar v-if="selectedSession || detailLoading || waitingForReport" v-model:pinned="rangePinned"
+                             :loading="!selectedSession || !fullAnalytics"
+                             :pin-saving="auth.analyticsPreferenceSaving"
                              :range="selectedRange" :duration-ms="durationMs" :busy="rangeBusy" :report="fullAnalytics"
                              :timeline="timeline" :timeline-loading="timelineLoading" :timeline-error="timelineError"
                              @range="selectRange" @retry-timeline="refreshTimeline"/>
     </div>
-    <section id="analytics-overview" class="analytics-section" tabindex="-1"
+    <section id="analytics-overview" class="analytics-section" tabindex="-1" :aria-busy="waitingForReport"
              :aria-label="t('views.analytics.overview')">
-      <div class="analytics-stats summary-grid mb-6">
-        <v-card v-for="stat in stats" :key="stat.key" class="card-content" :data-stat="stat.key">
-          <div class="stat-heading d-flex align-center ga-2">
-            <div class="stat-label">{{ stat.label }}</div>
-            <v-tooltip v-if="stat.description" :text="stat.description" location="top">
-              <template #activator="{ props: tooltipProps }">
-                <v-btn v-bind="tooltipProps" icon="mdi-information-outline" size="x-small" variant="text"
-                       :aria-label="stat.description"/>
-              </template>
-            </v-tooltip>
-          </div>
-          <div class="stat-value mt-3">{{ stat.value }}</div>
-        </v-card>
-      </div>
-      <div v-if="analytics.online" class="d-flex flex-wrap ga-4 text-caption muted mb-6">
-        <span>{{ t('replay.coverage', { value: formatNumber(analytics.online.coverageRate, { style: 'percent', maximumFractionDigits: 1 }) }) }}</span>
-        <span>{{ t('replay.observed', { duration: formatDuration(analytics.online.observedMs) }) }}</span>
-      </div>
+      <span v-if="waitingForReport" class="d-sr-only" role="status">{{ t('core.loading') }}</span>
+      <AnalyticsOverview v-if="analytics || waitingForReport" :report="analytics"/>
     </section>
     <section id="analytics-relationships" class="analytics-section mb-6" tabindex="-1" :aria-label="t('replay.title')">
-      <ContentCard v-if="fullAnalytics">
-        <RelationshipCharts :key="selectedId" :report="fullAnalytics" :duration-ms="durationMs" :session-id="selectedId"
+      <ContentCard v-if="waitingForReport || (fullAnalytics && (selectedSession || detailLoading))"
+                   :aria-busy="!fullAnalytics || !selectedSession">
+        <span v-if="!fullAnalytics || !selectedSession" class="d-sr-only" role="status">{{ t('core.loading') }}</span>
+        <RelationshipCharts :key="selectedId" :report="selectedSession ? fullAnalytics : undefined"
+                            :duration-ms="durationMs" :session-id="selectedId"
                             :range="selectedRange" :topics="topics" @range="selectRange"/>
       </ContentCard>
     </section>
     <section id="analytics-ai" class="analytics-section mb-6" tabindex="-1" :aria-label="t('replay.aiTitle')">
-      <AiAnalysisPanel v-model:show-partial="showPartialAi" :session-id="selectedId" :result="aiResult"
+      <AiAnalysisPanel v-if="selectedId" v-model:show-partial="showPartialAi" :session-id="selectedId" :result="aiResult"
                        :result-stale="aiResultStale" :has-both-results="hasBothAiResults" :loading="aiLoading"
-                       @range="selectRange"/>
+                       :error="aiStatus ? undefined : aiError" @retry="refreshAi" @range="selectRange"/>
     </section>
     <section id="analytics-sources" class="analytics-section" tabindex="-1"
              :aria-label="t('views.analytics.amountSources')">
-      <h2 class="section-heading mb-4">{{ t('views.analytics.amountSources') }}</h2>
-      <div class="category-grid mb-6">
+      <h2 v-if="analytics" class="section-heading mb-4">{{ t('views.analytics.amountSources') }}</h2>
+      <div v-if="analytics" class="category-grid mb-6">
         <CategoryRevenueCard v-for="category in analytics.categories" :key="category.kind" :category="category"/>
       </div>
     </section>
     <section id="analytics-activity" class="analytics-section mb-6" tabindex="-1"
              :aria-label="t('views.analytics.activityTitle')">
-      <ContentCard>
+      <ContentCard v-if="analytics">
         <ActivityChart :key="selectedId" :buckets="analytics.buckets" :duration-ms="durationMs"/>
       </ContentCard>
     </section>
     <section id="analytics-distribution" class="analytics-section settings-grid mb-6" tabindex="-1"
              :aria-label="t('views.analytics.distributions')">
-      <ContentCard :title="t('views.analytics.revenueShare')">
+      <ContentCard v-if="analytics" :title="t('views.analytics.revenueShare')">
         <RevenueComposition :categories="analytics.categories"/>
       </ContentCard>
-      <ContentCard :title="t('views.analytics.messageDistribution')">
+      <ContentCard v-if="analytics" :title="t('views.analytics.messageDistribution')">
         <div v-for="item in distribution" :key="item.label" class="distribution-row"><span class="text-body-2">{{ item.label }}</span>
           <div class="distribution-track">
             <div :style="{ width: `${item.count / maxCount * 100}%` }" :class="`bg-${item.color}`"/>
@@ -105,20 +95,20 @@
     </section>
     <section id="analytics-translations" class="analytics-section mt-6" tabindex="-1"
              :aria-label="t('views.analytics.translationsTitle')">
-      <TranslationAnalytics :key="`${selectedId}:translations`" :report="analytics.translations"
+      <TranslationAnalytics v-if="analytics" :key="`${selectedId}:translations`" :report="analytics.translations"
                             :duration-ms="durationMs"/>
     </section>
     <section id="analytics-users" class="analytics-section mt-6" tabindex="-1"
              :aria-label="t('views.analytics.activeUsers')">
-      <UserRanking :key="`${selectedId}:ranking`" :rankings="analytics.userRankings"/>
+      <UserRanking v-if="analytics" :key="`${selectedId}:ranking`" :rankings="analytics.userRankings"/>
     </section>
     <section id="analytics-contributions" class="analytics-section mt-6" tabindex="-1"
              :aria-label="t('contributions.title')">
-      <AnalyticsContributions :key="`${selectedId}:contributions`" :session-id="selectedId" :duration-ms="durationMs"
+      <AnalyticsContributions v-if="selectedId" :key="`${selectedId}:contributions`" :session-id="selectedId" :duration-ms="durationMs"
                               :range="appliedRange"/>
     </section>
   </div>
-  <EmptyState v-else-if="!busy && !sessionLoading && !selectedId" :title="t('views.analytics.empty')"
+  <EmptyState v-else-if="!selectedId && !sessionLoading && !sessionError" :title="t('views.analytics.empty')"
               icon="mdi-chart-timeline-variant"/>
 </template>
 
@@ -129,15 +119,18 @@ import {computed, onMounted, onScopeDispose, ref, watch} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 import {MediaAPI} from '@/apis/MediaAPI'
 import {useAuthStore} from '@/stores/auth'
+import {useContentResource} from '@/composables/useContentResource'
 import {useAiAnalysis} from '@/composables/useAiAnalysis'
 import {useAiLiveMarkers} from '@/composables/useAiLiveMarkers'
 import {useSessionTimeline} from '@/composables/useSessionTimeline'
-import type {Analytics, BroadcastSession, Streamer} from '@/models/media'
-import {formatDate, formatDuration, formatMoney, formatNumber} from '@/utilities/format'
+import type {Analytics, BroadcastSession} from '@/models/media'
+import {formatDate, formatNumber} from '@/utilities/format'
 import type {AnalyticsRange} from '@/models/analyticsRange'
 import type {AnalyticsSection} from '@/models/analyticsSection'
 import {clampAnalyticsRange} from '@/components/analytics/relationshipData'
 import PageHeader from '@/components/common/PageHeader.vue'
+import ContentLoadError from '@/components/common/ContentLoadError.vue'
+import AnalyticsOverview from '@/components/analytics/AnalyticsOverview.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import ActivityChart from '@/components/analytics/ActivityChart.vue'
 import CategoryRevenueCard from '@/components/analytics/CategoryRevenueCard.vue'
@@ -162,7 +155,7 @@ const sessionLoading = ref(false)
 const sessionError = ref('')
 const latestSession = ref<BroadcastSession>()
 const sessionPickerOpen = ref(false)
-const streamers = ref<Streamer[]>([])
+const {data: streamers, error: streamerError, load: loadStreamers} = useContentResource(MediaAPI.streamers)
 const selectedId = ref('')
 const selectedSession = ref<BroadcastSession>()
 const analytics = ref<Analytics>()
@@ -192,8 +185,12 @@ const {
 } = useAiLiveMarkers(selectedId, sessionEnded)
 const durationMs = ref(0)
 const busy = ref(false)
-const error = ref('')
-const streamerError = ref('')
+const waitingForReport = computed(() => !analytics.value && (busy.value || sessionLoading.value))
+const reportError = ref('')
+const detailLoading = ref(false)
+const detailError = ref('')
+const rangeError = ref('')
+const failedRange = ref<AnalyticsRange>()
 let generation = 0
 let disposed = false
 let rangeGeneration = 0
@@ -251,42 +248,9 @@ watch([controlsElement, navigationElement], ([controls, navigation]) => {
 }, {flush: 'post'})
 
 const selectedSessionLabel = computed(() => {
-  const session = selectedSession.value
-  return session ? [streamers.value.find(streamer => streamer.id === session.streamerId)?.name, session.title || t('components.library.unnamedSession'), formatDate(session.startedAtUtc)].filter(Boolean).join(' · ') : ''
+  const session = selectedSession.value ?? (latestSession.value?.id === selectedId.value ? latestSession.value : undefined)
+  return session ? [streamers.value?.find(streamer => streamer.id === session.streamerId)?.name, session.title || t('components.library.unnamedSession'), formatDate(session.startedAtUtc)].filter(Boolean).join(' · ') : ''
 })
-const stats = computed(() => analytics.value ? [
-  {key: 'totalRevenue', label: t('views.analytics.observedTotal'), value: formatMoney(analytics.value.observedAmount)},
-  {key: 'activeUsers', label: t('views.analytics.interactionUsers'), value: formatNumber(analytics.value.activeUsers)},
-  {key: 'danmuCount', label: t('views.common.danmu'), value: formatNumber(analytics.value.danmuCount)},
-  {key: 'giftQuantity', label: t('views.analytics.giftQuantity'), value: formatNumber(analytics.value.giftQuantity)},
-  {
-    key: 'payingUsers',
-    label: t('views.analytics.payingUsers'),
-    value: formatNumber(analytics.value.payingUsers),
-    description: t('views.analytics.payingUsersExplanation')
-  },
-  {
-    key: 'payingParticipation',
-    label: t('views.analytics.payingParticipation'),
-    value: formatNumber(analytics.value.activeUsers > 0 ? analytics.value.payingUsers / analytics.value.activeUsers : 0, {
-      style: 'percent',
-      maximumFractionDigits: 1
-    }),
-    description: t('views.analytics.payingParticipationExplanation')
-  },
-  {
-    key: 'peakOnline',
-    label: t('replay.peak'),
-    value: onlineValue(analytics.value.online?.peak),
-    description: t('replay.peakHelp')
-  },
-  {
-    key: 'averageOnline',
-    label: t('replay.average'),
-    value: onlineValue(analytics.value.online?.average),
-    description: t('replay.averageHelp')
-  },
-] : [])
 const distribution = computed(() => analytics.value ? [
   {label: t('views.common.danmu'), count: analytics.value.danmuCount, color: 'secondary'},
   {label: t('views.common.superChat'), count: analytics.value.superChatCount, color: 'info'},
@@ -295,10 +259,6 @@ const distribution = computed(() => analytics.value ? [
   {label: t('views.common.redPocket'), count: analytics.value.redPocketCount, color: 'error'},
 ] : [])
 const maxCount = computed(() => Math.max(1, ...distribution.value.map(item => item.count)))
-
-function onlineValue(value: number | null | undefined): string {
-  return value == null ? t('replay.noData') : formatNumber(value, {maximumFractionDigits: 1})
-}
 
 function generateAi(): void {
   if (canStartAi.value) {
@@ -324,7 +284,8 @@ function selectRange(value: AnalyticsRange | undefined): void {
   rangeController?.abort()
   clearTimeout(rangeTimer)
   rangeBusy.value = Boolean(next)
-  error.value = ''
+  rangeError.value = ''
+  failedRange.value = undefined
   if (!next) {
     analytics.value = fullAnalytics.value
     appliedRange.value = undefined
@@ -341,7 +302,8 @@ function selectRange(value: AnalyticsRange | undefined): void {
       }
     } catch (value) {
       if (operation === rangeGeneration && !disposed && !(value instanceof DOMException && value.name === 'AbortError')) {
-        error.value = value instanceof Error ? value.message : t('views.analytics.loadFailed')
+        rangeError.value = value instanceof Error ? value.message : t('views.analytics.loadFailed')
+        failedRange.value = next
         selectedRange.value = appliedRange.value
       }
     } finally {
@@ -394,34 +356,27 @@ async function loadLatestSession(): Promise<void> {
   }
 }
 
-async function loadSession(id: string): Promise<void> {
-  const operation = ++generation
-  rangeGeneration++
-  rangeController?.abort()
-  clearTimeout(rangeTimer)
-  selectedRange.value = undefined
-  appliedRange.value = undefined
-  rangeBusy.value = false
-  fullAnalytics.value = undefined
-  analytics.value = undefined
-  selectedSession.value = undefined
-  error.value = ''
-  durationMs.value = 0
-  busy.value = Boolean(id)
-  if (!id) {
+async function loadReport(): Promise<void> {
+  if (!selectedId.value || busy.value) {
     return
   }
+  const operation = generation
+  const rangeAtStart = rangeGeneration
+  busy.value = true
+  reportError.value = ''
   try {
-    const [result, detail] = await Promise.all([MediaAPI.analytics(id), MediaAPI.session(id)])
+    const result = await MediaAPI.analytics(selectedId.value)
     if (operation === generation) {
-      analytics.value = result
       fullAnalytics.value = result
-      durationMs.value = detail.durationMs
-      selectedSession.value = detail.session
+      if (!appliedRange.value) {
+        analytics.value = result
+      } else if (rangeGeneration === rangeAtStart && !rangeBusy.value) {
+        selectRange(appliedRange.value)
+      }
     }
   } catch (value) {
     if (operation === generation) {
-      error.value = value instanceof Error ? value.message : t('views.analytics.loadFailed')
+      reportError.value = value instanceof Error ? value.message : t('views.analytics.loadFailed')
     }
   } finally {
     if (operation === generation) {
@@ -430,23 +385,53 @@ async function loadSession(id: string): Promise<void> {
   }
 }
 
-watch(selectedId, id => {
-  aiDetailsOpen.value = false
-  markerDetailsOpen.value = false
-  void loadSession(id)
-}, {immediate: true})
-onMounted(async () => {
+async function loadDetails(): Promise<void> {
+  if (!selectedId.value || detailLoading.value) {
+    return
+  }
+  const operation = generation
+  detailLoading.value = true
+  detailError.value = ''
   try {
-    const result = await MediaAPI.streamers()
-    if (!disposed) {
-      streamers.value = result
+    const detail = await MediaAPI.session(selectedId.value)
+    if (operation === generation) {
+      durationMs.value = detail.durationMs
+      selectedSession.value = detail.session
     }
   } catch (value) {
-    if (!disposed) {
-      streamerError.value = value instanceof Error ? value.message : t('views.analytics.loadFailed')
+    if (operation === generation) {
+      detailError.value = value instanceof Error ? value.message : t('views.analytics.loadFailed')
+    }
+  } finally {
+    if (operation === generation) {
+      detailLoading.value = false
     }
   }
-})
+}
+
+function refreshSession(): void {
+  void loadReport()
+  void loadDetails()
+}
+
+watch(selectedId, id => {
+  generation++
+  rangeGeneration++
+  rangeController?.abort()
+  clearTimeout(rangeTimer)
+  busy.value = detailLoading.value = rangeBusy.value = false
+  reportError.value = detailError.value = rangeError.value = ''
+  selectedRange.value = appliedRange.value = failedRange.value = undefined
+  fullAnalytics.value = analytics.value = undefined
+  selectedSession.value = undefined
+  durationMs.value = 0
+  aiDetailsOpen.value = false
+  markerDetailsOpen.value = false
+  if (id) {
+    refreshSession()
+  }
+}, {immediate: true})
+onMounted(loadStreamers)
 onScopeDispose(() => {
   generation++;
   rangeGeneration++;
@@ -532,14 +517,6 @@ onScopeDispose(() => {
   white-space: nowrap;
 }
 
-.stat-heading {
-  min-height: 24px;
-}
-
-.analytics-stats {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
 .category-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
@@ -576,12 +553,6 @@ onScopeDispose(() => {
   }
 }
 
-@media (max-width: 1200px) {
-  .analytics-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 @media (max-width: 600px) {
   .category-grid {
     grid-template-columns: 1fr;
@@ -592,8 +563,5 @@ onScopeDispose(() => {
     width: 100%;
   }
 
-  .analytics-stats .stat-value {
-    font-size: 1.5rem;
-  }
 }
 </style>

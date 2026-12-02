@@ -4,10 +4,9 @@
       t('shell.settings.save') }}
     </v-btn>
   </PageHeader>
-  <v-alert v-if="error || saveError" type="error" class="mb-6">{{ error || saveError }}</v-alert>
-  <v-progress-linear v-if="loading" indeterminate color="primary"/>
-  <template v-if="settings">
-    <v-tabs v-model="tab" color="primary" show-arrows class="mb-6">
+  <ContentLoadError v-if="error" class="mb-6" :message="error" @retry="loadSettings"/>
+  <v-alert v-if="saveError" type="error" class="mb-6">{{ saveError }}</v-alert>
+  <v-tabs v-model="tab" color="primary" show-arrows class="mb-6">
       <v-tab value="general">{{ t('shell.settings.general') }}</v-tab>
       <v-tab value="recording">{{ t('shell.settings.recording') }}</v-tab>
       <v-tab value="media">{{ t('shell.settings.media') }}</v-tab>
@@ -18,10 +17,11 @@
       <v-tab value="oauth">{{ t('shell.settings.oauth') }}</v-tab>
       <v-tab value="ai">{{ t('aiSettings.title') }}</v-tab>
       <v-tab value="operations">{{ t('shell.nav.operationsAnalytics') }}</v-tab>
-    </v-tabs>
-    <div v-if="tab === 'general'" class="settings-grid">
-      <ContentCard :title="t('shell.settings.interface')">
-        <div class="form-stack">
+  </v-tabs>
+  <div v-if="tab === 'general'" class="settings-grid">
+      <ContentCard v-if="settings || !error" :title="t('shell.settings.interface')">
+        <FormLoading v-if="!settings" :rows="['field', 'hinted-field']" :label="t('shell.settings.interface')"/>
+        <div v-else class="form-stack">
           <LanguageSelect :model-value="settings.defaultLanguage" :disabled="saving"
                           @update:model-value="selectDefaultLanguage"/>
           <v-text-field v-model="settings.publicWebUrl" :label="t('passwordReset.publicWebUrl')"
@@ -29,17 +29,22 @@
                         autocomplete="url"/>
         </div>
       </ContentCard>
-      <ContentCard :title="t('shell.settings.playbackPreview')">
-        <div class="form-stack">
+      <ContentCard v-if="settings || !error" :title="t('shell.settings.playbackPreview')">
+        <FormLoading v-if="!settings" :rows="['field']" :label="t('shell.settings.playbackPreview')"/>
+        <div v-else class="form-stack">
           <v-text-field v-model="settings.translationDanmuPattern" :label="t('shell.settings.translationDanmuPattern')"
                         :disabled="saving" spellcheck="false" autocomplete="off"/>
         </div>
       </ContentCard>
       <ContentCard :title="t('components.dataDirectories.title')">
         <DataDirectorySettings v-if="paths" :paths="paths" @saved="paths = $event"/>
+        <ContentLoadError v-else-if="pathsError" :message="pathsError" @retry="loadPaths"/>
+        <FormLoading v-else :rows="['field', 'field', 'field', 'note']" :label="t('components.dataDirectories.title')"/>
       </ContentCard>
-    </div>
-    <div v-else-if="tab === 'recording'" class="settings-grid">
+  </div>
+  <SettingsTabLoading v-else-if="!settings && !error" :tab="tab"/>
+  <template v-else-if="settings">
+    <div v-if="tab === 'recording'" class="settings-grid">
       <ContentCard :title="t('shell.settings.recordingSettings')">
         <div class="form-stack">
           <v-select v-model="settings.quality" :label="t('shell.settings.quality')" :items="qualityOptions"/>
@@ -169,13 +174,17 @@
 <script setup lang="ts">
 import {useI18n} from 'vue-i18n'
 import ContentCard from '@/components/common/ContentCard.vue'
+import ContentLoadError from '@/components/common/ContentLoadError.vue'
+import FormLoading from '@/components/common/FormLoading.vue'
+import SettingsTabLoading from '@/components/settings/SettingsTabLoading.vue'
 import {computed, onMounted, ref} from 'vue'
 import {MediaAPI} from '@/apis/MediaAPI'
 import {useAction} from '@/composables/useAction'
+import {useContentResource} from '@/composables/useContentResource'
 import {useAuthStore} from '@/stores/auth'
 import {usePreferencesStore} from '@/stores/preferences'
 import type {AppLanguage} from '@/localization/types'
-import type {ServerPaths, ServerSettings} from '@/models/settings'
+import type {ServerSettings} from '@/models/settings'
 import {QUALITY_OPTIONS, isValidAiContextWindow, isValidAiRequestLimit, normalizeAiSettings} from '@/models/settings'
 import PageHeader from '@/components/common/PageHeader.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
@@ -194,11 +203,10 @@ const {t} = useI18n()
 const preferences = usePreferencesStore()
 const qualityOptions = computed(() => QUALITY_OPTIONS.map(item => ({value: item.value, title: t(item.titleKey)})))
 const tab = ref('general')
-const settings = ref<ServerSettings>()
-const paths = ref<ServerPaths>()
+const {data: settings, error, load: loadSettings} = useContentResource(async () => clearSecrets(await MediaAPI.settings()))
+const {data: paths, error: pathsError, load: loadPaths} = useContentResource(MediaAPI.settingsPaths)
 const saved = ref(false)
 const origin = window.location.origin
-const {busy: loading, error, run} = useAction()
 const {busy: saving, error: saveError, run: runSave} = useAction()
 const auth = useAuthStore()
 const byteField = (key: 'segmentBytes' | 'cacheLimitBytes' | 'minimumFreeBytes') => computed({
@@ -235,11 +243,8 @@ function clearSecrets(value: ServerSettings): ServerSettings {
 }
 
 onMounted(() => {
-  void run(async () => {
-    const [loadedSettings, loadedPaths] = await Promise.all([MediaAPI.settings(), MediaAPI.settingsPaths()])
-    settings.value = clearSecrets(loadedSettings)
-    paths.value = loadedPaths
-  })
+  void loadSettings()
+  void loadPaths()
 })
 
 function addProvider(): void {

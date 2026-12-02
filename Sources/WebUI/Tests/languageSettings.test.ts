@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { defineComponent, h, nextTick } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { AuthAPI } from '../src/apis/AuthAPI'
 import { MediaAPI } from '../src/apis/MediaAPI'
 import { i18n } from '../src/plugins/i18n'
@@ -127,6 +128,19 @@ afterEach(() =>
   vi.unstubAllGlobals()
 })
 
+async function openAccount(): Promise<VueWrapper>
+{
+  vi.spyOn(AuthAPI, 'accountSettings').mockResolvedValue({ hasLocalPassword: true, canChangeEmail: true })
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/account', component: AccountView }] })
+  await router.push('/account')
+  const wrapper = mount(AccountView, {
+    global: { plugins: [pinia, router, i18n], stubs: { ...stubs, AccountPasswordDialog: true, AccountEmailDialog: true } },
+  })
+  mounted.push(wrapper)
+  await flushPromises()
+  return wrapper
+}
+
 describe('账户语言设置', () =>
 {
   it('仅在服务器确认保存后更新账户、选择器和生效语言', async () =>
@@ -136,9 +150,7 @@ describe('账户语言设置', () =>
     auth.user = user('zh-CN')
     const pending = deferred<UserProfile>()
     const save = vi.spyOn(AuthAPI, 'setLanguage').mockReturnValue(pending.promise)
-    const wrapper = mount(AccountView, { global: { plugins: [pinia, i18n], stubs } })
-    mounted.push(wrapper)
-    await flushPromises()
+    const wrapper = await openAccount()
 
     await wrapper.get('select').setValue('ja-JP')
     expect(save).toHaveBeenCalledExactlyOnceWith('ja-JP')
@@ -165,9 +177,7 @@ describe('账户语言设置', () =>
     auth.user = user('zh-CN')
     const pending = deferred<UserProfile>()
     vi.spyOn(AuthAPI, 'setLanguage').mockReturnValue(pending.promise)
-    const wrapper = mount(AccountView, { global: { plugins: [pinia, i18n], stubs } })
-    mounted.push(wrapper)
-    await flushPromises()
+    const wrapper = await openAccount()
 
     await wrapper.get('select').setValue('en-US')
     pending.reject(new Error('语言服务不可用'))
@@ -188,9 +198,7 @@ describe('账户语言设置', () =>
     preferences.setDefaultLanguage('en-US')
     auth.user = user('zh-CN')
     const save = vi.spyOn(AuthAPI, 'setLanguage').mockResolvedValue(user(null))
-    const wrapper = mount(AccountView, { global: { plugins: [pinia, i18n], stubs } })
-    mounted.push(wrapper)
-    await flushPromises()
+    const wrapper = await openAccount()
 
     await wrapper.get('select').setValue('')
     await flushPromises()
@@ -204,6 +212,34 @@ describe('账户语言设置', () =>
 
 describe('管理员默认语言', () =>
 {
+  it('设置和目录分别返回时，已就绪的表单立即可用，等待中的卡片保留标题与字段位置', async () =>
+  {
+    const server = deferred<ServerSettings>()
+    const directories = deferred<ServerPaths>()
+    vi.spyOn(MediaAPI, 'settings').mockReturnValue(server.promise)
+    vi.mocked(MediaAPI.settingsPaths).mockReturnValue(directories.promise)
+    const wrapper = mount(SettingsView, { global: { plugins: [pinia, i18n], stubs } })
+    mounted.push(wrapper)
+    const placeholders = () => wrapper.findAll('[aria-busy="true"]')
+    expect(placeholders().map(section => section.findAll('.field-outline').length)).toEqual([2, 1, 3])
+    expect(wrapper.get('header button').attributes('disabled')).toBeDefined()
+
+    directories.resolve(paths)
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="当前数据目录"]').element.value).toBe(paths.dataDirectory)
+    expect(placeholders()).toHaveLength(2)
+
+    wrapper.findComponent(tabs).vm.$emit('update:modelValue', 'recording')
+    await nextTick()
+    expect(placeholders().map(section => section.attributes('aria-label'))).toEqual([
+      i18n.global.t('shell.settings.recordingSettings'), i18n.global.t('shell.settings.filesAndTools'),
+    ])
+    server.resolve(settings('zh-CN'))
+    await flushPromises()
+    expect(placeholders()).toHaveLength(0)
+    expect(wrapper.get('header button').attributes('disabled')).toBeUndefined()
+  })
+
   it('常规页编辑配置目录并展示当前目录，录制页不提供目录配置，全局设置不提交路径', async () =>
   {
     vi.spyOn(MediaAPI, 'settings').mockResolvedValue(settings('zh-CN'))

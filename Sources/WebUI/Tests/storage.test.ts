@@ -31,9 +31,9 @@ const stubs = {
     props: ['disabled'], data: () => ({ open: false }),
     template: '<div><slot name="activator" :props="{ onMouseenter: () => open = true, onFocus: () => open = true }" /><div v-if="open && !disabled" role="tooltip"><slot /></div></div>',
   },
-  VIcon: true, VDialog: true, EmptyState: { props: ['title'], template: '<div>{{ title }}</div>' },
+  VIcon: true, VDialog: true, VSkeletonLoader: true, EmptyState: { props: ['title'], template: '<div>{{ title }}</div>' },
   VBtn: { props: ['disabled', 'loading'], template: '<button :disabled="disabled || loading"><slot /></button>' },
-  VAlert: { template: '<div role="alert"><slot /></div>' },
+  VAlert: { template: '<div role="alert"><slot /><slot name="append" /></div>' },
   VTextField: { props: ['modelValue'], emits: ['update:modelValue'], template: '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />' },
 }
 
@@ -139,7 +139,7 @@ describe('磁盘分类', () =>
     const wrapper = render(TrashView)
     await flushPromises()
     expect(wrapper.findAllComponents(StorageBar)).toHaveLength(1)
-    expect(wrapper.findComponent(StorageBar).props('volume').id).toBe('recordings')
+    expect(wrapper.findComponent(StorageBar).props('volume')?.id).toBe('recordings')
     expect(wrapper.text()).toContain('录播空间')
     expect(wrapper.text()).not.toContain('/private/')
     await wrapper.findAll('button').find(item => item.text() === '刷新')!.trigger('click')
@@ -161,6 +161,33 @@ describe('磁盘分类', () =>
 
 describe('管理员磁盘明细', () =>
 {
+  it('磁盘占位使用真实容量栏、筛选与表格，首屏失败重试后恢复明细', async () =>
+  {
+    let fail!: (cause: Error) => void
+    storageDetails.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    const wrapper = render(StorageView)
+    await flushPromises()
+    const loading = wrapper.get('.storage-report[aria-busy="true"]')
+    expect(loading.findAll('.storage-bar')).toHaveLength(2)
+    expect(loading.findAll('.storage-legend')).toHaveLength(2)
+    expect(loading.find('[role="meter"]').exists()).toBe(false)
+    const headings = loading.findAll('th').map(item => item.text())
+    expect(headings).toContain('名称与目录')
+    expect(loading.findAll('tbody tr')).toHaveLength(3)
+    expect(loading.find('.filter-bar input').exists()).toBe(true)
+    expect(loading.text()).not.toContain(i18n.global.t('views.storage.empty'))
+    fail(new Error('首屏磁盘读取失败'))
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('首屏磁盘读取失败')
+    expect(wrapper.find('.storage-report').exists()).toBe(false)
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    const loaded = wrapper.get('.storage-report[aria-busy="false"]')
+    expect(loaded.findAll('th').map(item => item.text())).toEqual(headings)
+    expect(loaded.find('.storage-bar[role="meter"]').exists()).toBe(true)
+    expect(loaded.text()).toContain('测试直播间')
+  })
+
   it('页头可以打开缓存清理对话框，成功后强制刷新磁盘明细且保留结果弹窗', async () =>
   {
     const wrapper = render(StorageView)

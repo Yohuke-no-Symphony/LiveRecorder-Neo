@@ -59,7 +59,7 @@ import {useDisplay, useTheme} from 'vuetify'
 import {useAuthStore} from '@/stores/auth'
 import {MediaAPI} from '@/apis/MediaAPI'
 import {usePolling} from '@/composables/usePolling'
-import {canAccessRoute} from '@/router/access'
+import {canAccessRoute, refreshRouteSession} from '@/router/access'
 import type {StorageVolume} from '@/models/media'
 import StorageBar from '@/components/common/StorageBar.vue'
 import AppBrand from '@/components/common/AppBrand.vue'
@@ -114,18 +114,16 @@ const breadcrumbs = computed(() => {
     return {title: t(item.titleKey), to: allowed ? item.to : undefined, disabled: !allowed, active: current}
   })
 })
-usePolling(async () => {
+async function loadStorage(): Promise<void> {
   try {
-    await auth.refresh()
-    if (!auth.hasAccess) {
-      await router.replace('/login')
-      return
-    }
     volumes.value = await MediaAPI.storage()
   } catch {
-    volumes.value = []
+    return
   }
-}, 30000)
+}
+
+usePolling(loadStorage, 30000)
+usePolling(() => refreshRouteSession(router, auth), 30000, false)
 
 watch(() => canAccessRoute(route.meta, auth), allowed => {
   if (!allowed && auth.hasAccess) {

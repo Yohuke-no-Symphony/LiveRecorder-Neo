@@ -4,10 +4,25 @@
       <v-btn icon="mdi-refresh" variant="text" size="small" :loading="loading"
              :aria-label="t('replay.refresh')" @click="load(page)"/>
     </template>
-    <v-alert v-if="error" type="error" role="alert" class="mb-3">{{ error }}</v-alert>
-    <v-progress-linear v-if="loading" indeterminate color="primary" class="mb-3"
-                       :aria-label="t('operationsAnalytics.history.title')"/>
-    <div v-if="history?.items.length" class="history-list" role="list">
+    <ContentLoadError v-if="error" :message="error" class="mb-3" @retry="load(requestedPage)"/>
+    <ContentLoading v-if="!history && !error">
+      <div class="history-list" aria-hidden="true">
+        <div v-for="index in 3" :key="index" class="history-entry">
+          <div class="history-entry-open">
+            <span class="history-entry-details">
+              <span class="history-entry-range"><SkeletonBlock :width="reportType === 'user' ? '24ch' : '18ch'"/></span>
+              <span class="history-entry-rooms"><OperationsRoomBadge/><OperationsRoomBadge/></span>
+            </span>
+            <span class="history-entry-meta">
+              <SkeletonBlock width="4em" height="18px" rounded="8px"/>
+              <span class="text-caption"><SkeletonBlock width="17ch"/></span>
+            </span>
+          </div>
+          <SkeletonBlock width="32px" height="32px" rounded="50%"/>
+        </div>
+      </div>
+    </ContentLoading>
+    <div v-else-if="history?.items.length" class="history-list" role="list">
       <div v-for="item in history.items" :key="item.id" class="history-entry" role="listitem">
         <button type="button" class="history-entry-open" @click="$emit('open', item.id)">
           <span class="history-entry-details">
@@ -32,7 +47,7 @@
                @click="deleteTarget = item"/>
       </div>
     </div>
-    <EmptyState v-else-if="!loading && !error" icon="mdi-history" :title="t('operationsAnalytics.history.empty')"/>
+    <EmptyState v-else-if="history" icon="mdi-history" :title="t('operationsAnalytics.history.empty')"/>
     <v-pagination v-if="pageCount > 1" :model-value="page" :length="pageCount" :total-visible="5" size="small"
                   :disabled="loading" @update:model-value="load"/>
     <ConfirmDialog v-model="deleteOpen" :title="t('operationsAnalytics.history.deleteTitle')"
@@ -47,7 +62,10 @@ import { useI18n } from 'vue-i18n'
 import { OperationsAnalyticsAPI } from '@/apis/OperationsAnalyticsAPI'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
+import ContentLoadError from '@/components/common/ContentLoadError.vue'
+import ContentLoading from '@/components/common/ContentLoading.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import type { OperationsAnalyticsHistoryItem, OperationsAnalyticsHistoryPage, OperationsAnalyticsReportState,
   OperationsAnalyticsReportType, OperationsAnalyticsRoom } from '@/models/operationsAnalytics'
 import OperationsRoomBadge from './OperationsRoomBadge.vue'
@@ -81,6 +99,7 @@ const deleteOpen = computed({
 })
 let listRequest: AbortController | undefined
 let deleteRequest: AbortController | undefined
+let requestedPage = 1
 
 function dateRange(item: OperationsAnalyticsHistoryItem): string
 {
@@ -110,6 +129,7 @@ function stateColor(status: OperationsAnalyticsReportState): string | undefined
 
 async function load(requestPage: number): Promise<void>
 {
+  requestedPage = requestPage
   listRequest?.abort()
   listRequest = new AbortController()
   const { signal } = listRequest
@@ -182,7 +202,7 @@ onScopeDispose(() =>
   border-radius: 12px;
 }
 
-.history-entry:hover {
+.history-list[role="list"] .history-entry:hover {
   border-color: rgba(var(--v-theme-primary), .35);
   background: rgba(var(--v-theme-primary), .035);
 }
@@ -208,6 +228,10 @@ onScopeDispose(() =>
 .history-entry-open:focus-visible {
   outline: 2px solid rgb(var(--v-theme-primary));
   outline-offset: -2px;
+}
+
+.history-list[aria-hidden] .history-entry-open {
+  cursor: default;
 }
 
 .history-entry-details, .history-entry-meta {

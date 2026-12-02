@@ -136,6 +136,8 @@ function onMenuKeydown(event: KeyboardEvent): void {
 }
 </script>
 
+<style scoped src="./sessionCardLayout.css"></style>
+
 <style scoped>
 .session-card {
   position: relative;
@@ -210,11 +212,6 @@ button.session-link:disabled {
   top: 56px;
 }
 
-.session-cover {
-  position: relative;
-  background: rgba(var(--v-theme-on-surface), .035);
-}
-
 .cover-fallback {
   display: grid;
   place-items: center;
@@ -260,21 +257,4 @@ button.session-link:disabled {
   opacity: 1;
 }
 
-.session-info {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px 16px 14px;
-}
-
-.session-title {
-  margin: 0;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  font-size: .94rem;
-  font-weight: 550;
-  line-height: 1.4;
-}
 </style>

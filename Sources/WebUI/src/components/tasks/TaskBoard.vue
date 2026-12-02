@@ -24,16 +24,15 @@
       <v-select v-if="administration" v-model="creator" :items="creatorOptions" :label="t('taskHistory.creator')"
                 density="compact" hide-details/>
     </div>
-    <div class="task-count text-caption muted" aria-live="polite">{{ t('taskHistory.count', { count: formatNumber(total)
+    <div v-if="total !== undefined" class="task-count text-caption muted" aria-live="polite">{{ t('taskHistory.count', { count: formatNumber(total)
       }) }}
     </div>
-    <TaskTable v-if="items.length" :items="items" :action-key="actionKey" :administration="administration"
+    <TaskTable v-if="items.length || (total === undefined && !error)" :items="items" :initial-loading="total === undefined"
+               :action-key="actionKey" :administration="administration"
                @stage="openStage" @action="act" @delete="deleteTarget = $event" @interrupt="openRecordingInterruption"
                @abandon-upload="openRecordingUploadAbandonment"/>
-    <div v-else class="task-empty muted" :role="loading ? 'status' : undefined">{{ t(loading ? 'taskHistory.loading' :
-      'taskHistory.empty') }}
-    </div>
-    <nav class="task-pagination" :aria-label="t('taskHistory.pagination')">
+    <div v-else-if="total !== undefined" class="task-empty muted">{{ t('taskHistory.empty') }}</div>
+    <nav v-if="total !== undefined" class="task-pagination" :aria-label="t('taskHistory.pagination')">
       <v-btn variant="text" prepend-icon="mdi-chevron-left" :disabled="!cursors.length || loading"
              @click="previousPage">{{ t('taskHistory.previous') }}
       </v-btn>

@@ -4,15 +4,29 @@
   <div class="account-settings">
     <AccountProfileCard/>
     <ContentCard :title="t('shell.account.security')">
-      <v-progress-linear v-if="!settings && busy" indeterminate color="primary"/>
-      <v-btn v-else-if="!settings" variant="text" @click="load">{{ t('views.common.retry') }}</v-btn>
-      <div v-else class="form-stack">
+      <ContentLoadError v-if="settingsError" :message="settingsError" @retry="loadSettings"/>
+      <ContentLoading v-else-if="!settings" :label="t('shell.account.security')">
+        <div class="form-stack">
+          <div class="security-row">
+            <div>
+              <h3 class="text-body-2 font-weight-medium">{{ t('views.common.email') }}</h3>
+              <div class="text-body-2 muted">{{ auth.user?.email }}</div>
+            </div>
+            <SkeletonBlock width="6rem" height="36px" rounded="8px"/>
+          </div>
+          <div class="security-row">
+            <h3 class="text-body-2 font-weight-medium">{{ t('views.common.password') }}</h3>
+            <SkeletonBlock width="6rem" height="36px" rounded="8px"/>
+          </div>
+        </div>
+      </ContentLoading>
+      <div v-if="settings" class="form-stack">
         <div class="security-row">
           <div>
             <h3 class="text-body-2 font-weight-medium">{{ t('views.common.email') }}</h3>
             <div class="text-body-2 muted">{{ auth.user?.email }}</div>
           </div>
-          <v-btn variant="tonal" :disabled="!settings.canChangeEmail" @click="emailOpen = true">
+          <v-btn variant="tonal" :disabled="!settings.canChangeEmail || (!settings.hasLocalPassword && !settings.pendingEmailChange && !loginMethods)" @click="emailOpen = true">
             {{ t('shell.account.changeEmail') }}
           </v-btn>
         </div>
@@ -31,22 +45,31 @@
                       @update:model-value="saveLanguage"/>
     </ContentCard>
     <ContentCard :title="t('shell.account.loginMethods')">
-      <v-progress-linear v-if="busy && !providers.length" indeterminate color="primary"/>
-      <v-list v-if="providers.length" bg-color="transparent">
-        <v-list-item v-for="provider in providers" :key="provider.id" :title="provider.name"
+      <ContentLoadError v-if="methodsError" :message="methodsError" @retry="loadMethods"/>
+      <ContentLoading v-else-if="!loginMethods" :label="t('shell.account.loginMethods')">
+        <div class="py-2">
+          <div v-for="row in Math.max(1, auth.providers.length)" :key="row" class="method-placeholder">
+            <v-icon icon="mdi-account-key-outline" aria-hidden="true"/>
+            <SkeletonBlock width="min(8rem, 90%)"/>
+            <SkeletonBlock width="5rem" height="36px" rounded="8px"/>
+          </div>
+        </div>
+      </ContentLoading>
+      <v-list v-if="loginMethods?.providers.length" bg-color="transparent">
+        <v-list-item v-for="provider in loginMethods.providers" :key="provider.id" :title="provider.name"
                      prepend-icon="mdi-account-key-outline">
           <template #append>
-            <v-btn :variant="boundIds.includes(provider.id) ? 'text' : 'tonal'"
-                   :color="boundIds.includes(provider.id) ? 'success' : 'primary'"
-                   :disabled="boundIds.includes(provider.id) || !!bindingId" :loading="bindingId === provider.id"
-                   :prepend-icon="boundIds.includes(provider.id) ? 'mdi-check' : 'mdi-link-variant'"
-                   @click="bind(provider.id)">{{ boundIds.includes(provider.id) ? t('shell.account.bound') :
+            <v-btn :variant="loginMethods.boundIds.includes(provider.id) ? 'text' : 'tonal'"
+                   :color="loginMethods.boundIds.includes(provider.id) ? 'success' : 'primary'"
+                   :disabled="loginMethods.boundIds.includes(provider.id) || !!bindingId" :loading="bindingId === provider.id"
+                   :prepend-icon="loginMethods.boundIds.includes(provider.id) ? 'mdi-check' : 'mdi-link-variant'"
+                   @click="bind(provider.id)">{{ loginMethods.boundIds.includes(provider.id) ? t('shell.account.bound') :
               t('shell.account.bind') }}
             </v-btn>
           </template>
         </v-list-item>
       </v-list>
-      <EmptyState v-else-if="!busy" :title="t('shell.account.noProviders')" icon="mdi-account-key-outline"/>
+      <EmptyState v-else-if="loginMethods" :title="t('shell.account.noProviders')" icon="mdi-account-key-outline"/>
     </ContentCard>
   </div>
   <AccountPasswordDialog v-model="passwordOpen" @changed="relogin('password')"/>
@@ -56,15 +79,19 @@
 </template>
 
 <script setup lang="ts">
-import {computed, onMounted, ref} from 'vue'
+import {computed, onMounted, ref, watch} from 'vue'
+import ContentLoading from '@/components/common/ContentLoading.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
+import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
 import {useI18n} from 'vue-i18n'
 import {useRoute, useRouter} from 'vue-router'
 import {AuthAPI} from '@/apis/AuthAPI'
 import {useAction} from '@/composables/useAction'
+import {useContentResource} from '@/composables/useContentResource'
 import {useAuthStore} from '@/stores/auth'
 import type {AppLanguage} from '@/localization/types'
-import type {AccountSettings, PendingEmailChange} from '@/models/auth'
+import type {PendingEmailChange} from '@/models/auth'
 import PageHeader from '@/components/common/PageHeader.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LanguageSelect from '@/components/common/LanguageSelect.vue'
@@ -76,29 +103,31 @@ const {t} = useI18n()
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
-const providers = ref<{ id: string; name: string }[]>([])
-const boundIds = ref<string[]>([])
-const boundProviders = computed(() => providers.value.filter(provider => boundIds.value.includes(provider.id)))
-const settings = ref<AccountSettings>()
+const {data: settings, error: settingsError, load: loadSettings} = useContentResource(AuthAPI.accountSettings)
+const {data: loginMethods, error: methodsError, load: loadMethods} = useContentResource(async () => {
+  const [providers, boundIds] = await Promise.all([AuthAPI.providers(), AuthAPI.identities()])
+  return {providers, boundIds}
+})
+const boundProviders = computed(() => {
+  const methods = loginMethods.value
+  return methods?.providers.filter(provider => methods.boundIds.includes(provider.id)) ?? []
+})
 const passwordOpen = ref(false)
 const emailOpen = ref(false)
 const bindingId = ref('')
 const saved = ref(false)
-const {busy, error, run} = useAction()
+const {error, run} = useAction()
 const {busy: saving, error: saveError, run: runSave} = useAction()
-onMounted(load)
-
-async function load(): Promise<void> {
-  await run(async () => {
-    [providers.value, boundIds.value, settings.value] = await Promise.all([
-      AuthAPI.providers(), AuthAPI.identities(), AuthAPI.accountSettings(),
-    ])
-    if (route.query.emailChange === 'sent') {
-      emailOpen.value = !!settings.value.pendingEmailChange
-      await router.replace({path: '/account'})
-    }
-  })
-}
+onMounted(() => {
+  void loadSettings()
+  void loadMethods()
+})
+watch(settings, value => {
+  if (value && route.path === '/account' && route.query.emailChange === 'sent') {
+    emailOpen.value = !!value.pendingEmailChange
+    void router.replace({path: '/account'})
+  }
+})
 
 function rememberChallenge(pending: PendingEmailChange): void {
   if (settings.value) {
@@ -149,5 +178,14 @@ async function bind(id: string): Promise<void> {
   flex-wrap: wrap;
   gap: 12px;
   overflow-wrap: anywhere;
+}
+
+.method-placeholder {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding-inline: 16px;
 }
 </style>

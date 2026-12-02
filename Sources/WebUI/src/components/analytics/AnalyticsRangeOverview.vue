@@ -3,7 +3,7 @@
     <div class="overview-legend" :aria-label="t('contributions.categories')">
       <span v-for="kind in markerKinds" :key="kind" :style="{ '--marker-color': colors[kind] }"><i/>{{ kindName(kind) }}</span>
     </div>
-    <div ref="markerPlot" class="overview-marker-plot"
+    <div v-if="report" ref="markerPlot" class="overview-marker-plot"
          :style="{ height: `${activeKinds.length ? activeKinds.length * 5 + 2 : 0}px` }" role="group"
          :aria-label="t('contributions.timeline')">
       <div class="overview-selection"
@@ -19,8 +19,11 @@
         </template>
       </v-tooltip>
     </div>
-    <EChartSurface :option="option" :label="t('replay.rangeTitle')" :height="28" @zoom="selectRange"/>
-    <div class="overview-times mono muted"><span>{{ formatDuration(0, true) }}</span><span>{{ formatDuration(durationMs, true) }}</span>
+    <EChartSurface v-if="report" :option="option" :label="t('replay.rangeTitle')" :height="28" @zoom="selectRange"/>
+    <div v-else class="overview-slider-placeholder"><SkeletonBlock height="22px"/></div>
+    <div class="overview-times mono muted">
+      <template v-if="report"><span>{{ formatDuration(0, true) }}</span><span>{{ formatDuration(durationMs, true) }}</span></template>
+      <template v-else><SkeletonBlock v-for="end in 2" :key="end" width="7ch"/></template>
     </div>
   </div>
 </template>
@@ -36,11 +39,12 @@ import {formatDuration, formatMoney, formatNumber} from '@/utilities/format'
 import {groupTimelineMarkers, TIMELINE_MARKER_KINDS, type DisplayTimelineMarker} from '@/utilities/playbackTimeline'
 import {clampAnalyticsRange, onlineLineData} from './relationshipData'
 import EChartSurface from './EChartSurface.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 
 const props = defineProps<{
   range?: AnalyticsRange;
   durationMs: number;
-  report: Analytics;
+  report?: Analytics;
   timeline?: SessionTimeline
 }>()
 const emit = defineEmits<{ range: [value: AnalyticsRange | undefined] }>()
@@ -78,7 +82,7 @@ const option = computed<EChartsCoreOption>(() => ({
     showSymbol: false,
     connectNulls: false,
     lineStyle: {opacity: 0},
-    data: onlineLineData(props.report.online?.intervals ?? [])
+    data: onlineLineData(props.report?.online?.intervals ?? [])
   }],
 }))
 
@@ -217,10 +221,18 @@ function selectRange(fromMs: number, toMs: number): void {
 
 .overview-times {
   display: flex;
+  align-items: center;
+  min-height: 1lh;
   justify-content: space-between;
   gap: 12px;
   padding: 0 6px;
   font-size: .62rem;
   line-height: 1.2;
+}
+
+.overview-slider-placeholder {
+  height: 28px;
+  padding: 2px 6px 4px;
+  display: flex;
 }
 </style>

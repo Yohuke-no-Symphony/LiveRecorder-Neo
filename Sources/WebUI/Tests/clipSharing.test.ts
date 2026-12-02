@@ -254,6 +254,25 @@ describe('切片分享管理', () =>
 
 describe('共享切片接收页', () =>
 {
+  it('慢响应期间先展示分享卡的封面和元数据区域，返回后原位显示标题', async () =>
+  {
+    let finish!: () => void
+    vi.spyOn(MediaAPI, 'sharedClip').mockImplementation(() => new Promise(resolve =>
+    {
+      finish = () => resolve({ title: clip.title, durationMs: 6000, bytes: clip.bytes, expiresAtUtc: clip.expiresAtUtc })
+    }))
+    const wrapper = await openCard()
+    const loading = wrapper.get('[aria-busy="true"]')
+    expect(loading.find('.shared-clip .video-card-cover').exists()).toBe(true)
+    expect(loading.find('.video-card-info').exists()).toBe(true)
+    expect(loading.find('a, button').exists()).toBe(false)
+
+    finish()
+    await flushPromises()
+    expect(wrapper.find('[aria-busy="true"]').exists()).toBe(false)
+    expect(wrapper.get('h2').text()).toBe(clip.title)
+  })
+
   it('通过 URL 暂存的密码先提取，再显示卡片', async () =>
   {
     keepSharePassword(cardPath, 'one+two&三')

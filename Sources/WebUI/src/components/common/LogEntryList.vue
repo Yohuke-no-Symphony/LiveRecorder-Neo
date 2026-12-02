@@ -9,13 +9,21 @@
       </v-btn>
     </div>
     <v-alert v-if="error" type="warning" density="compact" class="mb-3">{{ error }}</v-alert>
-    <v-progress-linear v-if="loading" indeterminate color="primary" :aria-label="t('transcoding.logLoading')"
-                       class="mb-3"/>
-    <div ref="viewport" class="log-viewport" role="log" aria-live="off" :aria-label="title" tabindex="0"
+    <div ref="viewport" class="log-viewport" role="log" aria-live="off" :aria-busy="initialLoading" :aria-label="title" tabindex="0"
          @scroll="onScroll">
       <p v-if="!entries.length && !loading && !error" class="text-caption muted pa-4">{{ emptyText ||
         t('transcoding.logEmpty') }}</p>
       <ol class="log-records">
+        <template v-if="initialLoading">
+          <li v-for="width in ['56ch', '34ch', '44ch', '24ch']" :key="width" class="log-record" aria-hidden="true">
+            <div class="log-metadata text-caption">
+              <span class="mono muted"><SkeletonBlock width="18ch"/></span>
+              <span><SkeletonBlock width="5ch"/></span>
+              <span v-if="$slots.metadata"><SkeletonBlock width="16ch"/></span>
+            </div>
+            <div class="log-message mono"><SkeletonBlock :width="width"/></div>
+          </li>
+        </template>
         <li v-for="entry in entries" :key="entry.id" :data-log-id="entry.id" class="log-record"
             :class="`log-record-${severity(entry.level)}`">
           <slot name="before-metadata" :entry="entry"/>
@@ -41,6 +49,7 @@
 import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {formatNumber} from '@/utilities/format'
+import SkeletonBlock from './SkeletonBlock.vue'
 
 const props = defineProps<{
   entries: readonly Entry[];
@@ -56,6 +65,7 @@ const props = defineProps<{
   fillHeight?: boolean
 }>()
 const {t, locale} = useI18n()
+const initialLoading = computed(() => props.loading && !props.entries.length && !props.error)
 const viewport = ref<HTMLElement>()
 const following = ref(true)
 const timestampFormat = computed(() => new Intl.DateTimeFormat(locale.value, {

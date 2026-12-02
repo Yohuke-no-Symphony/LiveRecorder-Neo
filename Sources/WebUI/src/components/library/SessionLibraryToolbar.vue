@@ -18,7 +18,7 @@
                @click="emit('trash')">{{ t('components.library.trashSelected') }}
         </v-btn>
       </template>
-      <v-btn v-else variant="outlined" prepend-icon="mdi-checkbox-multiple-outline" @click="emit('start')">{{
+      <v-btn v-else variant="outlined" prepend-icon="mdi-checkbox-multiple-outline" :disabled="selectionPending" @click="emit('start')">{{
         t('components.library.multiselect') }}
       </v-btn>
     </template>
@@ -31,6 +31,7 @@ import {formatNumber} from '@/utilities/format'
 
 defineProps<{
   selectionEnabled: boolean
+  selectionPending?: boolean
   selectionMode: boolean
   selectedCount: number
   selectableCount: number

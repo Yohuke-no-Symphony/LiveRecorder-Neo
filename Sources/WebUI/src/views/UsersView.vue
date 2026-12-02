@@ -20,14 +20,19 @@
         <v-chip value="Disabled">{{ t('accountManagement.banned') }}</v-chip>
       </v-chip-group>
     </div>
-    <v-card>
+    <ContentLoadError v-if="usersError" class="mb-4" :message="usersError" @retry="loadUsers"/>
+    <DataTableLoading v-else-if="!users" :headers="userHeaders" :label="t('views.users.users')">
+      <template #displayName><div class="d-flex align-center ga-2"><SkeletonBlock width="34px" height="34px" rounded="50%"/><SkeletonBlock width="5em"/></div></template>
+      <template #role><SkeletonBlock width="4em" height="24px" rounded="12px"/></template>
+      <template #status><SkeletonBlock width="4em" height="24px" rounded="12px"/></template>
+    </DataTableLoading>
+    <v-card v-if="users">
       <v-data-table
         v-model:page="userPage"
         :headers="userHeaders"
         :items="visibleUsers"
         :items-per-page="25"
         :items-per-page-options="[25, 50, 100]"
-        :loading="busy && !visibleUsers.length"
         :no-data-text="t('views.users.empty')"
         :aria-label="t('views.users.users')"
         item-value="id"
@@ -79,13 +84,14 @@
           }}</v-btn>
       </div>
     </v-alert>
-    <v-card>
+    <ContentLoadError v-if="invitationsError" class="mb-4" :message="invitationsError" @retry="loadInvitations"/>
+    <DataTableLoading v-else-if="!invitations" :headers="invitationHeaders" :label="t('views.users.invitations')"/>
+    <v-card v-if="invitations">
       <v-data-table
         :headers="invitationHeaders"
         :items="invitations"
         :items-per-page="25"
         :items-per-page-options="[25, 50, 100]"
-        :loading="busy && !invitations.length"
         :no-data-text="t('views.users.noInvitations')"
         :aria-label="t('views.users.invitations')"
         item-value="id"
@@ -150,11 +156,15 @@
 <script setup lang="ts">
 import {useI18n} from 'vue-i18n'
 import ContentCard from '@/components/common/ContentCard.vue'
+import DataTableLoading from '@/components/common/DataTableLoading.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
+import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import CardActions from '@/components/common/CardActions.vue'
 import {computed, ref, watch} from 'vue'
 import {AuthAPI} from '@/apis/AuthAPI'
 import {useAuthStore} from '@/stores/auth'
 import {useAction} from '@/composables/useAction'
+import {useContentResource} from '@/composables/useContentResource'
 import {usePolling} from '@/composables/usePolling'
 import type {Invitation, UserPermissions, UserProfile} from '@/models/auth'
 import {formatDate, formatNumber} from '@/utilities/format'
@@ -168,15 +178,14 @@ const {t} = useI18n()
 
 const auth = useAuthStore()
 const tab = ref('users')
-const users = ref<UserProfile[]>([])
-const invitations = ref<Invitation[]>([])
+const {data: users, error: usersError, load: loadUsers} = useContentResource(AuthAPI.users)
+const {data: invitations, error: invitationsError, load: loadInvitations} = useContentResource(AuthAPI.invitations)
 const search = ref<string | null>('')
 const userFilter = ref('all')
 const userPage = ref(1)
 const roleUser = ref<UserProfile>()
 const statusUser = ref<UserProfile>()
 const {busy: statusBusy, error: statusError, run: runStatus} = useAction()
-let usersRevision = 0
 const permissionUser = ref<UserProfile>()
 const permissionDraft = ref<UserPermissions>([])
 const {busy: permissionsBusy, error: permissionsError, run: runPermissions} = useAction()
@@ -201,25 +210,16 @@ const invitationHeaders = computed(() => [
   {key: 'status', title: t('views.common.status'), value: invitationStatus},
   {key: 'actions', title: '', sortable: false},
 ])
-const pendingCount = computed(() => users.value.filter(user => user.status === 'Pending').length)
+const pendingCount = computed(() => users.value?.filter(user => user.status === 'Pending').length ?? 0)
 const visibleUsers = computed(() => {
   const query = search.value?.toLowerCase() ?? ''
-  return users.value.filter(user => (userFilter.value === 'all' || user.status === userFilter.value)
+  return (users.value ?? []).filter(user => (userFilter.value === 'all' || user.status === userFilter.value)
     && `${user.displayName} ${user.email}`.toLowerCase().includes(query))
 })
 watch([search, userFilter], () => {
   userPage.value = 1
 })
-usePolling(async () => {
-  const revision = usersRevision
-  await run(async () => {
-    const [loadedUsers, loadedInvitations] = await Promise.all([AuthAPI.users(), AuthAPI.invitations()])
-    if (revision === usersRevision) {
-      users.value = loadedUsers
-    }
-    invitations.value = loadedInvitations
-  })
-}, 15000)
+usePolling(() => Promise.all([loadUsers(), loadInvitations()]), 15000)
 
 function invitationStatus(invitation: Invitation): string {
   if (invitation.revoked) {
@@ -240,8 +240,7 @@ async function changeStatus(): Promise<void> {
   }
   await runStatus(async () => {
     const updated = await (user.status === 'Disabled' ? AuthAPI.unbanUser(user.id) : AuthAPI.banUser(user.id))
-    usersRevision++
-    users.value = users.value.map(item => item.id === updated.id ? updated : item)
+    users.value = users.value?.map(item => item.id === updated.id ? updated : item)
     statusUser.value = undefined
   })
 }
@@ -259,7 +258,7 @@ async function savePermissions(): Promise<void> {
   }
   await runPermissions(async () => {
     const updated = await AuthAPI.userPermissions(user.id, permissionDraft.value)
-    users.value = users.value.map(item => item.id === updated.id ? updated : item)
+    users.value = users.value?.map(item => item.id === updated.id ? updated : item)
     permissionUser.value = undefined
   })
 }

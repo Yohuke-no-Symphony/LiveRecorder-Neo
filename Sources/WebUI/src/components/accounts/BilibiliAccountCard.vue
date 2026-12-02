@@ -2,9 +2,10 @@
   <v-card class="account-card">
     <div class="account-card-header">
       <v-avatar size="56" color="surface-variant" class="account-card-avatar" aria-hidden="true">
-        <v-icon icon="mdi-account-outline" size="28" color="secondary"/>
+        <v-icon v-if="account" icon="mdi-account-outline" size="28" color="secondary"/>
+        <SkeletonBlock v-else width="56px" height="56px" rounded="50%"/>
         <img
-          v-if="account.avatarUrl && !avatarFailed"
+          v-if="account?.avatarUrl && !avatarFailed"
           :key="account.avatarUrl"
           :src="AuthAPI.bilibiliAccountAvatar(account.id, account.avatarUrl)"
           alt=""
@@ -14,16 +15,17 @@
         />
       </v-avatar>
       <div class="account-card-identity">
-        <h2 class="account-card-name" :title="account.userName">{{ account.userName }}</h2>
+        <h2 class="account-card-name" :title="account?.userName"><template v-if="account">{{ account.userName }}</template><SkeletonBlock v-else width="9ch"/></h2>
         <div class="account-card-badges">
-          <StatusChip :status="account.status"/>
-          <v-chip v-if="account.isDefault" size="small" color="primary">{{ t('accountManagement.default') }}</v-chip>
-          <v-chip v-if="account.isEffectiveDefault && !account.isDefault" size="small" color="info">{{
+          <StatusChip v-if="account" :status="account.status"/>
+          <SkeletonBlock v-else width="4em" height="26px" rounded="8px"/>
+          <v-chip v-if="account?.isDefault" size="small" color="primary">{{ t('accountManagement.default') }}</v-chip>
+          <v-chip v-if="account?.isEffectiveDefault && !account.isDefault" size="small" color="info">{{
             t('accountManagement.effective') }}
           </v-chip>
         </div>
       </div>
-      <v-menu>
+      <v-menu v-if="account">
         <template #activator="{ props: menuProps }">
           <v-btn v-bind="menuProps" icon="mdi-dots-horizontal" size="small" variant="text"
                  :aria-label="t('views.accounts.actions')"/>
@@ -39,9 +41,10 @@
                        @click="emit('remove', account)"/>
         </v-list>
       </v-menu>
+      <SkeletonBlock v-else width="32px" height="16px" rounded="8px"/>
     </div>
-    <div class="account-card-uid text-caption muted mono">UID {{ account.uid }}</div>
-    <v-btn v-if="account.status === 'Expired'" color="primary" variant="tonal" prepend-icon="mdi-login" class="mb-4"
+    <div class="account-card-uid text-caption muted mono">UID <template v-if="account">{{ account.uid }}</template><SkeletonBlock v-else width="9ch"/></div>
+    <v-btn v-if="account?.status === 'Expired'" color="primary" variant="tonal" prepend-icon="mdi-login" class="mb-4"
            :disabled="busy" @click="emit('relogin', account)">{{ t('accountManagement.relogin') }}
     </v-btn>
     <div class="account-card-validation text-caption muted">
@@ -49,7 +52,8 @@
         <v-icon icon="mdi-clock-check-outline" size="16"/>
         {{ t('views.accounts.lastValidated') }}
       </span>
-      <time v-if="account.lastValidatedAtUtc" :datetime="account.lastValidatedAtUtc">{{
+      <SkeletonBlock v-if="!account" width="12ch"/>
+      <time v-else-if="account.lastValidatedAtUtc" :datetime="account.lastValidatedAtUtc">{{
         formatDate(account.lastValidatedAtUtc) }}
       </time>
       <span v-else>{{ t('views.accounts.notValidated') }}</span>
@@ -64,9 +68,10 @@ import {AuthAPI} from '@/apis/AuthAPI'
 import type {BilibiliAccount} from '@/models/auth'
 import {formatDate} from '@/utilities/format'
 import StatusChip from '@/components/common/StatusChip.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 
 const {t} = useI18n()
-const props = defineProps<{ account: BilibiliAccount; busy?: boolean }>()
+const props = defineProps<{ account?: BilibiliAccount; busy?: boolean }>()
 const emit = defineEmits<{
   remove: [account: BilibiliAccount];
   relogin: [account: BilibiliAccount];
@@ -74,7 +79,7 @@ const emit = defineEmits<{
 }>()
 const avatarFailed = ref(false)
 
-watch(() => props.account.avatarUrl, () => {
+watch(() => props.account?.avatarUrl, () => {
   avatarFailed.value = false
 })
 </script>

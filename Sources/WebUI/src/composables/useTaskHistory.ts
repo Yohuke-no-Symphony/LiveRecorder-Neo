@@ -14,7 +14,7 @@ export function useTaskHistory(scope: () => TaskScope, filters: () => TaskQuery)
   const auth = useAuthStore()
   const { t } = useI18n()
   const items = ref<TaskSummary[]>([])
-  const total = ref(0)
+  const total = ref<number>()
   const loading = ref(false)
   const error = ref('')
   const actionError = ref('')
@@ -270,7 +270,7 @@ export function useTaskHistory(scope: () => TaskScope, filters: () => TaskQuery)
     requestRevision++
     controller?.abort()
     items.value = []
-    total.value = 0
+    total.value = undefined
     cursors.value = []
     nextCursor.value = null
     selectedTask.value = deleteTarget.value = interruptTarget.value = abandonUploadTarget.value = undefined

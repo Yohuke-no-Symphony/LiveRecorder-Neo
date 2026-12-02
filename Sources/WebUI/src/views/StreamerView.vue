@@ -2,36 +2,40 @@
   <PageHeader :title="streamer?.name || t('views.common.streamerRecordings')"
               :eyebrow="streamer ? t('views.streamer.room', { roomId: streamer.roomId }) : undefined">
     <template #avatar>
-      <v-avatar v-if="streamer" size="66" color="surface-variant">
-        <v-img :src="MediaAPI.avatar(streamer.id)"/>
+      <v-avatar v-if="streamer || (!streamers && !streamerError)" size="66" color="surface-variant">
+        <v-img v-if="streamer" :src="MediaAPI.avatar(streamer.id)"/>
+        <SkeletonBlock v-else width="66px" height="66px" rounded="50%"/>
       </v-avatar>
     </template>
     <StatusChip v-if="streamer?.isLive" status="live"/>
     <v-btn variant="outlined" prepend-icon="mdi-arrow-left" to="/">{{ t('views.common.library') }}</v-btn>
   </PageHeader>
-  <v-alert v-if="sessionError || error" type="error" class="mb-6">{{ sessionError || error }}</v-alert>
-  <SessionLibrary :sessions="sessions" @removed="removeSessions" @retention-changed="updateSessionRetention">
+  <ContentLoadError v-if="streamerError" :message="streamerError" @retry="loadStreamers"/>
+  <SessionLibrary :sessions="sessions" :loading="loading" @removed="removeSessions" @retention-changed="updateSessionRetention">
     <template #filters>
       <v-text-field v-model="search" class="session-search" :label="t('views.streamer.search')"
                     prepend-inner-icon="mdi-magnify" clearable hide-details density="compact"
                     @keydown.enter="applySearch"/>
     </template>
   </SessionLibrary>
-  <v-progress-linear v-if="loading && !sessions.length" indeterminate color="primary"/>
+  <ContentLoadError v-if="sessionError" :message="sessionError" @retry="retry"/>
+  <SessionGridLoading v-if="loading && !ready"/>
   <LoadMoreButton :has-more="hasMore" :loading="loadingMore" @load="loadMore"/>
-  <EmptyState v-if="!sessions.length && !loading"
+  <EmptyState v-if="ready && !sessions.length"
               :title="searchQuery ? t('views.common.noMatchingRecordings') : t('views.common.noRecordings')"/>
 </template>
 
 <script setup lang="ts">
 import {useI18n} from 'vue-i18n'
-import {onBeforeUnmount, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, ref, watch} from 'vue'
 import {useRoute} from 'vue-router'
 import {MediaAPI} from '@/apis/MediaAPI'
-import {useAction} from '@/composables/useAction'
+import {useContentResource} from '@/composables/useContentResource'
 import {usePolling} from '@/composables/usePolling'
 import {useSessionPages} from '@/composables/useSessionPages'
-import type {Streamer} from '@/models/media'
+import SessionGridLoading from '@/components/library/SessionGridLoading.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
+import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LoadMoreButton from '@/components/common/LoadMoreButton.vue'
@@ -41,16 +45,18 @@ import SessionLibrary from '@/components/library/SessionLibrary.vue'
 const {t} = useI18n()
 
 const route = useRoute()
-const streamer = ref<Streamer>()
+const {data: streamers, error: streamerError, load: loadStreamers} = useContentResource(MediaAPI.streamers)
+const streamer = computed(() => streamers.value?.find(item => item.id === route.params.id))
 const search = ref<string | null>('')
 const searchQuery = ref('')
-const {error, run} = useAction()
 const {
   sessions,
+  ready,
   loading,
   loadingMore,
   hasMore,
   error: sessionError,
+  retry,
   loadMore,
   removeSessions,
   updateSessionRetention
@@ -66,11 +72,7 @@ watch(search, () => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(applySearch, 350)
 })
-usePolling(async () => {
-  await run(async () => {
-    streamer.value = (await MediaAPI.streamers()).find(item => item.id === route.params.id)
-  })
-}, 15000)
+usePolling(loadStreamers, 15000)
 onBeforeUnmount(() => {
   clearTimeout(searchTimer)
 })

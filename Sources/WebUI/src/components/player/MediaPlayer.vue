@@ -215,21 +215,10 @@ onBeforeUnmount(() => {
 defineExpose({seek: navigate, reload: (value: number) => navigate(value, true)})
 </script>
 
-<style scoped>
-.media-player {
-  background: #08090c;
-  border-radius: 16px;
-  overflow: hidden;
-  color: white;
-  outline: none;
-}
+<style scoped src="./mediaPlayerLayout.css"></style>
 
-.video-stage {
-  position: relative;
-  aspect-ratio: 16 / 9;
-  cursor: pointer;
-  background: #000;
-}
+<style scoped>
+.video-stage { cursor: pointer; }
 
 video {
   display: block;
@@ -264,31 +253,9 @@ video {
   background: #0002;
 }
 
-.player-controls {
-  flex: 0 0 auto;
-  padding: 5px 12px 9px;
-}
-
-.player-toolbar {
-  flex-wrap: wrap;
-}
-
-.player-time {
-  font-size: .72rem;
-  padding: 0 5px;
-  white-space: nowrap;
-  color: #c8ccd5;
-}
-
 .time-divider {
   color: #697181;
   padding: 0 3px;
-}
-
-.volume-slider {
-  max-width: 70px;
-  min-width: 45px;
-  margin: 0 7px;
 }
 
 .live-indicator {
@@ -314,17 +281,4 @@ video {
   min-height: 0;
 }
 
-@media (max-width: 600px) {
-  .volume-slider {
-    display: none;
-  }
-
-  .player-controls {
-    padding-inline: 4px;
-  }
-
-  .player-time {
-    font-size: .62rem;
-  }
-}
 </style>

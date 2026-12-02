@@ -33,6 +33,29 @@ afterEach(() => { scope?.stop() })
 
 describe('录播服务端分页', () =>
 {
+  it('首次失败可以重试，成功空结果在后台慢刷新中保留，新增录播仍按页显示', async () =>
+  {
+    let finishRefresh!: (value: BroadcastSession[]) => void
+    fetchSessions.mockRejectedValueOnce(new Error('首次读取失败'))
+      .mockResolvedValueOnce([])
+      .mockReturnValueOnce(new Promise<BroadcastSession[]>(resolve => { finishRefresh = resolve }))
+      .mockResolvedValueOnce([session(50)])
+    const state = start()
+    await vi.waitFor(() => expect(state.error.value).toBe('首次读取失败'))
+    expect(state.ready.value).toBe(false)
+    await state.retry()
+    expect(state.ready.value).toBe(true)
+    const refreshing = state.refresh()
+    expect(state.loading.value).toBe(false)
+    expect(state.ready.value).toBe(true)
+    finishRefresh(page(100))
+    await refreshing
+    expect(state.sessions.value).toHaveLength(50)
+    expect(state.hasMore.value).toBe(true)
+    await state.loadMore()
+    expect(fetchSessions).toHaveBeenLastCalledWith(undefined, undefined, '51', 50)
+  })
+
   it('使用服务端最后一条 ID 加载下一页并去重', async () =>
   {
     fetchSessions.mockResolvedValueOnce(page(100)).mockResolvedValueOnce([session(51), ...page(50, 4)])
@@ -96,7 +119,7 @@ describe('录播服务端分页', () =>
     expect(state.sessions.value).toHaveLength(50)
     expect(state.error.value).toBe('连接中断')
     expect(state.hasMore.value).toBe(true)
-    await state.loadMore()
+    await state.retry()
     expect(state.sessions.value).toHaveLength(51)
     expect(fetchSessions.mock.calls[2]?.[2]).toBe('51')
     expect(state.error.value).toBe('')

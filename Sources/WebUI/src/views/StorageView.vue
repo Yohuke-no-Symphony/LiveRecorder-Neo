@@ -7,16 +7,24 @@
       t('views.common.refresh') }}
     </v-btn>
   </PageHeader>
-  <v-alert v-if="error" type="error" class="mb-6">{{ error }}</v-alert>
-  <template v-if="report">
-    <p class="text-caption muted mb-5">{{ t('views.storage.scannedAt', { date: formatDate(report.scannedAtUtc) }) }}</p>
-    <v-alert v-if="report.isPartial" type="warning" class="mb-6">{{ t('views.storage.partial') }}</v-alert>
+  <ContentLoadError v-if="error" :message="error" class="mb-6" @retry="load(lastLoadForced)"/>
+  <section v-if="report || !error" class="storage-report" :aria-busy="!report">
+    <span v-if="!report" class="d-sr-only" role="status">{{ t('core.loading') }}</span>
+    <i18n-t keypath="views.storage.scannedAt" tag="p" class="text-caption muted mb-5" scope="global">
+      <template #date>
+        <time v-if="report" :datetime="report.scannedAtUtc">{{ formatDate(report.scannedAtUtc) }}</time>
+        <SkeletonBlock v-else width="18ch"/>
+      </template>
+    </i18n-t>
+    <v-alert v-if="report?.isPartial" type="warning" class="mb-6">{{ t('views.storage.partial') }}</v-alert>
     <div class="settings-grid mb-4">
-      <v-card v-for="volume in report.volumes" :key="volume.id" class="card-content">
-        <StorageBar :volume="volume"
-                    :title="t(volume.id === 'recordings' ? 'components.storage.recordingSpace' : 'components.storage.dataSpace')"
+      <v-card v-for="card in volumeCards" :key="card.id" class="card-content">
+        <StorageBar :volume="card.volume"
+                    :title="t(card.id === 'recordings' ? 'components.storage.recordingSpace' : 'components.storage.dataSpace')"
                     detailed/>
-        <div class="storage-root text-caption muted mt-4">{{ volume.path }}</div>
+        <div class="storage-root text-caption muted mt-4">
+          <template v-if="card.volume">{{ card.volume.path }}</template><SkeletonBlock v-else width="22ch"/>
+        </div>
       </v-card>
     </div>
     <v-tabs v-model="tab" color="primary" class="mb-5">
@@ -28,9 +36,9 @@
       <v-text-field v-model="search" :label="t('views.storage.search')" prepend-inner-icon="mdi-magnify" clearable
                     density="compact" style="max-width: 400px"/>
     </div>
-    <StorageUsageTable v-if="visibleRows.length" v-model:page="page" :rows="visibleRows"/>
+    <StorageUsageTable v-if="!report || visibleRows.length" v-model:page="page" :rows="visibleRows" :loading="!report"/>
     <EmptyState v-else :title="t('views.storage.empty')" icon="mdi-harddisk"/>
-  </template>
+  </section>
   <StorageCacheCleanupDialog v-model="cleanupOpen" @busy="cleaning = $event" @cleaned="load(true)"/>
 </template>
 
@@ -43,19 +51,25 @@ import {usePolling} from '@/composables/usePolling'
 import type {StorageUsageReport, StorageUsageRow} from '@/models/storage'
 import {formatDate} from '@/utilities/format'
 import PageHeader from '@/components/common/PageHeader.vue'
+import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import StorageBar from '@/components/common/StorageBar.vue'
 import StorageUsageTable from '@/components/storage/StorageUsageTable.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import StorageCacheCleanupDialog from '@/components/storage/StorageCacheCleanupDialog.vue'
 
 const {t} = useI18n()
 const report = ref<StorageUsageReport>()
+const volumeCards = computed(() => report.value
+  ? report.value.volumes.map(volume => ({id: volume.id, volume}))
+  : [{id: 'recordings', volume: undefined}, {id: 'data', volume: undefined}])
 const tab = ref<'rooms' | 'users' | 'directories'>('rooms')
 const search = ref<string | null>('')
 const page = ref(1)
 const cleanupOpen = ref(false)
 const cleaning = ref(false)
 const {busy, error, run} = useAction()
+let lastLoadForced = false
 let pendingLoad: Promise<unknown> | undefined
 const visibleRows = computed<StorageUsageRow[]>(() => {
   const current = report.value
@@ -87,6 +101,7 @@ async function load(refresh = false): Promise<void> {
   if (cleaning.value) {
     return
   }
+  lastLoadForced = refresh
   const operation = run(async () => {
     report.value = await MediaAPI.storageDetails(refresh)
   })

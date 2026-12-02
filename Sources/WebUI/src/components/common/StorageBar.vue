@@ -1,22 +1,32 @@
 <template>
-  <v-tooltip :disabled="detailed" location="top">
+  <v-tooltip :disabled="detailed || !volume" location="top">
     <template #activator="{ props: tooltipProps }">
       <div v-bind="detailed ? {} : tooltipProps" class="storage-block" :tabindex="detailed ? undefined : 0">
         <div class="d-flex justify-space-between align-center mb-3 text-caption">
           <span class="d-flex align-center ga-2"><v-icon icon="mdi-harddisk" size="16"/>{{ title ?? t('components.storage.recordingSpace') }}</span>
-          <span class="mono muted">{{ usedPercent }}%</span>
+          <span v-if="volume" class="mono muted">{{ usedPercent }}%</span>
+          <SkeletonBlock v-else width="3ch"/>
         </div>
-        <div class="storage-bar" role="meter" :aria-valuenow="usedPercent" :aria-valuemin="0" :aria-valuemax="100"
+        <div v-if="volume" class="storage-bar" role="meter" :aria-valuenow="usedPercent" :aria-valuemin="0" :aria-valuemax="100"
              :aria-label="t('components.storage.usedPercent', { percent: usedPercent })">
           <div v-for="segment in segments" :key="segment.id" class="storage-segment" :class="`storage-${segment.id}`"
                :data-category="segment.id" :style="{ width: `${segment.percent}%` }" :title="segmentLabel(segment)"/>
         </div>
+        <div v-else class="storage-bar"><SkeletonBlock/></div>
         <div class="d-flex justify-space-between mt-2 text-caption muted ga-2">
-          <span>{{ t('components.storage.freeBytes', { bytes: formatBytes(volume.freeBytes) }) }}</span>
-          <span>{{ formatBytes(volume.totalBytes) }}</span>
+          <template v-if="volume">
+            <span>{{ t('components.storage.freeBytes', { bytes: formatBytes(volume.freeBytes) }) }}</span>
+            <span>{{ formatBytes(volume.totalBytes) }}</span>
+          </template>
+          <template v-else><span><SkeletonBlock width="12ch"/></span><span><SkeletonBlock width="7ch"/></span></template>
         </div>
         <div v-if="detailed" class="storage-legend mt-4">
-          <span v-for="segment in segments" :key="segment.id"><i class="legend-dot" :class="`storage-${segment.id}`"/>{{ segmentLabel(segment) }}</span>
+          <span v-for="segment in volume ? segments : placeholderLegend" :key="segment.id"><i class="legend-dot" :class="`storage-${segment.id}`"/>
+            <template v-if="segment.bytes !== undefined">{{ segmentLabel(segment) }}</template>
+            <i18n-t v-else :keypath="`components.storage.${segment.id}`" tag="span" scope="global">
+              <template #bytes><SkeletonBlock width="5ch"/></template>
+            </i18n-t>
+          </span>
         </div>
       </div>
     </template>
@@ -32,11 +42,13 @@ import {computed} from 'vue'
 import type {StorageVolume} from '@/models/media'
 import {formatBytes} from '@/utilities/format'
 import {storageSegments, type StorageSegment} from '@/utilities/storage'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 
 const {t} = useI18n()
-const props = defineProps<{ volume: StorageVolume; detailed?: boolean; title?: string }>()
-const segments = computed(() => storageSegments(props.volume))
-const usedPercent = computed(() => props.volume.totalBytes > 0 ? Math.round(100 - (segments.value.find(segment => segment.id === 'free')?.percent ?? 100)) : 0)
+const props = defineProps<{ volume: StorageVolume | undefined; detailed?: boolean; title?: string }>()
+const segments = computed(() => props.volume ? storageSegments(props.volume) : [])
+const placeholderLegend = ['recordings', 'derived', 'clips', 'trash', 'other', 'free'].map(id => ({id, bytes: undefined}))
+const usedPercent = computed(() => props.volume && props.volume.totalBytes > 0 ? Math.round(100 - (segments.value.find(segment => segment.id === 'free')?.percent ?? 100)) : 0)
 const segmentLabel = (segment: StorageSegment) => t(`components.storage.${segment.id}`, {bytes: formatBytes(segment.bytes)})
 </script>
 

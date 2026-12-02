@@ -1,12 +1,13 @@
 <template>
   <div>
-    <div v-if="title || $slots.filters || (selectionEnabled && sessions.length)" class="session-library-header mb-4"
+    <div v-if="title || $slots.filters || showSelection" class="session-library-header mb-4"
          :class="{ 'session-library-header-titled': title }">
       <h2 v-if="title" class="section-heading">{{ title }}</h2>
       <SessionLibraryToolbar
-        v-if="$slots.filters || (selectionEnabled && sessions.length)"
+        v-if="$slots.filters || showSelection"
         class="session-library-toolbar"
-        :selection-enabled="selectionEnabled && !!sessions.length"
+        :selection-enabled="showSelection"
+        :selection-pending="loading && !sessions.length"
         :selection-mode="selectionMode"
         :selected-count="selectedIds.length"
         :selectable-count="selectableIds.length"
@@ -94,6 +95,7 @@ const props = withDefaults(defineProps<{
   sessions: BroadcastSession[];
   title?: string;
   streamerNames?: Record<string, string>;
+  loading?: boolean;
   allowSelection?: boolean
 }>(), {allowSelection: true})
 const emit = defineEmits<{ removed: [ids: string[]]; retentionChanged: [session: BroadcastSession] }>()
@@ -116,6 +118,7 @@ const transcodeIds = ref<string[]>([])
 const transcodeNotice = ref(false)
 const actionsAllowed = computed(() => auth.canManageRecordings || auth.canViewAnalytics)
 const selectionEnabled = computed(() => auth.canManageRecordings && props.allowSelection)
+const showSelection = computed(() => selectionEnabled.value && (props.sessions.length > 0 || !!props.loading))
 const selectableIds = computed(() => props.sessions.filter(canTrash).map(session => session.id))
 const menuSession = computed(() => props.sessions.find(session => session.id === menuId.value))
 const menuTrashIds = computed(() => selectionEnabled.value && selectedIds.value.includes(menuId.value) ? [...selectedIds.value] : [menuId.value])

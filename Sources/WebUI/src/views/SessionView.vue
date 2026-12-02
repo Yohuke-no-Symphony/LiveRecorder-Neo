@@ -1,10 +1,9 @@
 <template>
-  <v-alert v-if="error || (retentionError && !cancelPermanentOpen)" type="error" class="mb-6">{{ error || retentionError
-    }}<template v-if="error" #append>
-      <v-btn variant="text" size="small" :disabled="busy" @click="refreshSession">{{ t('views.common.retry') }}</v-btn>
-    </template>
-  </v-alert>
-  <v-progress-linear v-if="!detail && busy" indeterminate color="primary"/>
+  <PageHeader v-if="!detail && detailError" :title="t('shell.nav.playRecording')"/>
+  <ContentLoadError v-if="detailError" :message="detailError" @retry="refreshSession"/>
+  <ContentLoadError v-if="streamerError" :message="streamerError" @retry="loadStreamers"/>
+  <v-alert v-if="retentionError && !cancelPermanentOpen" type="error" class="mb-6">{{ retentionError }}</v-alert>
+  <SessionPlaybackLoading v-if="!detail && !detailError"/>
   <v-defaults-provider v-if="detail" :defaults="playbackOverlayDefaults">
     <div class="session-heading mb-6">
       <router-link :to="`/streamers/${detail.session.streamerId}`" class="text-body-2 muted">
@@ -62,69 +61,81 @@
                 </template>
               </v-tooltip>
             </div>
-            <div class="session-actions">
-              <v-tooltip :text="t('sharing.copyPlayback')" location="top">
-                <template #activator="{ props: tooltipProps }">
-                  <v-btn v-bind="tooltipProps" icon="mdi-link-variant" size="40" variant="tonal"
-                         :aria-label="t('sharing.copyPlayback')" :disabled="!canCopyPlaybackLink"
-                         :loading="copyingPlaybackLink" @click="copyPlaybackLink"/>
-                </template>
-              </v-tooltip>
-              <v-tooltip v-if="auth.canViewAnalytics" :text="t('views.analytics.title')" location="top">
-                <template #activator="{ props: tooltipProps }">
-                  <v-btn v-bind="tooltipProps" icon="mdi-chart-timeline-variant" size="40" variant="tonal"
-                         :aria-label="t('views.analytics.title')"
-                         :to="{ path: '/analytics', query: { sessionId: detail.session.id } }"/>
-                </template>
-              </v-tooltip>
-              <v-tooltip v-if="auth.canConfigureRecordings" :text="t('shell.recordingConfiguration.title')"
-                         location="top">
-                <template #activator="{ props: tooltipProps }">
-                  <v-btn v-bind="tooltipProps" icon="mdi-cog-outline" size="40" variant="tonal"
-                         :aria-label="t('shell.recordingConfiguration.title')" @click="configurationOpen = true"/>
-                </template>
-              </v-tooltip>
-              <v-tooltip v-if="auth.canManageRecordings"
-                         :text="t(detail.session.isPermanent ? 'shell.retention.cancelPermanent' : 'shell.retention.keepPermanent')"
-                         location="top">
-                <template #activator="{ props: tooltipProps }">
-                  <v-btn v-bind="tooltipProps" icon="mdi-shield-check-outline" size="40" variant="tonal"
-                         :aria-label="t(detail.session.isPermanent ? 'shell.retention.cancelPermanent' : 'shell.retention.keepPermanent')"
-                         :loading="retentionBusy" @click="setPermanent"/>
-                </template>
-              </v-tooltip>
-              <SessionDownloadMenu v-if="auth.canDownloadRecordings" :session-id="id" @video="downloadOpen = true"/>
-              <v-tooltip v-if="auth.canCreateClips" :text="t('views.session.createClip')" location="top">
-                <template #activator="{ props: tooltipProps }">
-                  <v-btn v-bind="tooltipProps" icon="mdi-content-cut" size="40" color="primary"
-                         :aria-label="t('views.session.createClip')"
-                         :disabled="detail.durationMs <= 0 || clipSelectionInvalid" @click="clipOpen = true"/>
-                </template>
-              </v-tooltip>
-              <v-menu v-if="auth.canManageRecordings && isFinished">
-                <template #activator="{ props: menuProps }">
-                  <v-tooltip :text="t('views.session.actions')" location="top">
-                    <template #activator="{ props: tooltipProps }">
-                      <v-btn v-bind="mergeProps(menuProps, tooltipProps)" icon="mdi-dots-horizontal" size="40"
-                             variant="tonal" :aria-label="t('views.session.actions')"/>
-                    </template>
-                  </v-tooltip>
-                </template>
-                <v-list density="compact">
-                  <v-list-item :title="t('views.session.group')" prepend-icon="mdi-folder-multiple-outline"
-                               @click="groupOpen = true"/>
-                  <v-list-item :title="t('views.session.split')" prepend-icon="mdi-call-split"
-                               :disabled="detail.segments.length < 2" @click="splitOpen = true"/>
-                  <v-divider v-if="auth.isAdmin"/>
-                  <v-list-item v-if="auth.isAdmin" :title="t('transcoding.transcode')" prepend-icon="mdi-video-box"
-                               @click="transcodeOpen = true"/>
-                  <v-list-item v-if="auth.isAdmin" :title="t('views.session.repair')" prepend-icon="mdi-wrench-outline"
-                               @click="openMaintenance('Repair')"/>
-                  <v-list-item v-if="auth.isAdmin" :title="t('views.session.merge')" prepend-icon="mdi-call-merge"
-                               @click="openMaintenance('Merge')"/>
-                </v-list>
-              </v-menu>
-            </div>
+            <SessionActionBar :finished="isFinished">
+              <template #copy>
+                <v-tooltip :text="t('sharing.copyPlayback')" location="top">
+                  <template #activator="{ props: tooltipProps }">
+                    <v-btn v-bind="tooltipProps" icon="mdi-link-variant" size="40" variant="tonal"
+                           :aria-label="t('sharing.copyPlayback')" :disabled="!canCopyPlaybackLink"
+                           :loading="copyingPlaybackLink" @click="copyPlaybackLink"/>
+                  </template>
+                </v-tooltip>
+              </template>
+              <template #analytics>
+                <v-tooltip :text="t('views.analytics.title')" location="top">
+                  <template #activator="{ props: tooltipProps }">
+                    <v-btn v-bind="tooltipProps" icon="mdi-chart-timeline-variant" size="40" variant="tonal"
+                           :aria-label="t('views.analytics.title')"
+                           :to="{ path: '/analytics', query: { sessionId: detail.session.id } }"/>
+                  </template>
+                </v-tooltip>
+              </template>
+              <template #configure>
+                <v-tooltip :text="t('shell.recordingConfiguration.title')" location="top">
+                  <template #activator="{ props: tooltipProps }">
+                    <v-btn v-bind="tooltipProps" icon="mdi-cog-outline" size="40" variant="tonal"
+                           :aria-label="t('shell.recordingConfiguration.title')" @click="configurationOpen = true"/>
+                  </template>
+                </v-tooltip>
+              </template>
+              <template #retention>
+                <v-tooltip :text="t(detail.session.isPermanent ? 'shell.retention.cancelPermanent' : 'shell.retention.keepPermanent')"
+                           location="top">
+                  <template #activator="{ props: tooltipProps }">
+                    <v-btn v-bind="tooltipProps" icon="mdi-shield-check-outline" size="40" variant="tonal"
+                           :aria-label="t(detail.session.isPermanent ? 'shell.retention.cancelPermanent' : 'shell.retention.keepPermanent')"
+                           :loading="retentionBusy" @click="setPermanent"/>
+                  </template>
+                </v-tooltip>
+              </template>
+              <template #download>
+                <SessionDownloadMenu :session-id="id" @video="downloadOpen = true"/>
+              </template>
+              <template #clip>
+                <v-tooltip :text="t('views.session.createClip')" location="top">
+                  <template #activator="{ props: tooltipProps }">
+                    <v-btn v-bind="tooltipProps" icon="mdi-content-cut" size="40" color="primary"
+                           :aria-label="t('views.session.createClip')"
+                           :disabled="detail.durationMs <= 0 || clipSelectionInvalid" @click="clipOpen = true"/>
+                  </template>
+                </v-tooltip>
+              </template>
+              <template #more>
+                <v-menu>
+                  <template #activator="{ props: menuProps }">
+                    <v-tooltip :text="t('views.session.actions')" location="top">
+                      <template #activator="{ props: tooltipProps }">
+                        <v-btn v-bind="mergeProps(menuProps, tooltipProps)" icon="mdi-dots-horizontal" size="40"
+                               variant="tonal" :aria-label="t('views.session.actions')"/>
+                      </template>
+                    </v-tooltip>
+                  </template>
+                  <v-list density="compact">
+                    <v-list-item :title="t('views.session.group')" prepend-icon="mdi-folder-multiple-outline"
+                                 @click="groupOpen = true"/>
+                    <v-list-item :title="t('views.session.split')" prepend-icon="mdi-call-split"
+                                 :disabled="detail.segments.length < 2" @click="splitOpen = true"/>
+                    <v-divider v-if="auth.isAdmin"/>
+                    <v-list-item v-if="auth.isAdmin" :title="t('transcoding.transcode')" prepend-icon="mdi-video-box"
+                                 @click="transcodeOpen = true"/>
+                    <v-list-item v-if="auth.isAdmin" :title="t('views.session.repair')" prepend-icon="mdi-wrench-outline"
+                                 @click="openMaintenance('Repair')"/>
+                    <v-list-item v-if="auth.isAdmin" :title="t('views.session.merge')" prepend-icon="mdi-call-merge"
+                                 @click="openMaintenance('Merge')"/>
+                  </v-list>
+                </v-menu>
+              </template>
+            </SessionActionBar>
           </div>
         </div>
         <SessionBookmarkList class="mt-4" :bookmarks="bookmarks" :loading="bookmarksLoading" :saving="bookmarkSaving"
@@ -265,9 +276,10 @@ import {useRoute, useRouter} from 'vue-router'
 import {MediaAPI} from '@/apis/MediaAPI'
 import {useAuthStore} from '@/stores/auth'
 import {useAction} from '@/composables/useAction'
+import {useContentResource} from '@/composables/useContentResource'
 import {usePolling} from '@/composables/usePolling'
 import {useSessionTimeline} from '@/composables/useSessionTimeline'
-import type {RecordingSegment, SessionDetail, Streamer} from '@/models/media'
+import type {RecordingSegment, SessionDetail} from '@/models/media'
 import type {PlaybackLoadOptions} from '@/models/playbackLoadOptions'
 import type {SessionBookmark} from '@/models/sessionBookmark'
 import type {SessionConfiguration} from '@/models/sessionConfiguration'
@@ -289,6 +301,10 @@ import SessionBookmarkList from '@/components/player/SessionBookmarkList.vue'
 import SessionBookmarkDialog from '@/components/player/SessionBookmarkDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
+import SessionPlaybackLoading from '@/components/player/SessionPlaybackLoading.vue'
+import SessionActionBar from '@/components/player/SessionActionBar.vue'
+import ContentLoadError from '@/components/common/ContentLoadError.vue'
+import PageHeader from '@/components/common/PageHeader.vue'
 import ShareLinkField from '@/components/common/ShareLinkField.vue'
 import StatusChip from '@/components/common/StatusChip.vue'
 import SessionExpiry from '@/components/library/SessionExpiry.vue'
@@ -303,8 +319,8 @@ const router = useRouter()
 const auth = useAuthStore()
 const id = String(route.params.id)
 const detail = ref<SessionDetail>()
-const streamers = ref<Streamer[]>([])
-const streamer = computed(() => streamers.value.find(item => item.id === detail.value?.session.streamerId))
+const {data: streamers, error: streamerError, load: loadStreamers} = useContentResource(MediaAPI.streamers)
+const streamer = computed(() => streamers.value?.find(item => item.id === detail.value?.session.streamerId))
 const offsetMs = ref(0)
 const feedNavigationRevision = ref(0)
 const requestedOffset = computed(() => parsePlaybackOffset(route.query.at))
@@ -363,7 +379,7 @@ const jobCreated = ref(false)
 const maintenanceOpen = ref(false)
 const maintenanceKind = ref<'Repair' | 'Merge'>('Repair')
 const selectedSegments = ref<string[]>([])
-const {busy, error, run} = useAction()
+const {error: detailError, run: runDetail} = useAction()
 const {busy: retentionBusy, error: retentionError, run: runRetention} = useAction()
 const {busy: maintenanceBusy, error: maintenanceError, run: runMaintenance} = useAction()
 const {busy: segmentDeleting, error: segmentDeleteError, run: runSegmentDelete} = useAction()
@@ -399,11 +415,7 @@ onBeforeUnmount(() => {
   disposed = true;
   detailRequest++
 })
-onMounted(async () => {
-  await run(async () => {
-    streamers.value = await MediaAPI.streamers()
-  })
-})
+onMounted(loadStreamers)
 
 function parsePlaybackOffset(value: unknown): number | undefined {
   if (typeof value !== 'string' || !value.trim()) {
@@ -440,7 +452,7 @@ async function refreshSession(): Promise<void> {
     return
   }
   const request = ++detailRequest
-  await run(async () => {
+  await runDetail(async () => {
     const updated = await MediaAPI.session(id).catch(value => {
       if (!disposed && request === detailRequest) {
         throw value
@@ -625,31 +637,9 @@ async function createMaintenance(): Promise<void> {
 }
 </script>
 
+<style scoped src="../components/player/sessionPlaybackLayout.css"></style>
+
 <style scoped>
-.session-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.playback-layout {
-  --playback-sidebar-width: 400px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--playback-sidebar-width);
-  gap: 24px;
-  align-items: start;
-}
-
-.playback-feed {
-  position: sticky;
-  top: calc(var(--v-layout-top, 0px) + 24px);
-  height: calc(100dvh - var(--v-layout-top, 0px) - 120px);
-}
-
-.playback-main {
-  min-width: 0;
-}
-
 .playback-layout:fullscreen {
   width: 100%;
   height: 100%;
@@ -675,59 +665,6 @@ async function createMaintenance(): Promise<void> {
   border-radius: 0;
   border-block: 0;
   border-right: 0;
-}
-
-.session-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 16px;
-}
-
-.session-meta h1 {
-  margin: 0;
-  font-size: 1.55rem;
-  font-weight: 600;
-  line-height: 1.4;
-  letter-spacing: -.025em;
-  overflow-wrap: anywhere;
-}
-
-.session-details {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px 20px;
-}
-
-.session-info {
-  display: flex;
-  flex: 1 1 360px;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  min-width: 0;
-}
-
-.session-info-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: rgba(var(--v-theme-on-surface), .65);
-  font-size: .75rem;
-  line-height: 1.5;
-  white-space: nowrap;
-}
-
-.session-actions {
-  display: flex;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-  max-width: 100%;
 }
 
 .session-segments :deep(.v-expansion-panels) {
@@ -761,20 +698,4 @@ async function createMaintenance(): Promise<void> {
   overflow-y: auto;
 }
 
-@media (min-width: 1600px) {
-  .playback-layout {
-    --playback-sidebar-width: 420px;
-  }
-}
-
-@media (max-width: 1200px) {
-  .playback-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .playback-feed {
-    position: static;
-    height: calc(100dvh - var(--v-layout-top, 0px) - 48px);
-  }
-}
 </style>

@@ -8,7 +8,7 @@
                :aria-label="t('components.bookmarks.refresh')" @click="emit('refresh')"/>
       </template>
     </CardHeader>
-    <v-progress-linear v-if="loading" indeterminate color="primary" :aria-label="t('components.bookmarks.loading')"/>
+    <v-progress-linear v-if="loading && bookmarks.length" indeterminate color="primary" :aria-label="t('components.bookmarks.loading')"/>
     <v-alert v-if="error" type="error" variant="tonal" density="compact" class="ma-4">{{ error }}</v-alert>
     <ul v-if="bookmarks.length" class="bookmark-rows">
       <li v-for="bookmark in bookmarks" :key="bookmark.id" class="bookmark-row">
@@ -42,7 +42,10 @@
         </div>
       </li>
     </ul>
-    <p v-else-if="!loading" class="bookmark-empty text-body-2 muted">{{ t('components.bookmarks.empty') }}</p>
+    <p v-else-if="loading" class="bookmark-empty text-body-2" role="status" :aria-label="t('components.bookmarks.loading')">
+      <SkeletonBlock width="8em"/>
+    </p>
+    <p v-else-if="!error" class="bookmark-empty text-body-2 muted">{{ t('components.bookmarks.empty') }}</p>
   </v-card>
 </template>
 
@@ -51,6 +54,7 @@ import {useI18n} from 'vue-i18n'
 import type {SessionBookmark} from '@/models/sessionBookmark'
 import {formatNumber, formatTimecode} from '@/utilities/format'
 import CardHeader from '@/components/common/CardHeader.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 
 withDefaults(defineProps<{
   bookmarks: SessionBookmark[];

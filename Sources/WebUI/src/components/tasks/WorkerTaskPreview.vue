@@ -1,16 +1,22 @@
 <template>
-  <div class="worker-task-preview">
-    <div class="worker-task-heading"><span class="text-caption muted">{{ t('taskHistory.activeTasks') }}</span><a
-      :href="`/admin/worker-tasks?workerId=${encodeURIComponent(workerId)}&state=active`" class="text-caption">{{
-      t('taskHistory.viewAll') }}<v-icon icon="mdi-chevron-right" size="14"/>
-    </a></div>
-    <div v-for="task in tasks.slice(0, 3)" :key="taskKey(task)" class="worker-task-item" :data-task-id="task.id">
+  <div class="worker-task-preview" :aria-busy="!tasks && !unavailable">
+    <div class="worker-task-heading">
+      <span class="text-caption muted">{{ t('taskHistory.activeTasks') }}</span>
+      <router-link v-if="workerId" :to="{ path: '/admin/worker-tasks', query: { workerId, state: 'active' } }" class="text-caption">
+        {{ t('taskHistory.viewAll') }}<v-icon icon="mdi-chevron-right" size="14"/>
+      </router-link>
+      <SkeletonBlock v-else width="5ch"/>
+    </div>
+    <div v-for="task in tasks?.slice(0, 3)" :key="taskKey(task)" class="worker-task-item" :data-task-id="task.id">
       <span class="worker-task-title"
             :title="task.title">{{ task.title || t('components.library.unnamedSession') }}</span>
       <StatusChip :status="task.state"/>
       <TaskStages :stages="task.stages" :task-type="task.type" @select="emit('stage', task, $event)"/>
     </div>
-    <p v-if="!tasks.length" class="text-caption muted">{{ t('taskHistory.noActiveTasks') }}</p>
+    <div v-if="!tasks && !unavailable" class="worker-task-item" role="status" :aria-label="t('taskHistory.loading')">
+      <SkeletonBlock width="12ch"/><SkeletonBlock width="4em" height="20px" rounded="8px"/>
+    </div>
+    <p v-else-if="tasks && !tasks.length" class="text-caption muted">{{ t('taskHistory.noActiveTasks') }}</p>
   </div>
 </template>
 
@@ -19,9 +25,10 @@ import {useI18n} from 'vue-i18n'
 import type {TaskSummary} from '@/models/taskHistory'
 import {taskKey} from '@/utilities/taskHistory'
 import StatusChip from '@/components/common/StatusChip.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import TaskStages from './TaskStages.vue'
 
-defineProps<{ workerId: string; tasks: TaskSummary[] }>()
+defineProps<{ workerId?: string; tasks?: TaskSummary[]; unavailable?: boolean }>()
 const emit = defineEmits<{ stage: [task: TaskSummary, id: string] }>()
 const {t} = useI18n()
 </script>

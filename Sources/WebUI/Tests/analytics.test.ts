@@ -6,11 +6,12 @@ import { createPinia } from 'pinia'
 import RelationshipCharts from '../src/components/analytics/RelationshipCharts.vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AnalyticsView from '../src/views/AnalyticsView.vue'
+import ContentLoadError from '../src/components/common/ContentLoadError.vue'
 import SessionPickerDialog from '../src/components/library/SessionPickerDialog.vue'
 import ActivityChart from '../src/components/analytics/ActivityChart.vue'
 import AnalyticsTable from '../src/components/analytics/AnalyticsTable.vue'
 import UserRanking from '../src/components/analytics/UserRanking.vue'
-import type { Analytics, BroadcastSession } from '../src/models/media'
+import type { Analytics, BroadcastSession, SessionDetail } from '../src/models/media'
 import { formatMoney } from '../src/utilities/format'
 import { i18n } from '../src/plugins/i18n'
 
@@ -22,7 +23,7 @@ const card = defineComponent({ setup: (_, { slots }) => () => h('div', slots.def
 const table = defineComponent({ setup: (_, { slots }) => () => h('table', slots.default?.()) })
 const select = defineComponent({ props: ['modelValue', 'items', 'label'], emits: ['update:modelValue'], setup: (props, { emit }) => () => h('select', { value: props.modelValue, 'aria-label': props.label, onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLSelectElement).value) }, props.items.map((item: { value: string; title: string }) => h('option', { value: item.value }, item.title))) })
 const button = defineComponent({ emits: ['click'], setup: (_, { slots, emit }) => () => h('button', { onClick: () => emit('click') }, slots.default?.()) })
-const stubs = { SessionPickerDialog: true, AnalyticsRangeOverview: true, AnalyticsContributions: true, VCombobox: true, RelationshipCharts: true, AiAnalysisPanel: true, AiAnalysisToolbar: true, AiAnalysisDetailsDialog: true, VCard: card, VTable: table, VSelect: select, VAlert: card, VProgressLinear: true, VMenu: true, VTooltip: true, VBtn: button, VBtnToggle: card, VDivider: true, VListItem: true, VProgressCircular: true, VIcon: true, VDialog: true, VTextField: true }
+const stubs = { SessionPickerDialog: true, AnalyticsRangeOverview: true, AnalyticsContributions: true, VCombobox: true, EChartSurface: true, AiAnalysisPanel: true, AiAnalysisToolbar: true, AiAnalysisDetailsDialog: true, VCard: card, VTable: table, VSelect: select, VAlert: card, VProgressLinear: true, VMenu: true, VTooltip: true, VBtn: button, VBtnToggle: card, VDivider: true, VListItem: true, VProgressCircular: true, VIcon: true, VDialog: true, VTextField: true }
 const mounted: VueWrapper[] = []
 
 function source(id = 's1'): BroadcastSession
@@ -81,6 +82,79 @@ afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); vi.us
 
 describe('分析流水与分类', () =>
 {
+  it('查找场次与读取报表期间保持加载反馈，场次详情较慢时先展示已到达的统计', async () =>
+  {
+    const lookup = deferred<BroadcastSession[]>()
+    const metrics = deferred<Analytics>()
+    const detail = deferred<SessionDetail>()
+    sessions.mockReturnValueOnce(lookup.promise)
+    analytics.mockReturnValueOnce(metrics.promise)
+    sessionDetail.mockReturnValueOnce(detail.promise)
+    const { wrapper } = await mountView()
+    const skeleton = wrapper.get('.analytics-loading')
+    expect(skeleton.find('.analytics-navigation').exists()).toBe(true)
+    expect(skeleton.find('.analytics-range-toolbar[inert]').exists()).toBe(true)
+    expect(skeleton.findAll('.analytics-stats > .card-content')).toHaveLength(8)
+    expect(skeleton.findAll('.stat-label')).toHaveLength(8)
+    expect(skeleton.findAll('.stat-heading v-tooltip-stub')).toHaveLength(4)
+    expect(skeleton.find('.scatter-placeholder').exists()).toBe(true)
+    expect(skeleton.find('.media-grid').exists()).toBe(false)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    lookup.resolve([source()])
+    await flushPromises()
+    expect(wrapper.find('.analytics-loading').exists()).toBe(true)
+    expect(wrapper.find('#analytics-contributions analytics-contributions-stub').exists()).toBe(true)
+    metrics.resolve(report())
+    await flushPromises()
+    expect(wrapper.get('[data-stat="danmuCount"] .stat-value').text()).toBe('2')
+    expect(wrapper.find('.analytics-range-toolbar[inert]').exists()).toBe(true)
+    expect(wrapper.find('#analytics-relationships .timeline-placeholder').exists()).toBe(true)
+    detail.resolve({ session: source(), durationMs: 60000, segments: [], gaps: [] })
+    await flushPromises()
+    expect(wrapper.find('.analytics-range-toolbar:not([inert])').exists()).toBe(true)
+    expect(wrapper.find('.analytics-loading').exists()).toBe(false)
+  })
+
+  it('场次与 AI 先到可以独立显示，报表统计和图表仍占据原位', async () =>
+  {
+    const metrics = deferred<Analytics>()
+    analytics.mockReturnValueOnce(metrics.promise)
+    const { wrapper } = await mountView('/analytics?sessionId=early')
+    expect(wrapper.get('.session-selector').text()).toContain('测试直播 early')
+    expect(wrapper.get('.analytics-loading').find('.timeline-placeholder').exists()).toBe(true)
+    expect(wrapper.get('#analytics-ai ai-analysis-panel-stub').attributes('loading')).toBe('false')
+    expect(wrapper.find('[data-stat]').exists()).toBe(false)
+    metrics.resolve(report())
+    await flushPromises()
+    expect(wrapper.find('.analytics-loading').exists()).toBe(false)
+    expect(wrapper.findAll('.analytics-stats [data-stat]')).toHaveLength(8)
+  })
+
+  it('查找失败只重试场次，刷新分析失败保留现有统计并能单独重试', async () =>
+  {
+    sessions.mockRejectedValueOnce(new Error('场次查询失败'))
+    const { wrapper } = await mountView()
+    expect(wrapper.getComponent(ContentLoadError).props('message')).toBe('场次查询失败')
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    wrapper.getComponent(ContentLoadError).vm.$emit('retry')
+    await flushPromises()
+    const pending = deferred<Analytics>()
+    analytics.mockReturnValueOnce(pending.promise)
+    await wrapper.get('button[aria-label="' + i18n.global.t('replay.refresh') + '"]').trigger('click')
+    expect(wrapper.get('[data-stat="danmuCount"] .stat-value').text()).toBe('2')
+    expect(wrapper.find('.analytics-loading').exists()).toBe(false)
+    pending.reject(new Error('报表刷新失败'))
+    await flushPromises()
+    expect(wrapper.getComponent(ContentLoadError).props('message')).toBe('报表刷新失败')
+    expect(wrapper.get('[data-stat="danmuCount"] .stat-value').text()).toBe('2')
+    analytics.mockResolvedValueOnce({ ...report(), danmuCount: 3 })
+    wrapper.getComponent(ContentLoadError).vm.$emit('retry')
+    await flushPromises()
+    expect(wrapper.get('[data-stat="danmuCount"] .stat-value').text()).toBe('3')
+    expect(sessionDetail).toHaveBeenCalledTimes(2)
+    expect(sessions).toHaveBeenCalledTimes(2)
+  })
+
   it('在线人数区分零与未知，并显示观测覆盖率', async () =>
   {
     const data = report()

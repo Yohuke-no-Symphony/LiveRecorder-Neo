@@ -3,7 +3,8 @@
     <v-card class="auth-card">
       <AppBrand/>
       <h1 class="auth-title">{{ t('passwordReset.forgot') }}</h1>
-      <v-progress-linear v-if="loading" indeterminate color="primary" class="mb-6"/>
+      <FormLoading v-if="enabled === undefined && !loadError" :rows="['note', 'field', 'submit']"
+                   :label="t('passwordReset.forgot')"/>
       <v-alert v-if="loadError" type="error" class="mb-6">{{ loadError }}<v-btn variant="text" @click="loadOptions">{{ t('views.common.retry') }}</v-btn>
       </v-alert>
       <v-alert v-else-if="enabled === false" type="info" class="mb-6">{{ t('passwordReset.unavailable') }}</v-alert>
@@ -28,6 +29,7 @@ import {useI18n} from 'vue-i18n'
 import {AuthAPI} from '@/apis/AuthAPI'
 import {useAction} from '@/composables/useAction'
 import AppBrand from '@/components/common/AppBrand.vue'
+import FormLoading from '@/components/common/FormLoading.vue'
 
 const {t} = useI18n()
 const email = ref('')

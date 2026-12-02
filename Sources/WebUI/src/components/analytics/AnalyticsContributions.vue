@@ -20,28 +20,21 @@
         </v-btn>
       </div>
     </div>
-    <dl v-if="page && view === 'events'" class="contribution-stats">
-      <div>
-        <dt>{{ t('contributions.records') }}</dt>
-        <dd>{{ formatNumber(page.summary.count) }}</dd>
-      </div>
-      <div>
-        <dt>{{ t('contributions.senders') }}</dt>
-        <dd>{{ formatNumber(page.summary.users) }}</dd>
-      </div>
-      <div>
-        <dt>{{ t('contributions.quantity') }}</dt>
-        <dd>{{ formatNumber(page.summary.quantity) }}</dd>
-      </div>
-      <div>
-        <dt>{{ t(kind === 'RedPocket' ? 'contributions.battery' : 'contributions.amount') }}</dt>
-        <dd>{{ kind === 'RedPocket' ? batteryValue(page.summary.totalBattery) : formatMoney(page.summary.amount) }}</dd>
+    <dl v-if="view === 'events' && (page || loading)" class="contribution-stats">
+      <div v-for="stat in summaryStats" :key="stat.label">
+        <dt>{{ t(stat.label) }}</dt>
+        <dd>
+          <SkeletonBlock v-if="stat.value === undefined" width="3.25rem" height="1em"/>
+          <template v-else>{{ stat.value }}</template>
+        </dd>
       </div>
     </dl>
-    <div v-else-if="page" class="contribution-user-totals text-caption muted">
-      <span>{{ t('contributions.senders') }} <b>{{ formatNumber(page.summary.users) }}</b></span>
-      <span>{{ t('contributions.records') }} <b>{{ formatNumber(page.summary.count) }}</b></span>
-      <span>{{ t('contributions.knownTotal') }} <b>{{ formatMoney(page.summary.amount) }}</b></span>
+    <div v-else-if="view === 'users' && (page || loading)" class="contribution-user-totals text-caption muted">
+      <div v-for="stat in summaryStats" :key="stat.label">
+        {{ t(stat.label) }}
+        <SkeletonBlock v-if="stat.value === undefined" width="2.5rem"/>
+        <b v-else>{{ stat.value }}</b>
+      </div>
     </div>
     <div class="contribution-notes text-caption muted">
       <template v-if="page && (view === 'users' || kind !== 'RedPocket')">
@@ -51,18 +44,63 @@
           formatNumber(page.summary.unknownAmountCount) }) }}</p>
       </template>
     </div>
-    <v-progress-linear v-if="loading" indeterminate color="primary" :aria-label="t('contributions.loading')"
+    <v-progress-linear v-if="loading && page" indeterminate color="primary" :aria-label="t('contributions.loading')"
                        class="my-3"/>
     <v-alert v-if="error" type="error" variant="tonal" density="compact" class="my-3">
       <div class="contribution-error"><span>{{ error }}</span>
         <v-btn size="small" variant="text" :disabled="loading" @click="retry">{{ t('contributions.retry') }}</v-btn>
       </div>
     </v-alert>
-    <div ref="userGrid" class="contribution-user-grid" :class="{ 'has-users': view === 'users' && page?.items.length }"
-         :aria-busy="loading">
+    <div ref="userGrid" class="contribution-user-grid" :class="{ 'has-users': view === 'users' && (page?.items.length || initialLoading) }"
+         :role="view === 'users' && initialLoading ? 'status' : undefined" :aria-busy="view === 'users' ? loading : undefined"
+         :aria-label="view === 'users' && initialLoading ? t('contributions.loading') : undefined">
+      <template v-if="view === 'users' && initialLoading">
+        <article v-for="card in gridColumns" :key="card" class="loading-user-card" aria-hidden="true">
+          <div class="d-flex align-start justify-space-between ga-3">
+            <div class="d-flex align-center ga-2">
+              <SkeletonBlock width="28px" height="28px" rounded="50%"/>
+              <SkeletonBlock width="5rem"/>
+            </div>
+            <div class="d-flex flex-column align-end ga-1">
+              <SkeletonBlock width="2.5rem" height=".6rem"/>
+              <SkeletonBlock width="3rem" height=".95rem"/>
+            </div>
+          </div>
+          <div class="loading-user-categories">
+            <div v-for="category in categories" :key="category.value" class="d-flex flex-column ga-1">
+              <div class="d-flex align-center ga-1">
+                <SkeletonBlock width="15px" height="15px"/>
+                <SkeletonBlock width="40%"/>
+              </div>
+              <SkeletonBlock width="48%"/>
+            </div>
+          </div>
+        </article>
+      </template>
       <AnalyticsContributionUserCard v-for="item in view === 'users' ? page?.items ?? [] : []" :key="item.id"
                                      :user="item"/>
     </div>
+    <ContentLoading v-if="view === 'events' && initialLoading" :label="t('contributions.loading')">
+      <div class="contribution-list" aria-hidden="true">
+        <article v-for="row in 3" :key="row" class="contribution-row">
+          <div class="contribution-sender">
+            <div class="d-flex align-center ga-2">
+              <SkeletonBlock width="28px" height="28px" rounded="50%"/>
+              <SkeletonBlock width="5rem"/>
+            </div>
+            <SkeletonBlock width="3.5rem" height=".65rem"/>
+          </div>
+          <div v-if="kind === 'SuperChat'" class="contribution-body loading-super-chat">
+            <SkeletonBlock width="3.25rem"/>
+            <SkeletonBlock width="72%"/>
+          </div>
+          <div v-else class="contribution-body d-flex align-start justify-space-between ga-3">
+            <SkeletonBlock width="45%"/>
+            <SkeletonBlock width="3.25rem"/>
+          </div>
+        </article>
+      </div>
+    </ContentLoading>
     <div v-if="view === 'events' && page?.items.length" class="contribution-list" :aria-busy="loading">
       <article v-for="item in page.items" :key="item.id" class="contribution-row" :data-contribution-id="item.id">
         <div class="contribution-sender">
@@ -112,7 +150,9 @@ import type {ContributionFilter, ContributionKind, ContributionView} from '@/mod
 import {useAnalyticsContributions} from '@/composables/useAnalyticsContributions'
 import {formatDuration, formatMoney, formatNumber} from '@/utilities/format'
 import ContentCard from '@/components/common/ContentCard.vue'
+import ContentLoading from '@/components/common/ContentLoading.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import AnalyticsUserIdentity from './AnalyticsUserIdentity.vue'
 import AnalyticsContributionUserCard from './AnalyticsContributionUserCard.vue'
 import ScContent from '@/components/events/ScContent.vue'
@@ -138,6 +178,19 @@ const categories: { value: ContributionKind; label: string; icon: string; color:
 const {page, cursor, loading, error, hasPrevious, hasNext, next, previous, retry} = useAnalyticsContributions(
   () => props.sessionId, requestedKind, view, () => props.range, () => props.refreshKey, pageSize,
 )
+const initialLoading = computed(() => loading.value && !page.value)
+const summaryStats = computed(() => {
+  const summary = page.value?.summary
+  const records = {label: 'contributions.records', value: summary && formatNumber(summary.count)}
+  const senders = {label: 'contributions.senders', value: summary && formatNumber(summary.users)}
+  const amount = summary && formatMoney(summary.amount)
+  if (view.value === 'users') { return [senders, records, {label: 'contributions.knownTotal', value: amount}] }
+  return [
+    records, senders, {label: 'contributions.quantity', value: summary && formatNumber(summary.quantity)},
+    kind.value === 'RedPocket' ? {label: 'contributions.battery', value: summary && batteryValue(summary.totalBattery)}
+      : {label: 'contributions.amount', value: amount},
+  ]
+})
 
 watch(userGrid, (element, _previous, onCleanup) => {
   if (!element) {
@@ -249,6 +302,31 @@ function playbackUrl(offsetMs: number): string {
 
 .contribution-user-grid.has-users {
   margin: 12px 0;
+}
+
+.loading-user-card {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid rgba(var(--v-theme-on-surface), .1);
+  border-radius: 10px;
+  background: rgba(var(--v-theme-on-surface), .015);
+}
+
+.loading-user-categories {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin-top: 12px;
+}
+
+.loading-super-chat {
+  display: grid;
+  align-content: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-inline-start: 3px solid rgb(var(--v-theme-info));
+  border-radius: 4px;
+  background: rgba(var(--v-theme-info), .065);
 }
 
 .contribution-row {

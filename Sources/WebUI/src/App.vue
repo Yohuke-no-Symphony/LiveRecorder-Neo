@@ -7,12 +7,13 @@
         <v-btn block color="primary" @click="reload">{{ t('core.errors.retry') }}</v-btn>
       </v-card>
     </div>
-    <AppShell v-else-if="showShell">
-      <router-view :key="route.path"/>
+    <AppShell v-else-if="showShell" :key="auth.user?.id">
+      <router-view v-if="canAccessRoute(route.meta, auth)" :key="route.path"/>
+      <ContentLoading v-else/>
     </AppShell>
-    <router-view v-else-if="auth.ready"/>
+    <router-view v-else-if="auth.ready && route.meta.public" :key="route.path"/>
     <div v-else class="auth-page">
-      <v-progress-circular indeterminate color="primary"/>
+      <ContentLoading/>
     </div>
     <div v-if="!showShell" class="public-language-menu">
       <AppLanguageMenu/>
@@ -21,29 +22,28 @@
 </template>
 
 <script setup lang="ts">
-import {computed, ref, watchEffect} from 'vue'
+import {computed, onScopeDispose, ref, watchEffect} from 'vue'
 import {useI18n} from 'vue-i18n'
-import {useRoute} from 'vue-router'
-import router from './router'
+import {useRoute, useRouter} from 'vue-router'
+import {canAccessRoute} from '@/router/access'
 import {useAuthStore} from '@/stores/auth'
+import ContentLoading from '@/components/common/ContentLoading.vue'
 import AppShell from '@/components/layout/AppShell.vue'
 import AppLanguageMenu from '@/components/layout/AppLanguageMenu.vue'
 
 const auth = useAuthStore()
 const route = useRoute()
+const router = useRouter()
 const {t, locale} = useI18n()
 const startupError = ref('')
-const showShell = computed(() => !startupError.value && auth.hasAccess && !route.meta.public)
+const showShell = computed(() => !startupError.value && auth.ready && route.matched.length > 0 && auth.hasAccess && !route.meta.public)
 watchEffect(() => {
   document.documentElement.lang = locale.value
   document.title = t('core.brand.name')
 })
-router.onError(error => {
-  startupError.value = error.message
-})
-void auth.bootstrap().catch(error => {
+onScopeDispose(router.onError(error => {
   startupError.value = error instanceof Error ? error.message : t('core.errors.connection')
-})
+}))
 
 function reload(): void {
   window.location.reload()

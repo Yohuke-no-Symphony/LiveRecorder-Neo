@@ -13,6 +13,10 @@
     </v-btn>
   </PageHeader>
   <v-alert v-if="error && !pendingPurge" type="error" class="trash-error mb-6">{{ error }}</v-alert>
+  <ContentLoadError v-if="storageError" class="mb-4" :message="storageError" @retry="refreshStorage(true)"/>
+  <ContentLoading v-else-if="!volumes" class="mb-7" :label="t('components.storage.recordingSpace')">
+    <v-card class="card-content"><StorageBar :volume="recordingVolume" detailed/></v-card>
+  </ContentLoading>
   <v-card v-if="recordingVolume" class="card-content mb-7">
     <StorageBar :volume="recordingVolume" detailed/>
   </v-card>
@@ -21,7 +25,11 @@
     <v-tab v-for="kind in tabs" :key="kind" :value="kind" :disabled="busy || !!pendingPurge">{{ kindLabel(kind) }}
     </v-tab>
   </v-tabs>
-  <v-card>
+  <ContentLoadError v-if="listError" class="mb-4" :message="listError" @retry="loadEntries"/>
+  <DataTableLoading v-else-if="!entries" :headers="headers"
+                    :selection="!management || auth.canManageClips || auth.canPurgeRecordings"
+                    :label="t(management ? 'shell.nav.trashManagement' : 'shell.nav.trash')"/>
+  <v-card v-if="entries">
     <v-data-table
       :model-value="selectedIds"
       v-model:page="page"
@@ -32,7 +40,6 @@
       :select-all-label="t('views.trash.allSelectable')"
       :items-per-page="25"
       :items-per-page-options="[25, 50, 100]"
-      :loading="busy && !visibleEntries.length"
       :no-data-text="t('views.trash.empty')"
       :aria-label="t(management ? 'shell.nav.trashManagement' : 'shell.nav.trash')"
       item-value="id"
@@ -87,11 +94,15 @@ import {useI18n} from 'vue-i18n'
 import {computed, ref, watch} from 'vue'
 import {MediaAPI} from '@/apis/MediaAPI'
 import {useAction} from '@/composables/useAction'
+import {useContentResource} from '@/composables/useContentResource'
 import {usePolling} from '@/composables/usePolling'
 import {useAuthStore} from '@/stores/auth'
-import type {StorageVolume, TrashEntry} from '@/models/media'
+import type {TrashEntry} from '@/models/media'
 import {formatBytes, formatDate, formatNumber} from '@/utilities/format'
 import PageHeader from '@/components/common/PageHeader.vue'
+import ContentLoading from '@/components/common/ContentLoading.vue'
+import DataTableLoading from '@/components/common/DataTableLoading.vue'
+import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import StorageBar from '@/components/common/StorageBar.vue'
 
@@ -107,13 +118,14 @@ const {t} = useI18n()
 const auth = useAuthStore()
 const activeKind = ref('All')
 const tabs = computed(() => ['All', 'Clip', 'Session', 'Segment'].filter(kind => kind === 'All' || canSeeManagedKind(kind)))
-const entries = ref<TrashEntry[]>([])
-const volumes = ref<StorageVolume[]>([])
-const recordingVolume = computed(() => volumes.value.find(volume => volume.id === 'recordings'))
+const {data: entries, loading: listLoading, error: listError, load: loadEntries} = useContentResource(() => MediaAPI.trash(props.management))
+const {data: volumes, loading: storageLoading, error: storageError, load: loadVolumes} = useContentResource(MediaAPI.storage)
+const recordingVolume = computed(() => volumes.value?.find(volume => volume.id === 'recordings'))
 const page = ref(1)
 const selectedIds = ref<string[]>([])
 const pendingPurge = ref<PendingPurge>()
-const {busy, error, run} = useAction()
+const {busy: actionBusy, error, run} = useAction()
+const busy = computed(() => actionBusy.value || listLoading.value)
 const headers = computed(() => [
   {key: 'title', title: t('views.trash.name'), cellProps: {class: 'py-5'}},
   ...(props.management ? [{
@@ -126,7 +138,7 @@ const headers = computed(() => [
   {key: 'purgeAtUtc', title: t('views.trash.purgeAt'), cellProps: {class: 'text-caption muted'}},
   {key: 'actions', title: '', sortable: false},
 ])
-const scopedEntries = computed(() => entries.value.filter(entry => props.management ? canSeeManagedKind(entry.kind)
+const scopedEntries = computed(() => (entries.value ?? []).filter(entry => props.management ? canSeeManagedKind(entry.kind)
   : entry.kind === 'Clip' && entry.ownerId === auth.user?.id))
 const visibleEntries = computed(() => activeKind.value === 'All' ? scopedEntries.value
   : scopedEntries.value.filter(entry => entry.kind === activeKind.value))
@@ -199,22 +211,22 @@ function errorMessage(value: unknown): string {
   return value instanceof Error && value.message ? value.message : t('components.common.operationFailed')
 }
 
+async function refreshStorage(refresh: boolean): Promise<void> {
+  if (refresh && storageLoading.value) {
+    await loadVolumes()
+  }
+  await loadVolumes(refresh)
+}
+
 async function refreshEntriesAndStorage(refresh: boolean): Promise<void> {
-  const [list, storage] = await Promise.allSettled([MediaAPI.trash(props.management), MediaAPI.storage(refresh)])
-  if (list.status === 'fulfilled') {
-    entries.value = list.value
-  }
-  if (storage.status === 'fulfilled') {
-    volumes.value = storage.value
-  }
-  error.value = [list, storage].flatMap(result => result.status === 'rejected' ? [errorMessage(result.reason)] : []).join('\n')
+  await Promise.all([loadEntries(), refreshStorage(refresh)])
 }
 
 async function load(refresh = false): Promise<void> {
   if (busy.value || pendingPurge.value) {
     return
   }
-  await run(() => refreshEntriesAndStorage(refresh))
+  await refreshEntriesAndStorage(refresh)
 }
 
 async function restore(entry: TrashEntry): Promise<void> {
@@ -223,7 +235,7 @@ async function restore(entry: TrashEntry): Promise<void> {
   }
   await run(async () => {
     await MediaAPI.restoreTrash(entry.id, props.management)
-    entries.value = entries.value.filter(item => item.id !== entry.id)
+    entries.value = entries.value?.filter(item => item.id !== entry.id)
     await refreshEntriesAndStorage(true)
   })
 }
@@ -273,13 +285,13 @@ async function purgeBatch(pending: PendingPurge): Promise<void> {
     }
   }
 
-  entries.value = entries.value.filter(entry => !completed.has(entry.id))
+  entries.value = entries.value?.filter(entry => !completed.has(entry.id))
   await refreshEntriesAndStorage(true)
   const purgeableIds = new Set(purgeableEntries.value.map(entry => entry.id))
   const remaining = pending.entries.filter(entry => !completed.has(entry.id) && purgeableIds.has(entry.id))
   pendingPurge.value = remaining.length ? {...pending, entries: remaining} : undefined
-  if (error.value) {
-    failures.push(error.value)
+  if (remaining.length) {
+    failures.push(...[listError.value, storageError.value].filter(Boolean))
   }
   error.value = failures.join('\n')
 }
@@ -303,7 +315,7 @@ async function purge(): Promise<void> {
     }
     const id = pending.entries[0]!.id
     await MediaAPI.purgeTrash(id, props.management)
-    entries.value = entries.value.filter(entry => entry.id !== id)
+    entries.value = entries.value?.filter(entry => entry.id !== id)
     pendingPurge.value = undefined
     await refreshEntriesAndStorage(true)
   })

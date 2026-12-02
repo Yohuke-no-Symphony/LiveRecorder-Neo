@@ -40,7 +40,23 @@
         </details>
       </article>
     </template>
-    <p v-else-if="!loading" class="text-caption muted py-6">{{ t('replay.aiEmpty') }}</p>
+    <ContentLoading v-else-if="loading" :label="t('replay.aiTitle')">
+      <div class="analysis-overview my-4 report-lines" aria-hidden="true">
+        <SkeletonBlock width="94%"/><SkeletonBlock width="66%"/>
+      </div>
+      <article class="topic-card" aria-hidden="true">
+        <div class="topic-heading">
+          <SkeletonBlock width="min(14rem, 55%)" height="1rem"/>
+          <SkeletonBlock width="6rem"/>
+        </div>
+        <div class="my-3 report-lines"><SkeletonBlock/><SkeletonBlock width="74%"/></div>
+        <div class="analysis-actions">
+          <SkeletonBlock width="6rem" height="28px" rounded="8px"/><SkeletonBlock width="3rem"/>
+        </div>
+      </article>
+    </ContentLoading>
+    <ContentLoadError v-else-if="error" :message="error" @retry="emit('retry')"/>
+    <p v-else class="text-caption muted py-6">{{ t('replay.aiEmpty') }}</p>
   </ContentCard>
 </template>
 
@@ -52,16 +68,20 @@ import type {AiAnalysisResult} from '@/models/aiAnalysis'
 import type {AnalyticsRange} from '@/models/analyticsRange'
 import {formatDuration} from '@/utilities/format'
 import ContentCard from '@/components/common/ContentCard.vue'
+import ContentLoadError from '@/components/common/ContentLoadError.vue'
+import ContentLoading from '@/components/common/ContentLoading.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 
 const props = defineProps<{
   sessionId: string;
   result?: AiAnalysisResult | null;
   resultStale: boolean;
   hasBothResults: boolean;
-  loading: boolean
+  loading: boolean;
+  error?: string
 }>()
 const showPartial = defineModel<boolean>('showPartial', {required: true})
-const emit = defineEmits<{ range: [value: AnalyticsRange] }>()
+const emit = defineEmits<{ range: [value: AnalyticsRange]; retry: [] }>()
 const {t} = useI18n()
 const router = useRouter()
 const topics = computed(() => props.result?.topics ?? [])
@@ -95,6 +115,12 @@ function playbackUrl(offsetMs: number): string {
 
 .topic-card:last-child {
   padding-bottom: 0;
+}
+
+.report-lines {
+  display: grid;
+  gap: .65rem;
+  padding-block: .3rem;
 }
 
 a {

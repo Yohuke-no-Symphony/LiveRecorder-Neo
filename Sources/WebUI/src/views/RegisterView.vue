@@ -3,7 +3,9 @@
     <v-card class="auth-card">
       <AppBrand/>
       <h1 class="auth-title">{{ isOAuth ? t('views.register.complete') : t('views.register.title') }}</h1>
-      <v-progress-linear v-if="loading" indeterminate color="primary" class="mb-6"/>
+      <FormLoading v-if="!registrationOptions && !settingsError"
+                   :rows="isOAuth ? ['field', 'field', 'submit'] : ['field', 'field', 'field', 'submit']"
+                   :label="t(isOAuth ? 'views.register.complete' : 'views.register.title')"/>
       <v-alert v-if="settingsError" type="error" class="mb-6">
         {{ settingsError }}
         <v-btn variant="text" :loading="loading" @click="loadRegistrationOptions">{{ t('views.common.retry') }}</v-btn>
@@ -34,6 +36,7 @@
 <script setup lang="ts">
 import {useI18n} from 'vue-i18n'
 import AppBrand from '@/components/common/AppBrand.vue'
+import FormLoading from '@/components/common/FormLoading.vue'
 import {computed, onMounted, reactive, ref} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 import {AuthAPI} from '@/apis/AuthAPI'

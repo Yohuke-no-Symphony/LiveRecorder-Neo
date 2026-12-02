@@ -1,0 +1,49 @@
+.media-player {
+  background: #08090c;
+  border-radius: 16px;
+  overflow: hidden;
+  color: white;
+  outline: none;
+}
+
+.video-stage, .video-stage-placeholder {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+
+.player-controls {
+  flex: 0 0 auto;
+  padding: 5px 12px 9px;
+}
+
+.player-toolbar {
+  flex-wrap: wrap;
+}
+
+.player-time {
+  font-size: .72rem;
+  padding: 0 5px;
+  white-space: nowrap;
+  color: #c8ccd5;
+}
+
+.volume-slider {
+  max-width: 70px;
+  min-width: 45px;
+  margin: 0 7px;
+}
+
+@media (max-width: 600px) {
+  .volume-slider {
+    display: none;
+  }
+
+  .player-controls {
+    padding-inline: 4px;
+  }
+
+  .player-time {
+    font-size: .62rem;
+  }
+}
