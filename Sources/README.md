@@ -58,6 +58,9 @@ pwsh ./release.ps1 --all --version 1.2.3
 
 独立 Worker 使用 `pwsh ./release-worker.ps1 -Runtime win-x64 --version 1.2.3` 发布，支持同样的平台和 `--all` 参数。每个平台生成一个 `Artifacts/workers/<version>/workers-<version>-<runtime>.zip`，包内 `transcoding/`、`clip/`、`recording/`、`analytics/` 和 `agent/` 分别提供转码、切片、录像、[运营分析](Worker/Yohuke.LiveRecorder.Analytics.Worker/README.md)及[Agent Worker](Worker/Yohuke.LiveRecorder.Agent.Worker/README.md) 的程序及部署说明。
 
+每个 Worker 目录都随包提供 `start`、`stop`、`status`、`log` 和 `restart` 脚本。Windows 使用 `.bat`，例如在管理员终端运行 `.\restart.bat`。macOS 和 Linux 使用 `.sh`，例如运行 `sudo sh ./restart.sh`。`restart` 会等 `stop` 成功后执行 `start`。脚本将 `--config <path>` 等参数传给同目录的 Worker 程序。
+Windows 的 `status.bat` 和 `log.bat` 会在命令返回后等待按键，便于双击运行时查看输出。
+
 ## 部署与配置
 
 在发布目录运行，确保运行账户可以写入设置文件、数据目录和录像目录：

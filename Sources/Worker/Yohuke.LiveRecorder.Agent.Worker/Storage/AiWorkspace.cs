@@ -9,7 +9,6 @@ namespace Yohuke.LiveRecorder.Agent.Worker.Storage;
 
 internal sealed class AiWorkspace
 {
-    private const string DIRECTORY_NAME = "live-recorder-ai-worker";
     private readonly Lock sync = new();
     private readonly string workerId;
     private readonly string catalogPath;
@@ -18,30 +17,21 @@ internal sealed class AiWorkspace
 
     internal AiWorkspace(string settingsPath, string workerId, Action<string> log)
     {
-        this.workerId = Hash(workerId);
+        this.workerId = workerId;
         this.log = log;
-        catalogPath = Path.GetFullPath(settingsPath) + ".ai-checkpoints.json";
-        if (File.Exists(catalogPath))
-        {
-            foreach (var root in WorkerJsonFileStore.Read<List<string>>(catalogPath))
-            {
-                if (Path.IsPathFullyQualified(root) && Path.GetFileName(root) == this.workerId && Path.GetFileName(Path.GetDirectoryName(root)) == DIRECTORY_NAME)
-                {
-                    roots.Add(root);
-                }
-            }
-        }
+        catalogPath = AgentWorkerStoragePaths.CheckpointCatalog(settingsPath);
+        roots.UnionWith(AgentWorkerStoragePaths.ReadLiveMarkerRoots(catalogPath, workerId));
     }
 
     internal string RegisterRoot(string temporaryDirectory)
     {
-        var root = Path.Combine(Path.GetFullPath(temporaryDirectory), DIRECTORY_NAME, workerId);
+        var root = AgentWorkerStoragePaths.LiveMarkerRoot(temporaryDirectory, workerId);
         lock (sync)
         {
             Directory.CreateDirectory(Path.Combine(root, "jobs"));
             if (roots.Add(root))
             {
-                WorkerJsonFileStore.Write(catalogPath, roots.Order(StringComparer.Ordinal).ToArray());
+                WorkerJsonFileStore.Write(catalogPath, roots.Order(StringComparer.Ordinal).ToArray(), preserveWindowsPermissions: true);
             }
         }
         return root;

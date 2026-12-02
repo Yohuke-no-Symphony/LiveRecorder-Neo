@@ -16,6 +16,44 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'scripts/Release.Common.ps1')
+
+function Write-WorkerCommandScripts
+{
+    param(
+        [string]$OutputDirectory,
+        [string]$ExecutableName,
+        [bool]$WindowsTarget
+    )
+
+    $extension = if ($WindowsTarget) { 'bat' } else { 'sh' }
+    $lineEnding = if ($WindowsTarget) { "`r`n" } else { "`n" }
+    $templateDirectory = Join-Path $PSScriptRoot 'scripts/worker/templates'
+    $commandTemplate = [IO.File]::ReadAllText((Join-Path $templateDirectory "command.$extension.template"))
+    $restartTemplate = [IO.File]::ReadAllText((Join-Path $templateDirectory "restart.$extension.template"))
+    $inspectTemplate = if ($WindowsTarget) { [IO.File]::ReadAllText((Join-Path $templateDirectory 'inspect.bat.template')) }
+    $scriptPaths = foreach ($command in @('start', 'stop', 'status', 'log', 'restart'))
+    {
+        $template = switch ($command)
+        {
+            'restart' { $restartTemplate }
+            { $WindowsTarget -and $_ -in @('status', 'log') } { $inspectTemplate }
+            default { $commandTemplate }
+        }
+        $contents = $template.Replace('@WORKER_EXECUTABLE@', $ExecutableName).Replace('@WORKER_COMMAND@', $command)
+        $scriptPath = Join-Path $OutputDirectory "$command.$extension"
+        [IO.File]::WriteAllText($scriptPath, $contents.ReplaceLineEndings($lineEnding))
+        $scriptPath
+    }
+    if (-not $WindowsTarget -and -not $IsWindows)
+    {
+        & chmod 755 @scriptPaths
+        if ($LASTEXITCODE -ne 0)
+        {
+            throw "Failed to set execute permissions on the command scripts for $ExecutableName."
+        }
+    }
+}
+
 $workerProjects = @(
     @{
         ProjectName = 'Yohuke.LiveRecorder.Transcoding.Worker'
@@ -53,6 +91,7 @@ if ($All)
 
 foreach ($workerRuntime in $workerRuntimes)
 {
+    $windowsTarget = $workerRuntime.StartsWith('win-', [System.StringComparison]::Ordinal)
     $workerVersion = Get-ReleaseVersion -ProjectPath $workerVersionProject -Runtime $workerRuntime -Version $Version
     $workerVersionDirectory = Join-Path $PSScriptRoot "Artifacts/workers/$workerVersion"
     $workerStagingDirectory = Join-Path $workerVersionDirectory ".$workerRuntime-$([guid]::NewGuid().ToString('N'))"
@@ -83,7 +122,7 @@ foreach ($workerRuntime in $workerRuntimes)
                 throw "$($workerProject.ProjectName) publish failed for $workerRuntime."
             }
             $workerExecutableName = $workerProject.ExecutableName
-            if ($workerRuntime.StartsWith('win-', [System.StringComparison]::Ordinal))
+            if ($windowsTarget)
             {
                 $workerExecutableName += '.exe'
             }
@@ -91,6 +130,7 @@ foreach ($workerRuntime in $workerRuntimes)
             {
                 throw "Worker publish did not produce $workerExecutableName for $workerRuntime."
             }
+            Write-WorkerCommandScripts -OutputDirectory $workerOutputDirectory -ExecutableName $workerExecutableName -WindowsTarget $windowsTarget
             if ($workerProject.DirectoryName -eq 'agent')
             {
                 & (Join-Path $PSScriptRoot 'scripts/standalone/Publish-AgentPython.ps1') -Runtime $workerRuntime -Destination (Join-Path $workerOutputDirectory 'python')

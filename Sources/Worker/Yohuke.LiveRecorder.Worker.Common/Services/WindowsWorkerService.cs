@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.ServiceProcess;
 using Microsoft.Win32;
@@ -13,13 +14,14 @@ internal sealed class WindowsWorkerService(WorkerServiceIdentity identity)
 
     private string ServiceControllerPath => Path.Combine(Environment.SystemDirectory, "sc.exe");
 
-    internal async Task ExecuteAsync(WorkerCommand command, string configurationPath, CancellationToken cancellationToken)
+    internal async Task ExecuteAsync(WorkerCommand command, string configurationPath, CancellationToken cancellationToken,
+        bool useVirtualAccount)
     {
         cancellationToken.ThrowIfCancellationRequested();
         switch (command)
         {
             case WorkerCommand.Install:
-                await InstallAsync(configurationPath, cancellationToken);
+                await InstallAsync(configurationPath, useVirtualAccount, cancellationToken);
                 break;
             case WorkerCommand.Uninstall:
                 await UninstallAsync(cancellationToken);
@@ -41,10 +43,16 @@ internal sealed class WindowsWorkerService(WorkerServiceIdentity identity)
         }
     }
 
-    private async Task InstallAsync(string configurationPath, CancellationToken cancellationToken)
+    private async Task InstallAsync(string configurationPath, bool useVirtualAccount, CancellationToken cancellationToken)
     {
-        var imagePath = WorkerServiceInvocation.Current(configurationPath).WindowsCommandLine();
-        var account = identity == WorkerServiceIdentity.Agent ? @"NT SERVICE\" + identity.ServiceName : "LocalSystem";
+        var invocation = WorkerServiceInvocation.Current(configurationPath);
+        var imagePath = invocation.WindowsCommandLine();
+        var isAgent = identity == WorkerServiceIdentity.Agent;
+        var virtualAccount = @"NT SERVICE\" + identity.ServiceName;
+        if (isAgent && !File.Exists(invocation.Arguments[^1]))
+        {
+            throw new WorkerServiceException("Register the Agent and save its settings before installing the service.");
+        }
         var existing = ReadRegistration();
         if (existing is { } registration)
         {
@@ -56,7 +64,10 @@ internal sealed class WindowsWorkerService(WorkerServiceIdentity identity)
             try
             {
                 using var service = new ServiceController(identity.ServiceName);
-                _ = service.Status;
+                if (service.Status != ServiceControllerStatus.Stopped && isAgent)
+                {
+                    throw new WorkerServiceException("Stop the Agent service before running 'install' again.");
+                }
             }
             catch (Exception exception) when (NativeError(exception) is 1060 or 1072)
             {
@@ -72,13 +83,23 @@ internal sealed class WindowsWorkerService(WorkerServiceIdentity identity)
             {
                 await SetDescriptionAsync(cancellationToken);
             }
-            if (identity == WorkerServiceIdentity.Agent)
-            {
-                await WorkerServiceProcess.ExecuteAsync(ServiceControllerPath, ["config", identity.ServiceName, "obj=", account],
-                    "bind the Agent service to its virtual account", cancellationToken);
-                await AgentServiceAccount.GrantWindowsAsync(Path.GetFullPath(configurationPath), account, cancellationToken);
-            }
             await ApplyRecoveryAsync(cancellationToken);
+            if (isAgent)
+            {
+                RegisterEventSource();
+                if (useVirtualAccount)
+                {
+                    await AgentServiceAccount.GrantWindowsAsync(invocation, virtualAccount, cancellationToken);
+                    await WorkerServiceProcess.ExecuteAsync(ServiceControllerPath, ["config", identity.ServiceName, "obj=", virtualAccount],
+                        "bind the Agent service to its virtual account", cancellationToken);
+                }
+                else
+                {
+                    await AgentServiceAccount.ValidateWindowsAsync(invocation.Arguments[^1], cancellationToken);
+                    using var credential = WindowsWorkerServiceCredential.ReadCurrent(cancellationToken);
+                    credential.ChangeServiceAccount(identity.ServiceName);
+                }
+            }
             return;
         }
 
@@ -86,17 +107,31 @@ internal sealed class WindowsWorkerService(WorkerServiceIdentity identity)
         var creationInProgress = false;
         try
         {
-            creationInProgress = true;
-            var result = await WorkerServiceProcess.RunAsync(ServiceControllerPath,
-                ["create", identity.ServiceName, "binPath=", imagePath, "type=", "own", "start=", "demand",
-                    "obj=", account, "DisplayName=", identity.DisplayName], cancellationToken);
-            creationInProgress = false;
-            WorkerServiceProcess.RequireSuccess(result, "install the worker service");
-            created = true;
-            await SetDescriptionAsync(cancellationToken);
-            if (identity == WorkerServiceIdentity.Agent)
+            if (isAgent && !useVirtualAccount)
             {
-                await AgentServiceAccount.GrantWindowsAsync(Path.GetFullPath(configurationPath), account, cancellationToken);
+                await AgentServiceAccount.ValidateWindowsAsync(invocation.Arguments[^1], cancellationToken);
+                using var credential = WindowsWorkerServiceCredential.ReadCurrent(cancellationToken);
+                credential.CreateService(identity.ServiceName, identity.DisplayName, imagePath);
+                created = true;
+            }
+            else
+            {
+                creationInProgress = true;
+                var result = await WorkerServiceProcess.RunAsync(ServiceControllerPath,
+                    ["create", identity.ServiceName, "binPath=", imagePath, "type=", "own", "start=", "demand",
+                        "obj=", isAgent ? virtualAccount : "LocalSystem", "DisplayName=", identity.DisplayName], cancellationToken);
+                creationInProgress = false;
+                WorkerServiceProcess.RequireSuccess(result, "install the worker service");
+                created = true;
+            }
+            await SetDescriptionAsync(cancellationToken);
+            if (isAgent)
+            {
+                RegisterEventSource();
+                if (useVirtualAccount)
+                {
+                    await AgentServiceAccount.GrantWindowsAsync(invocation, virtualAccount, cancellationToken);
+                }
             }
             await ApplyRecoveryAsync(cancellationToken);
         }
@@ -120,6 +155,14 @@ internal sealed class WindowsWorkerService(WorkerServiceIdentity identity)
                 }
             }
             throw;
+        }
+    }
+
+    private void RegisterEventSource()
+    {
+        if (!EventLog.SourceExists(identity.ServiceName))
+        {
+            EventLog.CreateEventSource(identity.ServiceName, "Application");
         }
     }
 
@@ -216,6 +259,10 @@ internal sealed class WindowsWorkerService(WorkerServiceIdentity identity)
             }
             catch (InvalidOperationException exception) when (NativeError(exception) == 1056)
             {
+            }
+            catch (InvalidOperationException exception) when (NativeError(exception) == 1069)
+            {
+                throw new WorkerServiceException("Windows could not log on the worker service account (error 1069). Check its service logon rights or run 'install' again with the current account password.", exception);
             }
         }
         else if (service.Status != ServiceControllerStatus.StartPending)

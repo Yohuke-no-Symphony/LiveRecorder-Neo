@@ -5,7 +5,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Yohuke.LiveRecorder.Http.Tests" />
     <EmbeddedResource Include="Resources/echarts-$(AgentEChartsVersion).html.gz" LogicalName="Agent.ECharts.html.gz" />
-    <EmbeddedResource Include="AgentWindowsSandbox.py" LogicalName="AgentWindowsSandbox.py" />
     <ProjectReference Include="../../Layers/Yohuke.LiveRecorder.Application/Yohuke.LiveRecorder.Application.csproj" />
   </ItemGroup>
   <Target Name="VerifyAgentEChartsVersion" BeforeTargets="PrepareForBuild">

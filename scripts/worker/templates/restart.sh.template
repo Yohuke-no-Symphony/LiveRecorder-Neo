@@ -1,0 +1,4 @@
+#!/bin/sh
+worker="$(dirname -- "$0")/@WORKER_EXECUTABLE@"
+"$worker" stop "$@" || exit "$?"
+exec "$worker" start "$@"

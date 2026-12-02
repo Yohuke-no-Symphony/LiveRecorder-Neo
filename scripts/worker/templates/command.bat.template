@@ -1,0 +1,5 @@
+@echo off
+setlocal DisableDelayedExpansion
+set "ERRORLEVEL="
+"%~dp0@WORKER_EXECUTABLE@" @WORKER_COMMAND@ %*
+exit /b %ERRORLEVEL%

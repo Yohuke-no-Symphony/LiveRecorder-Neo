@@ -46,7 +46,8 @@ internal static class Program
                     case WorkerCommand.Log:
                         return await WorkerServiceInspection.ExecuteAsync(command.Command, WorkerServiceIdentity.Agent, lifetime.Token);
                     default:
-                        await WorkerServices.ExecuteAsync(command.Command, command.ConfigurationPath, WorkerServiceIdentity.Agent, lifetime.Token);
+                        await WorkerServices.ExecuteAsync(command.Command, command.ConfigurationPath, WorkerServiceIdentity.Agent,
+                            lifetime.Token, command.UseVirtualAccount);
                         break;
                 }
                 return 0;

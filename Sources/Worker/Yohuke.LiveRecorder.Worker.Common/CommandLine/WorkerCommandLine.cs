@@ -6,6 +6,7 @@ internal sealed record WorkerCommandLine
     internal WorkerCommand? HelpCommand { get; init; }
     internal string ConfigurationPath { get; init; } = Path.Combine(AppContext.BaseDirectory, "settings.json");
     internal string? PythonWorkDirectory { get; init; }
+    internal bool UseVirtualAccount { get; init; }
 
     internal static WorkerCommandLine Parse(IReadOnlyList<string> args, bool agent = false)
     {
@@ -13,11 +14,19 @@ internal sealed record WorkerCommandLine
         var configurationPath = Path.Combine(AppContext.BaseDirectory, "settings.json");
         var configurationSpecified = false;
         string? pythonWorkDirectory = null;
+        var useVirtualAccount = false;
         var helpRequested = false;
         for (var index = 0; index < args.Count; index++)
         {
             switch (args[index])
             {
+                case "--virtual-account" when agent:
+                    if (useVirtualAccount)
+                    {
+                        throw new ArgumentException("Specify --virtual-account only once.");
+                    }
+                    useVirtualAccount = true;
+                    break;
                 case "--python-work-directory" when agent:
                     if (pythonWorkDirectory is not null || index + 1 >= args.Count || !Path.IsPathFullyQualified(args[index + 1]))
                     {
@@ -61,6 +70,10 @@ internal sealed record WorkerCommandLine
         {
             throw new ArgumentException("Use config --python-work-directory <path> to set the Agent workspace.");
         }
+        if (useVirtualAccount && command != WorkerCommand.Install)
+        {
+            throw new ArgumentException("Use install --virtual-account to select the Windows Agent service virtual account.");
+        }
         if (helpRequested && command != WorkerCommand.Help)
         {
             helpCommand = command;
@@ -71,7 +84,8 @@ internal sealed record WorkerCommandLine
             Command = command,
             HelpCommand = helpCommand,
             ConfigurationPath = configurationPath,
-            PythonWorkDirectory = pythonWorkDirectory
+            PythonWorkDirectory = pythonWorkDirectory,
+            UseVirtualAccount = useVirtualAccount
         };
     }
 

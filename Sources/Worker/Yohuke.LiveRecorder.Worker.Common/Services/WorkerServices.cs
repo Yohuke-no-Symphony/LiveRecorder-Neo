@@ -13,11 +13,15 @@ internal static class WorkerServices
         ExecuteAsync(command, configurationPath, WorkerServiceIdentity.Transcoding, cancellationToken);
 
     internal static async Task ExecuteAsync(WorkerCommand command, string configurationPath, WorkerServiceIdentity identity,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool useVirtualAccount = false)
     {
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (useVirtualAccount && !OperatingSystem.IsWindows())
+            {
+                throw new WorkerServiceException("The --virtual-account option is available only for Windows Agent service installation.");
+            }
             if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux())
             {
                 throw new WorkerServiceException("System service management is supported on macOS, Linux with systemd, and Windows.");
@@ -29,7 +33,7 @@ internal static class WorkerServices
             using var operation = new WorkerServiceFiles(identity).AcquireOperation(directory);
             if (OperatingSystem.IsWindows())
             {
-                await new WindowsWorkerService(identity).ExecuteAsync(command, configurationPath, cancellationToken);
+                await new WindowsWorkerService(identity).ExecuteAsync(command, configurationPath, cancellationToken, useVirtualAccount);
             }
             else if (OperatingSystem.IsMacOS())
             {

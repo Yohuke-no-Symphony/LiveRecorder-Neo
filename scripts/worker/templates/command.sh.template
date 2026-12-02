@@ -1,0 +1,3 @@
+#!/bin/sh
+worker="$(dirname -- "$0")/@WORKER_EXECUTABLE@"
+exec "$worker" @WORKER_COMMAND@ "$@"

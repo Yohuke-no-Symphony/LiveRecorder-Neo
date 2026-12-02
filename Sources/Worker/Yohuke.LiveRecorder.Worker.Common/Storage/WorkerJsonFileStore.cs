@@ -8,7 +8,7 @@ internal static class WorkerJsonFileStore
     internal static T Read<T>(string path) => JsonSerializer.Deserialize<T>(File.ReadAllBytes(path), WorkerProtocol.JsonOptions)
         ?? throw new InvalidDataException("The worker state file contains no document.");
 
-    internal static void Write<T>(string path, T value)
+    internal static void Write<T>(string path, T value, bool preserveWindowsPermissions = false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -24,7 +24,14 @@ internal static class WorkerJsonFileStore
                 JsonSerializer.Serialize(output, value, WorkerProtocol.JsonOptions);
                 output.Flush(true);
             }
-            File.Move(temporary, path, overwrite: true);
+            if (preserveWindowsPermissions && OperatingSystem.IsWindows() && File.Exists(path))
+            {
+                File.Replace(temporary, path, null);
+            }
+            else
+            {
+                File.Move(temporary, path, overwrite: true);
+            }
         }
         finally
         {

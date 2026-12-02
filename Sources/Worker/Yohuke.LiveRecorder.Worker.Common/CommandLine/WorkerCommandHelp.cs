@@ -14,6 +14,9 @@ internal static class WorkerCommandHelp
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
         var processes = kind is "Analytics" or "Agent" ? "active jobs" : "media processes";
+        var virtualAccountOption = kind == "Agent"
+            ? "\n  --virtual-account  Use a virtual account for 'install' on Windows. The default is the current Windows account."
+            : string.Empty;
         if (command is null)
         {
             Console.WriteLine($"""
@@ -39,7 +42,7 @@ internal static class WorkerCommandHelp
 
                 Options
                   --config <path>    Settings file. Defaults to settings.json beside the executable.
-                  -h, --help         Show help for the selected command.
+                  -h, --help         Show help for the selected command.{virtualAccountOption}
 
                 System service management requires administrator privileges.
                 """);
@@ -62,6 +65,11 @@ internal static class WorkerCommandHelp
             WorkerCommand.Disable => "Disable automatic startup of the installed system service at boot.\nUse 'stop' to stop a running service. Administrator privileges are required.",
             _ => throw new ArgumentOutOfRangeException(nameof(command))
         };
-        Console.WriteLine($"Usage\n  {executableName} {command.ToString()!.ToLowerInvariant()} [--config <path>]\n\n{description}");
+        var installOptions = command == WorkerCommand.Install && kind == "Agent" ? " [--virtual-account]" : string.Empty;
+        if (installOptions.Length > 0)
+        {
+            description += "\nOn Windows, install uses the current account and prompts for its Windows password. Use --virtual-account to install without a password.";
+        }
+        Console.WriteLine($"Usage\n  {executableName} {command.ToString()!.ToLowerInvariant()} [--config <path>]{installOptions}\n\n{description}");
     }
 }
