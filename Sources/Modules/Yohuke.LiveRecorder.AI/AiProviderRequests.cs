@@ -9,7 +9,7 @@ internal sealed class AiProviderRequests(IAiChatClient client, TimeProvider time
     internal async Task<AiCompletion> CompleteAsync(AiAnalysisJob job, string apiKey, JsonArray messages, JsonArray tools,
         int estimatedInput, AiAnalysisMemory memory, IAiRunCheckpoint checkpoint, CancellationToken cancellationToken,
         bool singleRequestScope = false, bool settleWithTurn = false,
-        Func<int, CancellationToken, Task<AiCompletion>>? stream = null)
+        Func<int, CancellationToken, Task<AiCompletion>>? stream = null, bool retryingOutput = false)
     {
         var retries = 0;
         var retriesBeforeRecovery = singleRequestScope ? job.RequestRetries : 0;
@@ -21,6 +21,7 @@ internal sealed class AiProviderRequests(IAiChatClient client, TimeProvider time
                 throw new AiProviderException("AI_CALL_LIMIT_REACHED");
             }
             var outputLimit = job.Settings.MaxOutputTokens;
+            var recordOutputRetry = retryingOutput && retries == 0;
             job.ModelRequests++;
             if (retries > 0)
             {
@@ -53,9 +54,13 @@ internal sealed class AiProviderRequests(IAiChatClient client, TimeProvider time
             catch (AiProviderException error)
             {
                 Account(job, error.PromptTokens, error.CompletionTokens, error.UnknownOutcome, estimatedInput, outputLimit);
+                if (recordOutputRetry)
+                {
+                    job.RequestRetries++;
+                }
                 Calibrate(memory, estimatedInput, error.PromptTokens);
                 job.ErrorCode = error.Code;
-                if (settleWithTurn)
+                if (settleWithTurn || job.Purpose == AiJobPurposes.LIVE_MARKERS && error.Code == "AI_OUTPUT_LIMIT_REACHED")
                 {
                     throw;
                 }
@@ -75,6 +80,10 @@ internal sealed class AiProviderRequests(IAiChatClient client, TimeProvider time
                 continue;
             }
             Account(job, completion.PromptTokens, completion.CompletionTokens, true, estimatedInput, outputLimit);
+            if (recordOutputRetry)
+            {
+                job.RequestRetries++;
+            }
             Calibrate(memory, estimatedInput, completion.PromptTokens);
             job.ErrorCode = null;
             if (!settleWithTurn)

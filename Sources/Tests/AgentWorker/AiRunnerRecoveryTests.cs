@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Xunit;
 using Yohuke.LiveRecorder.Agent.Worker.Execution;
 using Yohuke.LiveRecorder.Agent.Worker.Storage;
+using Yohuke.LiveRecorder.AI.Contracts;
 using Yohuke.LiveRecorder.Application.AI;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Transcoding.Worker.Transport;
@@ -53,6 +54,54 @@ public sealed class AiRunnerRecoveryTests : IDisposable
         Assert.DoesNotContain(reportTransfer.Checkpoints, payload => payload.Execution.RequestInFlight);
         Assert.Equal("Completed", reopened.Read().State);
         Assert.DoesNotContain("ephemeral-key", File.ReadAllText(reopened.Path));
+    }
+
+    [Fact]
+    public async Task RestartAfterTruncatedRecoveryRequestReplaysUsageAndContinuesTheMarkerSegment()
+    {
+        var job = await CreateJobAsync();
+        job.Purpose = AiJobPurposes.LIVE_MARKERS;
+        var store = new AiCheckpointStore(directory, new() { JobId = job.Id, Attempt = 1 });
+        var lease = new AiExecutionLease();
+        lease.Renew(90);
+        using var stop = new CancellationTokenSource();
+        var provider = new AiTestChatClient();
+        provider.Handler = () =>
+        {
+            if (provider.Calls == 1)
+            {
+                return Task.FromResult(Tool("submit_live_markers", """
+                    {"overview":"已保存一条记录","complete":false,"markers":[{"id":"opening","message":"观众讨论开场内容","anchorEvidenceId":"0:1","evidenceIds":["0:1"]}]}
+                    """));
+            }
+            if (provider.Calls == 3)
+            {
+                stop.Cancel();
+            }
+            throw new AiProviderException("AI_OUTPUT_LIMIT_REACHED", true, 30, 2048);
+        };
+        var runner = new AiAnalysisRunner(new JournaledAiChatClient(provider, store, lease), new AiFileEvidenceReader(directory));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            runner.RunAsync(job, "key", new AiRemoteCheckpoint(store, lease, new AiTestTransport()), stop.Token));
+
+        var reopened = new AiCheckpointStore(directory, store.Read().Assignment);
+        Assert.True(reopened.Read().Journal!.HasKnownResponse);
+        Assert.False(reopened.Read().Journal!.Applied);
+        Assert.Equal(1, reopened.Read().Memory.LiveMarkerOutputRetries);
+        var recovery = new AiRemoteCheckpoint(reopened, lease, new AiTestTransport());
+        var recovered = recovery.PrepareRecovery(new());
+        provider.Handler = () => Task.FromResult(Tool("submit_live_markers", """
+            {"overview":"已核对开场讨论","complete":true,"reviewedEvidenceIds":["0:1"],"markers":[]}
+            """));
+        await new AiAnalysisRunner(new JournaledAiChatClient(provider, reopened, lease), new AiFileEvidenceReader(directory))
+            .RunAsync(recovered, "key", recovery, default);
+
+        Assert.Equal("Completed", recovered.State);
+        Assert.Equal("观众讨论开场内容", Assert.Single(recovered.Result.LiveMarkers).Message);
+        Assert.Equal((4, 2, 2), (recovered.ModelRequests, recovered.RequestRetries, recovered.ToolCalls));
+        Assert.Equal((260L, 4196L), (recovered.PromptTokens, recovered.CompletionTokens));
+        Assert.Equal(4, provider.Calls);
+        Assert.Equal(0, reopened.Read().Memory.LiveMarkerOutputRetries);
     }
 
     [Fact]

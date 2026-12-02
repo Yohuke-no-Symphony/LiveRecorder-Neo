@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Yohuke.LiveRecorder.Agent.Worker.Storage;
+using Yohuke.LiveRecorder.AI.Contracts;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
 
@@ -93,7 +94,8 @@ internal sealed class JournaledAiChatClient(IAiChatClient client, AiCheckpointSt
                     Code = error.Code, UnknownOutcome = error.UnknownOutcome, PromptTokens = error.PromptTokens,
                     CompletionTokens = error.CompletionTokens, Retryable = error.Retryable
                 };
-                value.Journal.KnownTruncatedResponse = audienceSection && error.Code == "AI_OUTPUT_LIMIT_REACHED";
+                value.Journal.KnownTruncatedResponse = error.Code == "AI_OUTPUT_LIMIT_REACHED" &&
+                    (audienceSection || snapshot.Execution.Purpose == AiJobPurposes.LIVE_MARKERS);
                 value.Journal.Returned = true;
             });
             throw;

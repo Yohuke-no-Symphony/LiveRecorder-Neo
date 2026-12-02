@@ -116,6 +116,45 @@ public sealed class AiLiveMarkerRunnerTests
         Assert.True(job.EstimatedTokens > 0);
     }
 
+    [Theory]
+    [InlineData(0, 0, 0)]
+    [InlineData(2, 0, 2)]
+    [InlineData(2, 2, 0)]
+    public async Task RepeatedOutputLimitsRespectRetryAndRequestLimits(int maxRetries, int maxRequests, int expectedRetries)
+    {
+        var job = Job();
+        job.Settings.MaxRequestRetries = maxRetries;
+        job.Settings.MaxModelRequests = maxRequests;
+        var checkpoint = new AiTestCheckpoint();
+        var client = new AiTestChatClient((call, messages) =>
+        {
+            var prompt = messages[0]!["content"]!.GetValue<string>();
+            if (call <= 2)
+            {
+                Assert.DoesNotContain("上一次响应已截断", prompt);
+            }
+            else
+            {
+                Assert.Contains("上一次响应已截断", prompt);
+            }
+            return call == 1
+                ? Submit(false, "a", "已经保存的记录")
+                : throw new AiProviderException("AI_OUTPUT_LIMIT_REACHED", true);
+        });
+
+        await new AiAnalysisRunner(client, new AiTestEvidenceReader()).RunAsync(job, "", checkpoint, default);
+
+        Assert.Equal("Partial", job.State);
+        Assert.Equal("AI_OUTPUT_LIMIT_REACHED", job.ErrorCode);
+        Assert.Equal("已经保存的记录", Assert.Single(job.Result.LiveMarkers).Message);
+        Assert.Equal((2 + expectedRetries, expectedRetries, 1), (job.ModelRequests, job.RequestRetries, job.ToolCalls));
+        Assert.Equal(2 + expectedRetries, client.Calls);
+        Assert.Equal((100L, 50L), (job.PromptTokens, job.CompletionTokens));
+        Assert.True(job.EstimatedTokens > (long)(1 + expectedRetries) * job.Settings.MaxOutputTokens);
+        Assert.False(job.RequestInFlight);
+        Assert.Equal(0, job.ReservedTokens);
+    }
+
     private static AiAnalysisJob Job() => new()
     {
         Purpose = AiJobPurposes.LIVE_MARKERS, State = "Running", TokenBudget = 20000,

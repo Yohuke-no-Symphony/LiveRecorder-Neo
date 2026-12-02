@@ -58,15 +58,20 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
         全新会话的handoff保留已验证草稿；用get_analysis_state kind=LiveMarkers读取已保存全文，用Reads/Evidence恢复游标和引用，不重复制造同一事件。
         """ + "\n\n" + READER_FACING_OUTPUT_PROMPT;
 
+    private const string LIVE_MARKER_OUTPUT_RECOVERY_PROMPT = """
+        上一次响应已截断，每轮只调用一个工具。已有足够证据时，先保存一条简短记录，概述只写一句，引用足以支持事件的证据。沿用已保存条目的局部ID，其余条目分次提交。核对完必查样本后再完成当前分段。
+        """;
+
     /// <inheritdoc />
     public async Task RunAsync(AiAnalysisJob job, string apiKey, IAiRunCheckpoint checkpoint, CancellationToken cancellationToken)
     {
         var contexts = new AiAnalysisContexts(evidenceReader);
         var executor = new AiAnalysisTools(evidenceReader);
         var requests = new AiProviderRequests(client, timeProvider);
+        var liveMarkers = job.Purpose == AiJobPurposes.LIVE_MARKERS;
         var inspectionEnabled = job.InspectionEnabled && job.Purpose == AiJobPurposes.ANALYSIS;
         var tools = AiToolDefinitions.Create(job.Purpose, inspectionEnabled);
-        var systemPrompt = job.Purpose == AiJobPurposes.LIVE_MARKERS ? LIVE_MARKERS_SYSTEM_PROMPT
+        var basePrompt = liveMarkers ? LIVE_MARKERS_SYSTEM_PROMPT
             : inspectionEnabled ? INSPECTION_SYSTEM_PROMPT : SYSTEM_PROMPT;
         var memory = await checkpoint.LoadMemoryAsync(job, cancellationToken);
         var evidence = memory.Evidence.ToDictionary(item => item.Id, StringComparer.Ordinal);
@@ -103,6 +108,8 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
                     continue;
                 }
             }
+            var retryingOutput = liveMarkers && memory.LiveMarkerOutputRetries > 0;
+            var systemPrompt = retryingOutput ? basePrompt + "\n\n" + LIVE_MARKER_OUTPUT_RECOVERY_PROMPT : basePrompt;
             var messages = AiConversation.Messages(memory, systemPrompt);
             var estimatedInput = AiConversation.Estimate(messages, tools);
             var calibratedInput = AiContextUsagePolicy.EstimateInputTokens(estimatedInput, memory.LastRawInputEstimate, memory.LastPromptTokens);
@@ -117,10 +124,23 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
             AiCompletion completion;
             try
             {
-                completion = await requests.CompleteAsync(job, apiKey, messages, tools, estimatedInput, memory, checkpoint, cancellationToken);
+                completion = await requests.CompleteAsync(job, apiKey, messages, tools, estimatedInput, memory, checkpoint, cancellationToken,
+                    retryingOutput: retryingOutput);
             }
             catch (AiProviderException error)
             {
+                var markerOutputLimit = liveMarkers && error.Code == "AI_OUTPUT_LIMIT_REACHED";
+                if (markerOutputLimit && memory.LiveMarkerOutputRetries < job.Settings.MaxRequestRetries && !AiProviderRequests.ReachedLimit(job))
+                {
+                    memory.LiveMarkerOutputRetries++;
+                    job.ErrorCode = null;
+                    if (memory.LiveMarkerOutputRetries > 1 && AiConversation.History(memory).Count > 0)
+                    {
+                        await contexts.PrepareAsync(job, memory, evidence, true, cancellationToken);
+                    }
+                    await checkpoint.SaveMemoryAsync(job, memory, cancellationToken);
+                    continue;
+                }
                 if (error.Code == "AI_CONTEXT_LENGTH_EXCEEDED" && !error.UnknownOutcome && !AiProviderRequests.ReachedLimit(job))
                 {
                     job.Context.EffectiveTokenTarget = AiContextUsagePolicy.RecoveryTarget(estimatedInput, job.Context.EffectiveTokenTarget);
@@ -134,10 +154,13 @@ public sealed class AiAnalysisRunner(IAiChatClient client, IAiEvidenceReader evi
                     }
                 }
                 job.ErrorCode = error.Code;
-                job.State = error.Code == "AI_CALL_LIMIT_REACHED" ? "Partial" : error.UnknownOutcome ? "Interrupted" : job.Result.Topics.Count + job.Result.LiveMarkers.Count > 0 ? "Partial" : "Failed";
+                job.State = error.Code == "AI_CALL_LIMIT_REACHED" ? "Partial" :
+                    error.UnknownOutcome && !markerOutputLimit ? "Interrupted" :
+                    job.Result.Topics.Count + job.Result.LiveMarkers.Count > 0 ? "Partial" : "Failed";
                 await checkpoint.SaveMemoryAsync(job, memory, cancellationToken);
                 return;
             }
+            memory.LiveMarkerOutputRetries = 0;
             if (completion.Message["tool_calls"] is not JsonArray { Count: > 0 } calls)
             {
                 FinishPartial(job, "AI_FUNCTION_CALL_REQUIRED");

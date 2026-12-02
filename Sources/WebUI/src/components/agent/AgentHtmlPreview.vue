@@ -66,7 +66,11 @@ const policy = "default-src 'none'; base-uri 'none'; connect-src 'none'; form-ac
 // Parse the policy before any report bytes, including reports with their own head or doctype.
 const preamble = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + policy + '">' +
   '<meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark">' +
-  '<style>:where(:root){background-color:Canvas;color:CanvasText}</style>'
+  `<style>
+    :where(:root) { background-color: Canvas; color: CanvasText; }
+    /* A chart's previous canvas width must not set the minimum width of its grid or flex column. */
+    :where([_echarts_instance_^="ec_"]) { contain: inline-size; }
+  </style>`
 
 watch([() => props.source, () => props.sourceId, () => props.file.id, retry], async ([source, id, fileId], _, onCleanup) => {
   const controller = new AbortController()

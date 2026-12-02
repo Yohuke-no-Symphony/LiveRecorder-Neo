@@ -27,6 +27,8 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
     private Task? running;
     private int truncatedSources;
     private bool truncateFirstSource = true;
+    private int markerResponses;
+    private bool truncateFirstMarkerResponse;
 
     private HttpServerFixture Server => server ?? throw new InvalidOperationException("The AI runtime fixture has not been initialized.");
     private AiSettings AiSettings { get; set; } = new();
@@ -66,7 +68,8 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
         AiSettings = new()
         {
             Enabled = true, MaxConcurrentJobs = 1, Provider = "Custom", BaseUrl = "http://ai-worker-provider.test/v1",
-            Model = "ai-worker-preparation-regression", ApiKey = "ai-worker-test-only-provider-key"
+            Model = "ai-worker-preparation-regression", ApiKey = "ai-worker-test-only-provider-key",
+            MaxOutputTokens = 4096, ReasoningEffort = "Low"
         };
         global.Ai = AiSettings;
         using (var configured = await Server.Admin.SendAsync(HttpMethod.Put, "/api/settings", global))
@@ -192,9 +195,10 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
         return (await response.Content.ReadFromJsonAsync<JsonObject>(lifetime.Token))!["configurationRevision"]!.GetValue<int>();
     }
 
-    internal void StartWorker(bool truncateSource = true)
+    internal void StartWorker(bool truncateSource = true, bool truncateMarkerResponse = false)
     {
         truncateFirstSource = truncateSource;
+        truncateFirstMarkerResponse = truncateMarkerResponse;
         running = new AgentWorkerRuntime(settings!, logs.Enqueue, () => new AiWorkerTestHttpHandler(respond: RespondProviderAsync),
             () => new AiWorkerTestHttpHandler(observe: ObserveApiAsync)).RunAsync(lifetime.Token);
     }
@@ -278,6 +282,8 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
         ProviderRequests.Enqueue(payload);
         var name = "connection_test";
         var arguments = "{}";
+        var finishReason = "tool_calls";
+        var completionTokens = 8;
         if (payload["tools"]!.AsArray().Any(tool => tool?["function"]?["name"]?.GetValue<string>() == "submit_live_markers"))
         {
             var prompt = JsonNode.Parse(payload["messages"]![1]!["content"]!.GetValue<string>())!;
@@ -288,6 +294,12 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
                 overview = "已核对场次证据。", complete = true, reviewedEvidenceIds = evidence,
                 markers = new[] { new { id = "opening", message = "观众参与开场讨论", anchorEvidenceId = evidence[0], evidenceIds = evidence } }
             });
+            if (truncateFirstMarkerResponse && Interlocked.Increment(ref markerResponses) == 1)
+            {
+                arguments = "{\"markers\":[";
+                finishReason = "length";
+                completionTokens = AiSettings.MaxOutputTokens;
+            }
         }
         return new(HttpStatusCode.OK)
         {
@@ -305,10 +317,10 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
                                 new { id = "connection-test", type = "function", function = new { name, arguments } }
                             }
                         },
-                        finish_reason = "tool_calls"
+                        finish_reason = finishReason
                     }
                 },
-                usage = new { prompt_tokens = 12, completion_tokens = 8, total_tokens = 20 }
+                usage = new { prompt_tokens = 12, completion_tokens = completionTokens, total_tokens = 12 + completionTokens }
             })
         };
     }

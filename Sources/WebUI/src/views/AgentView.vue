@@ -550,9 +550,11 @@ function removeChat(): void
 .agent-history-row:hover { background: rgba(var(--v-theme-on-surface), .08); }
 .agent-history-row.is-selected { background:rgba(var(--v-theme-primary),.12); }
 .agent-history-row a { flex: 1; min-width: 0; padding: 9px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; color: inherit; font-size: .86rem; }
-.agent-history-row button { opacity: 0; }
+.agent-history-row button { opacity: .65; }
 .agent-history-row:is(:hover,:focus-within) button { opacity: .85; }
-@media (hover:none) { .agent-history-row button { opacity:.65; } }
+@media (hover: hover) {
+  .agent-history-row:not(:hover, :focus-within) button { display: none; }
+}
 .agent-main { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; }
 .agent-top { padding: 5px clamp(12px,2vw,26px); min-height: 42px; }
 .agent-top h1 { display: flex; gap: 8px; align-items: center; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .9rem; font-weight: 580; }

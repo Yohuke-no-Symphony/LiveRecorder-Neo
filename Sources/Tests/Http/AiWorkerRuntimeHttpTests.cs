@@ -76,22 +76,31 @@ public sealed class AiWorkerRuntimeHttpTests
         Assert.Empty(fixture.ProviderRequests);
     }
 
-    /// <summary>Agent 使用固定证据完成标记写入，并为 Agent 模型设置执行远端探测。</summary>
+    /// <summary>Agent 在供应商截断后使用固定证据完成标记写入，并继续支持模型远端探测。</summary>
     [MongoHttpFact]
     public async Task AgentNodePublishesLiveMarkersAndProbesTheAgentProvider()
     {
         await using var fixture = await AiWorkerRuntimeHttpFixture.CreateAsync();
         var queued = await fixture.QueueAnalysisAsync();
-        fixture.StartWorker(truncateSource: false);
+        fixture.StartWorker(truncateSource: false, truncateMarkerResponse: true);
         await fixture.WaitUntilAsync(() => Task.FromResult(fixture.Completions.Any(item => item.Result.Execution.JobId == queued.Id)));
         var job = await fixture.ReadJobAsync(queued.Id);
         Assert.Equal("Completed", job.State);
         Assert.Equal(AiJobPurposes.LIVE_MARKERS, job.Purpose);
         Assert.NotNull(job.LiveMarkerFileId);
         Assert.Equal("观众参与开场讨论", Assert.Single(job.Result.LiveMarkers).Message);
-        Assert.Equal((12L, 8L, 1), (job.PromptTokens, job.CompletionTokens, job.ModelRequests));
+        Assert.Equal((24L, 4104L, 2, 1, 1), (job.PromptTokens, job.CompletionTokens, job.ModelRequests, job.RequestRetries, job.ToolCalls));
+        var requests = fixture.ProviderRequests.ToArray();
+        Assert.Equal(2, requests.Length);
+        Assert.All(requests, request =>
+        {
+            Assert.Equal(4096, request["max_tokens"]!.GetValue<int>());
+            Assert.Equal("low", request["reasoning_effort"]!.GetValue<string>());
+        });
+        Assert.DoesNotContain("上一次响应已截断", requests[0]["messages"]![0]!["content"]!.GetValue<string>());
+        Assert.Contains("上一次响应已截断", requests[1]["messages"]![0]!["content"]!.GetValue<string>());
         Assert.True((await fixture.TestConnectionAsync("agent")).Success);
-        Assert.Equal(2, fixture.ProviderRequests.Count);
+        Assert.Equal(3, fixture.ProviderRequests.Count);
     }
 
     private static async Task RunAsync(bool hasMemory)

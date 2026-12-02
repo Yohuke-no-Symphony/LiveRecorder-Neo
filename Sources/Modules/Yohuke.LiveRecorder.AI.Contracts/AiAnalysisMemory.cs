@@ -24,6 +24,9 @@ public sealed class AiAnalysisMemory
     public int LastRawInputEstimate { get; set; }
     public long? LastPromptTokens { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int LiveMarkerOutputRetries { get; set; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AiAudienceSectionMemory? AudienceSection { get; set; }
 }
