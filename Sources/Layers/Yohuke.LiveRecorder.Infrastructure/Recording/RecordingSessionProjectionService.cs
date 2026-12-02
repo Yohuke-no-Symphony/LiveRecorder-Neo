@@ -140,7 +140,7 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
             }
             session.EndedAtUtc ??= session.LastMediaAtUtc;
         }
-        await ProjectAsync(session, cancellationToken);
+        await ProjectAsync(session, cancellationToken, uploadAbandoned: true);
     }
 
     /// <summary>仅在没有未释放采集所有者时推进暂停场次，失联节点仍拥有其房间。</summary>
@@ -285,7 +285,7 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         return capture;
     }
 
-    private async Task ProjectAsync(BroadcastSession session, CancellationToken cancellationToken)
+    private async Task ProjectAsync(BroadcastSession session, CancellationToken cancellationToken, bool uploadAbandoned = false)
     {
         await EnsureLegacyCaptureAsync(session, cancellationToken);
         var captures = await GetBindingsAsync(session.Id, cancellationToken);
@@ -304,10 +304,16 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         var settledCaptures = captures.All(value => value.IsClosed || discarded.ContainsKey(value.Id));
         var sealedSources = captures.Count > 0 && settledCaptures
             && await MediaSourcesSettledAsync(segments, discarded, cancellationToken);
+        var newlyCompleted = ended && sealedSources && !uploadAbandoned && discarded.Count == 0 && session.State != "Completed"
+            && (await settingsStore.GetAsync(cancellationToken)).AudienceMedals.CollectAfterUpload;
         if (ended && sealedSources)
         {
             session.State = "Completed";
             session.EndedAtUtc = session.LastMediaAtUtc;
+            if (newlyCompleted)
+            {
+                session.PendingMedalCollectionAtUtc = clock.GetUtcNow().UtcDateTime;
+            }
         }
         else
         {
@@ -315,7 +321,7 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
             session.State = ended ? "Finalizing" : session.Lifecycle?.LastObservedIsLive == false
                 || settledCaptures ? "Waiting" : "Recording";
         }
-        await SaveSessionAsync(session, cancellationToken);
+        await SaveSessionAsync(session, cancellationToken, newlyCompleted);
     }
 
     private async Task<Dictionary<string, RecordingUploadAbandonment>> AbandonedCapturesAsync(IReadOnlyList<RecordingCaptureBinding> captures,
@@ -347,7 +353,7 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
             && open[value.Id].AttemptId == value.AssignmentId);
     }
 
-    private async Task SaveSessionAsync(BroadcastSession session, CancellationToken cancellationToken)
+    private async Task SaveSessionAsync(BroadcastSession session, CancellationToken cancellationToken, bool newlyCompleted = false)
     {
         session.CreatedAtUtc = MillisecondPrecision(session.CreatedAtUtc);
         session.StartedAtUtc = MillisecondPrecision(session.StartedAtUtc);
@@ -369,7 +375,7 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         var segments = await context.Collection<RecordingSegment>("segments").Find(value => value.SessionId == session.Id).ToListAsync(cancellationToken);
         await SessionManifestFiles.WriteAsync(Path.Combine(MediaPaths.Resolve(paths.RecordsDirectory, session.DirectoryPath), "场次.json"),
             new() { Session = session, Segments = segments, Captures = captures.ToList() }, cancellationToken);
-        await Sessions.ReplaceOneAsync(value => value.Id == session.Id, session, new ReplaceOptions { IsUpsert = true }, cancellationToken);
+        await RecordingSessionDocuments.ReplaceAsync(context, session, cancellationToken, newlyCompleted);
         await publisher.PublishAsync("session", session.Id, cancellationToken: cancellationToken);
     }
 

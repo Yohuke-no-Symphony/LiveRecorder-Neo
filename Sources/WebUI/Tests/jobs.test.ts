@@ -74,6 +74,19 @@ afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); dispo
 
 describe('统一任务表格', () =>
 {
+  it('自动场次采集区分任务详情和录像链接，并显示系统来源', async () =>
+  {
+    useAuthStore().user = viewer('Admin')
+    api.list.mockResolvedValue(page([task({ id: 'after-upload', kind: 'audienceMedal', type: 'CollectAudienceMedals',
+      audienceMedalKind: 'Session', title: '晚间直播', sessionId: 'merged/1', origin: 'Automatic', canViewResults: false })]))
+    const wrapper = await open(true, '?type=CollectAudienceMedals')
+    const row = wrapper.get('[data-job-id="after-upload"]')
+    expect(row.get('.task-creator').text()).toBe('系统')
+    expect(row.get('a[href="/sessions/merged%2F1"]').text()).toContain('晚间直播')
+    await findButton(row, '上传后自动采集').trigger('click')
+    expect(wrapper.getComponent({ name: 'MedalCollectionTaskDialog' }).props('jobId')).toBe('after-upload')
+  })
+
   it('从采集筛选打开选中的阶段或暂停任务，取消精确作用于该任务', async () =>
   {
     useAuthStore().user = viewer('Admin')

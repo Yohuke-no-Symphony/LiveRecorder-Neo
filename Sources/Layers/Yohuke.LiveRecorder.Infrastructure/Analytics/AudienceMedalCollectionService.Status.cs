@@ -60,10 +60,6 @@ public sealed partial class AudienceMedalCollectionService
             {
                 job.CollectionWaitReason = null;
             }
-            else if (job.Kind == "Scheduled" && !policy.Enabled)
-            {
-                job.CollectionWaitReason = "ScheduleDisabled";
-            }
             else if (nextRequest > now)
             {
                 job.CollectionWaitReason = rateLimited ? "RateLimited" : "RequestInterval";

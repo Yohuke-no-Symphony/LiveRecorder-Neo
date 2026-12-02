@@ -37,6 +37,7 @@
            :title="taskTitle(task)" :href="recordingUrl(task)" target="_blank"
            rel="noopener noreferrer">{{ taskTitle(task) }}</a>
         <strong v-else class="task-title" :title="taskTitle(task)">{{ taskTitle(task) }}</strong>
+        <MedalSessionLink v-if="task.audienceMedalKind === 'Session' && task.sessionId" :session-id="task.sessionId" :session-title="task.title"/>
         <div class="task-badges">
           <v-chip size="x-small">{{ taskTypeLabel(task.type) }}</v-chip>
           <v-chip size="x-small" variant="outlined">{{ t(`taskHistory.origins.${task.origin}`) }}</v-chip>
@@ -92,6 +93,7 @@ import StatusChip from '@/components/common/StatusChip.vue'
 import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import UserIdentityLink from '@/components/common/UserIdentityLink.vue'
 import TaskStages from './TaskStages.vue'
+import MedalSessionLink from '@/components/operationsAnalytics/MedalSessionLink.vue'
 
 const props = defineProps<{ items: TaskSummary[]; actionKey?: string; administration: boolean; initialLoading?: boolean }>()
 const emit = defineEmits<{

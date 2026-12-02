@@ -693,9 +693,7 @@ public sealed class SessionTrashService(IMongoContext context, ISettingsStore se
         }
         await SessionManifestFiles.WriteAsync(Path.Combine(directory, "场次.json"), manifest, preserveRetention,
             cancellationToken);
-        await context.Collection<BroadcastSession>("sessions").ReplaceOneAsync(x => x.Id == manifest.Session.Id,
-            manifest.Session,
-            new ReplaceOptions { IsUpsert = true }, cancellationToken);
+        await RecordingSessionDocuments.ReplaceAsync(context, manifest.Session, cancellationToken);
         foreach (var segment in manifest.Segments)
         {
             await context.Collection<RecordingSegment>("segments").ReplaceOneAsync(x => x.Id == segment.Id, segment,

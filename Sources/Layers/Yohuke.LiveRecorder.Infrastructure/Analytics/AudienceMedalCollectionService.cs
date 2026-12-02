@@ -23,6 +23,7 @@ public sealed partial class AudienceMedalCollectionService
     private readonly ISettingsStore settings;
     private readonly AudienceMedalStore store;
     private readonly AudienceMedalEligibility eligibility;
+    private readonly AgentIdentityIndexer identities;
     private readonly BilibiliService bilibili;
     private readonly OperationsAnalyticsReportService reports;
     private readonly IAppPaths paths;
@@ -32,12 +33,13 @@ public sealed partial class AudienceMedalCollectionService
 
     internal AudienceMedalCollectionService(IMongoContext context, ISettingsStore settings, AudienceMedalStore store,
         AudienceMedalEligibility eligibility, BilibiliService bilibili, OperationsAnalyticsReportService reports, IAppPaths paths,
-        TimeProvider time, WorkerConnectionStatusTracker connections)
+        TimeProvider time, WorkerConnectionStatusTracker connections, AgentIdentityIndexer identities)
     {
         this.context = context;
         this.settings = settings;
         this.store = store;
         this.eligibility = eligibility;
+        this.identities = identities;
         this.bilibili = bilibili;
         this.reports = reports;
         this.paths = paths;
@@ -50,6 +52,7 @@ public sealed partial class AudienceMedalCollectionService
     private IMongoCollection<AudienceMedalClock> Clock => context.Collection<AudienceMedalClock>("audience_medal_clock");
     private static UpdateDefinitionBuilder<AudienceMedalJob> Set => Builders<AudienceMedalJob>.Update;
     private DateTime Now => time.GetUtcNow().UtcDateTime;
+    private static bool SamplesEveryUser(AudienceMedalJob job) => job.Kind is "All" or "Session";
 
     /// <summary>读取管理员可见的最近采集任务。</summary>
     public async Task<AudienceMedalManagementStatus> StatusAsync(CancellationToken ct)
@@ -161,7 +164,8 @@ public sealed partial class AudienceMedalCollectionService
         return await bilibili.SelectMedalAccountAsync(accountId ?? configured, ct);
     }
 
-    private async Task<AudienceMedalJob> CreateAsync(string kind, string? reportId, string? ownerId, string? accountId, CancellationToken ct, string? workerId = null)
+    private async Task<AudienceMedalJob> CreateAsync(string kind, string? reportId, string? ownerId, string? accountId, CancellationToken ct,
+        string? workerId = null, BroadcastSession? session = null)
     {
         await ValidateWorkerAsync(workerId, ct);
         await ValidateAccountAsync(accountId, ct);
@@ -171,6 +175,12 @@ public sealed partial class AudienceMedalCollectionService
             WorkerId = workerId ?? (await settings.GetAsync(ct)).AudienceMedals.WorkerId,
             AccountId = await SelectAccountAsync(accountId, ct)
         };
+        if (session is not null)
+        {
+            job.Id = SessionJobId(session.Id);
+            job.SessionId = session.Id;
+            job.SessionTitle = session.Title;
+        }
         await Jobs.InsertOneAsync(job, cancellationToken: ct);
         return job;
     }
@@ -188,27 +198,22 @@ public sealed partial class AudienceMedalCollectionService
                 new(jobKeys.Ascending(row => row.State).Ascending(row => row.CreatedAtUtc)),
                 new(jobKeys.Ascending(row => row.Kind).Descending(row => row.CreatedAtUtc).Descending(row => row.Id))
             ], ct);
+            await Sessions.Indexes.CreateOneAsync(new CreateIndexModel<BroadcastSession>(
+                Builders<BroadcastSession>.IndexKeys.Ascending(row => row.PendingMedalCollectionAtUtc),
+                new CreateIndexOptions<BroadcastSession> { PartialFilterExpression = PendingSessions }), cancellationToken: ct);
             indexed = true;
         }
-        var policy = (await settings.GetAsync(ct)).AudienceMedals;
-        var clock = await Clock.Find(row => row.Id == "global").FirstOrDefaultAsync(ct);
-        if (policy.Enabled && (clock?.LastScanUtc is null || clock.LastScanUtc.Value.AddMinutes(policy.ScanIntervalMinutes) <= Now))
+        await RetireScheduledJobsAsync(ct);
+        await QueuePendingSessionsAsync(ct);
+        using var preparing = await Jobs.Find(row => row.State == "Preparing" && row.Kind != "Scheduled")
+            .SortBy(row => row.CreatedAtUtc).ToCursorAsync(ct);
+        while (await preparing.MoveNextAsync(ct))
         {
-            await using var commands = await CommandLockAsync(ct);
-            if (!await Jobs.Find(row => row.Kind == "Scheduled" && Active.Contains(row.State)).AnyAsync(ct))
+            foreach (var job in preparing.Current)
             {
-                await CreateAsync("Scheduled", null, null, null, ct);
+                await RecoverPreparationAsync(job, ct);
             }
-            await SetClockAsync(Builders<AudienceMedalClock>.Update.Set(row => row.LastScanUtc, Now), ct);
         }
-
-        var job = await Jobs.Find(row => row.State == "Preparing" && (policy.Enabled || row.Kind != "Scheduled"))
-            .SortBy(row => row.CreatedAtUtc).FirstOrDefaultAsync(ct);
-        if (job is not null)
-        {
-            await RecoverPreparationAsync(job, ct);
-        }
-
         await RecoverAccountsAsync(ct);
         return TimeSpan.FromSeconds(3);
     }
@@ -226,6 +231,11 @@ public sealed partial class AudienceMedalCollectionService
         }
         try
         {
+            if (job.Kind == "Session")
+            {
+                await PrepareSessionAsync(job, ct);
+                return;
+            }
             var users = job.Kind == "Report"
                 ? YieldAsync(captured ?? await reports.ReadMedalAudienceAsync(job.ReportId!, job.OwnerId!, ct, allowStaleSnapshot: true), ct)
                 : eligibility.EnumerateAsync(job.CreatedAtUtc, ct);
@@ -324,7 +334,7 @@ public sealed partial class AudienceMedalCollectionService
             {
                 return;
             }
-            IEnumerable<string> due = job.Kind == "All" ? batch : await DueAsync(batch, policy, job.CreatedAtUtc, ct);
+            IEnumerable<string> due = SamplesEveryUser(job) ? batch : await DueAsync(batch, policy, job.CreatedAtUtc, ct);
             var writes = due.Select(uid =>
             {
                 var id = job.Id + ":" + uid;

@@ -654,7 +654,14 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
         session.LastMediaAtUtc = session.StartedAtUtc.AddMilliseconds(duration);
         session.TotalBytes = segments.Sum(value => value.CommittedBytes);
         session.HasDanmu |= descriptor.HasDanmu;
-        session.State = await IsSealedAsync(receipt, cancellationToken) ? "Completed" : "Recording";
+        var sealedSession = await IsSealedAsync(receipt, cancellationToken);
+        var newlyCompleted = sealedSession && session.State != "Completed" &&
+            (await settingsStore.GetAsync(cancellationToken)).AudienceMedals.CollectAfterUpload;
+        if (newlyCompleted)
+        {
+            session.PendingMedalCollectionAtUtc = DateTime.UtcNow;
+        }
+        session.State = sealedSession ? "Completed" : "Recording";
         session.EndedAtUtc = session.State == "Completed"
             ? descriptor.EndedAtUtc > session.LastMediaAtUtc ? descriptor.EndedAtUtc : session.LastMediaAtUtc : null;
         await SessionManifestFiles.WriteAsync(Path.Combine(MediaPaths.Resolve(paths.RecordsDirectory, receipt.DirectoryPath), "场次.json"),
@@ -665,10 +672,15 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
         }
         else
         {
+            var update = Builders<BroadcastSession>.Update.Set(value => value.LastMediaAtUtc, session.LastMediaAtUtc)
+                .Set(value => value.TotalBytes, session.TotalBytes).Set(value => value.State, session.State)
+                .Set(value => value.EndedAtUtc, session.EndedAtUtc).Set(value => value.HasDanmu, session.HasDanmu);
+            if (newlyCompleted)
+            {
+                update = update.Set(value => value.PendingMedalCollectionAtUtc, session.PendingMedalCollectionAtUtc);
+            }
             await context.Collection<BroadcastSession>("sessions").UpdateOneAsync(value => value.Id == session.Id && value.RecordingAssignmentId == assignment.Id,
-                Builders<BroadcastSession>.Update.Set(value => value.LastMediaAtUtc, session.LastMediaAtUtc).Set(value => value.TotalBytes, session.TotalBytes)
-                    .Set(value => value.State, session.State).Set(value => value.EndedAtUtc, session.EndedAtUtc)
-                    .Set(value => value.HasDanmu, session.HasDanmu), cancellationToken: cancellationToken);
+                update, cancellationToken: cancellationToken);
         }
         receipt.LibraryPublished = true;
         await Sessions.UpdateOneAsync(value => value.Id == receipt.Id,

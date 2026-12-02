@@ -3,11 +3,13 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
+using MongoDB.Bson;
 using MongoDB.Driver;
 using Xunit;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Agent;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Files;
 
 namespace Yohuke.LiveRecorder.Http.Tests;
@@ -71,6 +73,7 @@ public sealed class AudienceMedalHistoryHttpTests
         var crossUser = await browser.Client.GetAsync("/api/operations-analytics/audience/42/medals/compare?beforeId=first&afterId=later");
         Assert.Equal(HttpStatusCode.NotFound, crossUser.StatusCode);
         await VerifyTimelineAsync(fixture, browser.Client, url, first, later);
+        await VerifyConfirmationsAsync(fixture, browser.Client, url, later);
         await sessions.UpdateOneAsync(s => s.Id == session.Id, Builders<BroadcastSession>.Update.Set(s => s.IsHidden, true));
         Assert.False(await eligible.ContainsAsync(UID, default));
         using var hidden = await browser.Client.GetAsync(url);
@@ -124,5 +127,68 @@ public sealed class AudienceMedalHistoryHttpTests
         using var futureDetail = await client.GetAsync(url + "/observations/" + future.Id);
         Assert.Equal(HttpStatusCode.NotFound, otherDetail.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, futureDetail.StatusCode);
+    }
+
+    private static async Task VerifyConfirmationsAsync(HttpServerFixture fixture, HttpClient client, string url,
+        AudienceMedalSnapshot earlier)
+    {
+        var store = fixture.App.Services.GetRequiredService<AudienceMedalStore>();
+        var start = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeMilliseconds()).UtcDateTime;
+        var changed = earlier with
+        {
+            Id = "changed", ObservedAtUtc = start, Status = "Complete",
+            Medals = [new("99", "主播甲", "新牌", 22, true), new("77", "主播丙", "丙牌", 1, false)]
+        };
+        var confirmed = changed with { Id = "confirmed", ObservedAtUtc = start.AddSeconds(1), Medals = changed.Medals.Reverse().ToArray() };
+        var repeated = confirmed with { Id = "repeated", ObservedAtUtc = start.AddSeconds(2) };
+        var failed = changed with { Id = "outage", Status = "Failed", Error = "HttpError", Medals = [], ObservedAtUtc = start.AddSeconds(3) };
+        var repeatedFailure = failed with { Id = "again", ObservedAtUtc = start.AddSeconds(4) };
+        var apiFailure = failed with { Id = "new-error", Error = "ApiError", ObservedAtUtc = start.AddSeconds(5) };
+        var hidden = failed with { Id = "now-hidden", Status = "Hidden", Error = null, ObservedAtUtc = start.AddSeconds(6) };
+        var restored = changed with { Id = "restored", ObservedAtUtc = start.AddSeconds(7) };
+        var wearing = restored with
+        {
+            Id = "worn-change", ObservedAtUtc = start.AddSeconds(8),
+            Medals = [restored.Medals[0] with { Wearing = false }, restored.Medals[1] with { Wearing = true }]
+        };
+        foreach (var observation in new[] { changed, confirmed, repeated, failed, repeatedFailure, apiFailure, hidden, restored, wearing })
+        {
+            await store.AppendAsync(observation, default);
+        }
+        await store.AppendAsync(confirmed, default);
+        var documents = fixture.Context.Collection<BsonDocument>(AudienceMedalSnapshot.COLLECTION);
+        var receipt = await documents.Find(new BsonDocument("_id", repeated.Id)).SingleAsync();
+        Assert.Equal(changed.Id, receipt[nameof(AudienceMedalSnapshot.SameStateAsId)].AsString);
+        Assert.False(receipt.Contains(nameof(AudienceMedalSnapshot.Medals)));
+        Assert.False(receipt.Contains(nameof(AudienceMedalSnapshot.Changes)));
+        var attempt = await store.AttemptAsync(repeated.Id, default);
+        Assert.NotNull(attempt);
+        Assert.Equal(changed.Medals, attempt.Medals);
+        Assert.Empty(attempt.Changes);
+        Assert.Equal(repeated.ObservedAtUtc, attempt.ObservedAtUtc);
+        var frozen = await store.LatestAsync([earlier.Uid], confirmed.ObservedAtUtc, default);
+        Assert.Equal(confirmed.Id, frozen[earlier.Uid].Id);
+        Assert.Equal(confirmed.ObservedAtUtc, frozen[earlier.Uid].ObservedAtUtc);
+        Assert.Equal(changed.Medals, frozen[earlier.Uid].Medals);
+        Assert.Equal(repeated.Id, (await store.LatestAsync([earlier.Uid], apiFailure.ObservedAtUtc, default))[earlier.Uid].Id);
+        Assert.Equal(hidden.Id, (await store.LatestAsync([earlier.Uid], hidden.ObservedAtUtc, default))[earlier.Uid].Id);
+        var timeline = await client.GetFromJsonAsync<JsonArray>(url + "/timeline");
+        Assert.Equal(new[] { changed.Id, failed.Id, apiFailure.Id, hidden.Id, restored.Id, wearing.Id },
+            timeline!.Where(marker => marker!["observedAtUtc"]!.GetValue<DateTime>() >= start)
+                .Select(marker => marker!["id"]!.GetValue<string>()));
+        var filter = $"?fromUtc={confirmed.ObservedAtUtc:O}&toUtc={failed.ObservedAtUtc:O}&streamerUid=99";
+        var page = await client.GetFromJsonAsync<JsonObject>(url + filter);
+        Assert.Equal(2, page!["total"]!.GetValue<int>());
+        Assert.Equal(new[] { repeated.Id, confirmed.Id }, page["items"]!.AsArray().Select(item => item!["id"]!.GetValue<string>()));
+        Assert.All(page["items"]!.AsArray(), item =>
+        {
+            var medal = Assert.Single(item!["medals"]!.AsArray());
+            Assert.Equal(22, medal!["level"]!.GetValue<int>());
+            Assert.Empty(item["changes"]!.AsArray());
+        });
+        var detail = await client.GetFromJsonAsync<JsonObject>(url + "/observations/" + confirmed.Id);
+        Assert.Equal(2, detail!["medals"]!.AsArray().Count);
+        var difference = await client.GetFromJsonAsync<JsonObject>(url + $"/compare?beforeId={changed.Id}&afterId={repeated.Id}");
+        Assert.Empty(difference!["changes"]!.AsArray());
     }
 }

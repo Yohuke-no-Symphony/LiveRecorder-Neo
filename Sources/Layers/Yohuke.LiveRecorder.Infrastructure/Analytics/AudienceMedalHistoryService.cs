@@ -1,3 +1,4 @@
+using MongoDB.Bson;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Localization;
@@ -8,7 +9,7 @@ using Yohuke.LiveRecorder.Infrastructure.Persistence;
 namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 
 /// <summary>按当前录像可见性和查询截止时间提供本地勋章墙历史。</summary>
-public sealed class AudienceMedalHistoryService(IMongoContext context, AudienceMedalEligibility eligibility)
+public sealed class AudienceMedalHistoryService(IMongoContext context, AudienceMedalEligibility eligibility, AudienceMedalStore store)
 {
     private const int PAGE_SIZE = 20;
     private IMongoCollection<AudienceMedalSnapshot> Snapshots => context.Collection<AudienceMedalSnapshot>(AudienceMedalSnapshot.COLLECTION);
@@ -17,7 +18,7 @@ public sealed class AudienceMedalHistoryService(IMongoContext context, AudienceM
     public async Task<IReadOnlyList<AudienceMedalTimelineMarker>> ReadTimelineAsync(string uid, DateTime cutoffUtc, CancellationToken ct)
     {
         await RequireSourceAsync(uid, ct);
-        return await Snapshots.Find(item => item.Uid == uid && item.ObservedAtUtc <= cutoffUtc)
+        return await Snapshots.Find(item => item.Uid == uid && item.ObservedAtUtc <= cutoffUtc && item.SameStateAsId == null)
             .SortBy(item => item.ObservedAtUtc).ThenBy(item => item.Id)
             .Project(item => new AudienceMedalTimelineMarker(item.Id, item.ObservedAtUtc, item.Status))
             .ToListAsync(ct);
@@ -42,16 +43,36 @@ public sealed class AudienceMedalHistoryService(IMongoContext context, AudienceM
         {
             filter &= Builders<AudienceMedalSnapshot>.Filter.Lt(item => item.ObservedAtUtc, end);
         }
-        if (streamerUid is not null)
-        {
-            filter &= Builders<AudienceMedalSnapshot>.Filter.Where(item =>
-                item.Medals.Any(medal => medal.TargetUid == streamerUid) || item.Changes.Any(change => change.TargetUid == streamerUid));
-        }
-        var total = await Snapshots.CountDocumentsAsync(filter, cancellationToken: ct);
-        var rows = await Snapshots.Find(filter).SortByDescending(item => item.ObservedAtUtc).ThenByDescending(item => item.Id)
-            .Skip((page - 1) * PAGE_SIZE).Limit(PAGE_SIZE).ToListAsync(ct);
+        var query = Snapshots.Aggregate().Match(filter).SortByDescending(item => item.ObservedAtUtc).ThenByDescending(item => item.Id);
+        var matching = streamerUid is null ? query : MatchStreamer(query, uid, streamerUid);
+        var total = streamerUid is null ? await Snapshots.CountDocumentsAsync(filter, cancellationToken: ct) :
+            (await matching.Count().FirstOrDefaultAsync(ct))?.Count ?? 0;
+        var rows = await matching.Skip((page - 1) * PAGE_SIZE).Limit(PAGE_SIZE).ToListAsync(ct);
+        await store.ResolveStatesAsync(rows, ct);
         return new(rows.Select(row => ToItem(row, streamerUid)).ToArray(), page, PAGE_SIZE, total,
             (long)page * PAGE_SIZE < total ? page + 1 : null, [source]);
+    }
+
+    private static IAggregateFluent<AudienceMedalSnapshot> MatchStreamer(IAggregateFluent<AudienceMedalSnapshot> query,
+        string uid, string streamerUid)
+    {
+        return query.AppendStage<AudienceMedalSnapshot>(new BsonDocument("$lookup", new BsonDocument
+            {
+                { "from", AudienceMedalSnapshot.COLLECTION }, { "localField", nameof(AudienceMedalSnapshot.SameStateAsId) },
+                { "foreignField", "_id" }, { "as", "_matchingState" },
+                { "pipeline", new BsonArray
+                    {
+                        new BsonDocument("$match", new BsonDocument { { "Uid", uid }, { "Medals.TargetUid", streamerUid } }),
+                        new BsonDocument("$project", new BsonDocument("_id", 1))
+                    }
+                }
+            }))
+            .AppendStage<AudienceMedalSnapshot>(new BsonDocument("$match", new BsonDocument("$or", new BsonArray
+            {
+                new BsonDocument("Medals.TargetUid", streamerUid), new BsonDocument("Changes.TargetUid", streamerUid),
+                new BsonDocument("_matchingState.0", new BsonDocument("$exists", true))
+            })))
+            .AppendStage<AudienceMedalSnapshot>(new BsonDocument("$unset", "_matchingState"));
     }
 
     /// <summary>比较同一观众截至指定时间已发布的两次可用快照。</summary>
@@ -65,6 +86,7 @@ public sealed class AudienceMedalHistoryService(IMongoContext context, AudienceM
         }
         var ids = new[] { beforeId, afterId };
         var rows = await Snapshots.Find(item => item.Uid == uid && ids.Contains(item.Id) && item.ObservedAtUtc <= cutoffUtc).ToListAsync(ct);
+        await store.ResolveStatesAsync(rows, ct);
         var before = rows.Find(item => item.Id == beforeId);
         var after = rows.Find(item => item.Id == afterId);
         if (before is null || after is null)
@@ -83,8 +105,9 @@ public sealed class AudienceMedalHistoryService(IMongoContext context, AudienceM
         string snapshotId, DateTime cutoffUtc, CancellationToken ct)
     {
         var source = await RequireSourceAsync(uid, ct);
-        var row = await Snapshots.Find(item => item.Uid == uid && item.Id == snapshotId && item.ObservedAtUtc <= cutoffUtc)
-            .FirstOrDefaultAsync(ct) ?? throw new InfrastructureException(MessageCode.REQUEST_ENDPOINT_NOT_FOUND, 404);
+        var rows = await Snapshots.Find(item => item.Uid == uid && item.Id == snapshotId && item.ObservedAtUtc <= cutoffUtc).ToListAsync(ct);
+        await store.ResolveStatesAsync(rows, ct);
+        var row = rows.SingleOrDefault() ?? throw new InfrastructureException(MessageCode.REQUEST_ENDPOINT_NOT_FOUND, 404);
         return (ToItem(row, null), source);
     }
 

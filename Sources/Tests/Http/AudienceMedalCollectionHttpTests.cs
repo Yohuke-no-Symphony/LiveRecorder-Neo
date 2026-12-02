@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using MongoDB.Driver;
 using Xunit;
 using Yohuke.DanmuCore.Models.Accounts;
@@ -54,6 +55,16 @@ public sealed class AudienceMedalCollectionHttpTests
         var settings = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>("/api/settings");
         var policy = settings!["audienceMedals"]!.AsObject();
         Assert.Equal(10, policy["requestIntervalSeconds"]!.GetValue<int>());
+        Assert.True(policy["collectAfterUpload"]!.GetValue<bool>());
+        var legacy = settings.DeepClone();
+        var oldPolicy = legacy["audienceMedals"]!.AsObject();
+        oldPolicy.Remove("collectAfterUpload");
+        oldPolicy["enabled"] = false;
+        oldPolicy["scanIntervalMinutes"] = 60;
+        using var upgraded = await fixture.Admin.SendAsync(HttpMethod.Put, "/api/settings", legacy);
+        upgraded.EnsureSuccessStatusCode();
+        var current = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>("/api/settings");
+        Assert.True(JsonNode.DeepEquals(policy, current!["audienceMedals"]));
         foreach (var seconds in new[] { 2, 1, 0.1, 0.25, 0.5, 86400 })
         {
             policy["requestIntervalSeconds"] = seconds;
@@ -270,16 +281,18 @@ public sealed class AudienceMedalCollectionHttpTests
     }
 
     [MongoHttpFact]
-    public async Task ScheduledQueueResumesRemainingUidsAfterRestartAndRecoversExpiredWorkerLease()
+    public async Task SessionQueueSamplesFreshUsersAndResumesRemainingUidsAfterRestart()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
         await fixture.InstallAsync();
-        await SeedAudienceAsync(fixture, ["42", "43", "44"]);
+        await fixture.App.Services.GetServices<IHostedService>().OfType<AudienceMedalCollector>().Single().StopAsync(default);
+        var session = await SeedAudienceAsync(fixture, ["43", "43", "44"], pending: true);
+        await SeedAudienceAsync(fixture, ["42"], directoryName: "older-session");
         var context = fixture.Context;
         var now = DateTime.UtcNow;
         var snapshots = context.Collection<AudienceMedalSnapshot>(AudienceMedalSnapshot.COLLECTION);
-        await snapshots.InsertManyAsync([new() { Id = "fresh", Uid = "42", Status = "Complete", ObservedAtUtc = now },
-            new() { Id = "stale", Uid = "43", Status = "Complete", ObservedAtUtc = now.AddDays(-8) }]);
+        await snapshots.InsertManyAsync([new() { Id = "fresh", Uid = "43", Status = "Complete", ObservedAtUtc = now },
+            new() { Id = "stale", Uid = "44", Status = "Complete", ObservedAtUtc = now.AddDays(-8) }]);
         var account = new BilibiliAccount { Uid = 99, ProtectedCredentials = fixture.App.Services.GetRequiredService<ISecretProtector>()
             .Protect(JsonSerializer.Serialize(new BilibiliLoginCredentials { Cookie = "SESSDATA=test;bili_jct=test;DedeUserID=99" })) };
         var accounts = context.Collection<BilibiliAccount>("bilibili_accounts");
@@ -291,13 +304,19 @@ public sealed class AudienceMedalCollectionHttpTests
         var settings = fixture.App.Services.GetRequiredService<ISettingsStore>();
         await settings.UpdateAsync(value =>
         {
-            value.AudienceMedals = value.AudienceMedals with { Enabled = true, AccountId = account.Id };
+            value.AudienceMedals = value.AudienceMedals with { AccountId = account.Id };
             return value;
         });
         var collection = fixture.App.Services.GetRequiredService<AudienceMedalCollectionService>();
         await collection.TickAsync(default);
         var job = Assert.Single((await collection.StatusAsync(default)).Jobs);
-        Assert.Equal("Scheduled", job.Kind);
+        Assert.Equal("Session", job.Kind);
+        Assert.Equal(session.Id, job.SessionId);
+        var sessions = context.Collection<BroadcastSession>("sessions");
+        Assert.Null((await sessions.Find(row => row.Id == session.Id).SingleAsync()).PendingMedalCollectionAtUtc);
+        await sessions.UpdateOneAsync(row => row.Id == session.Id, Builders<BroadcastSession>.Update.Set(row => row.PendingMedalCollectionAtUtc, now));
+        await collection.TickAsync(default);
+        Assert.Equal(job.Id, Assert.Single((await collection.StatusAsync(default)).Jobs).Id);
         Assert.Equal(2, job.Total);
         var first = Assert.IsType<AudienceMedalAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
         Assert.Equal("43", first.Uid);
@@ -341,16 +360,154 @@ public sealed class AudienceMedalCollectionHttpTests
         Assert.Equal(1, completed.FailureReasons["InvalidResponse"]);
     }
 
-    private static async Task SeedAudienceAsync(HttpServerFixture fixture, string[] uids)
+    [MongoHttpFact]
+    public async Task KeepsSeparateSessionScopesAndRetriesPreparationUntilTheProjectionIsReady()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        await fixture.App.Services.GetServices<IHostedService>().OfType<AudienceMedalCollector>().Single().StopAsync(default);
+        var sessions = fixture.Context.Collection<BroadcastSession>("sessions");
+        var first = await SeedAudienceAsync(fixture, ["10", "11"], pending: true, additionalUids: ["11", "14"]);
+        var second = await SeedAudienceAsync(fixture, ["11", "12"], directoryName: "second", pending: true);
+        var empty = await SeedAudienceAsync(fixture, [], directoryName: "empty", pending: true);
+        await SeedAudienceAsync(fixture, ["13"], directoryName: "old");
+        await sessions.UpdateOneAsync(row => row.Id == first.Id, Builders<BroadcastSession>.Update.Set(row => row.ProjectionReady, false));
+        var service = fixture.App.Services.GetRequiredService<AudienceMedalCollectionService>();
+        await service.TickAsync(default);
+        var jobs = (await service.StatusAsync(default)).Jobs;
+        Assert.Equal(3, jobs.Count);
+        Assert.Equal("Preparing", jobs.Single(job => job.SessionId == first.Id).State);
+        Assert.Equal("Completed", jobs.Single(job => job.SessionId == empty.Id).State);
+        await sessions.UpdateOneAsync(row => row.Id == first.Id, Builders<BroadcastSession>.Update.Set(row => row.ProjectionReady, true));
+        await service.TickAsync(default);
+        var items = fixture.Context.Collection<AudienceMedalWorkItem>("audience_medal_work");
+        async Task<string[]> UsersAsync(string sessionId)
+        {
+            var job = jobs.Single(job => job.SessionId == sessionId);
+            return (await items.Find(row => row.JobId == job.Id).SortBy(row => row.Uid).Project(row => row.Uid).ToListAsync()).ToArray();
+        }
+        Assert.Equal(["10", "11", "14"], await UsersAsync(first.Id));
+        Assert.Equal(["11", "12"], await UsersAsync(second.Id));
+    }
+
+    [MongoHttpFact]
+    public async Task ThreeSessionsQueryTheReturningViewerThreeTimesAndPublishOnlyTwoTimelinePoints()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        await fixture.App.Services.GetServices<IHostedService>().OfType<AudienceMedalCollector>().Single().StopAsync(default);
+        var service = fixture.App.Services.GetRequiredService<AudienceMedalCollectionService>();
+        var store = fixture.App.Services.GetRequiredService<AudienceMedalStore>();
+        var history = fixture.App.Services.GetRequiredService<AudienceMedalHistoryService>();
+        var account = new BilibiliAccount
+        {
+            Uid = 99, ProtectedCredentials = fixture.App.Services.GetRequiredService<ISecretProtector>().Protect(
+                JsonSerializer.Serialize(new BilibiliLoginCredentials { Cookie = "SESSDATA=test;bili_jct=test;DedeUserID=99" }))
+        };
+        await fixture.Context.Collection<BilibiliAccount>("bilibili_accounts").InsertOneAsync(account);
+        var worker = new TranscodeWorker { Kind = "Analytics", SecretHash = "test", Capabilities = new() { AudienceMedalExecutionVersion = 1 } };
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").InsertOneAsync(worker);
+        var clock = fixture.Context.Collection<AudienceMedalClock>("audience_medal_clock");
+        var observations = new List<string>();
+        foreach (var level in new[] { 1, 1, 2 })
+        {
+            var session = await SeedAudienceAsync(fixture, ["42", "42"], directoryName: "upload-" + observations.Count, pending: true);
+            await service.TickAsync(default);
+            var lease = Assert.IsType<AudienceMedalAssignment>(await service.ClaimAsync(worker.Id, worker.SecretHash, default));
+            Assert.Equal("42", lease.Uid);
+            await service.ReadCredentialsAsync(worker.Id, worker.SecretHash, lease.JobId, lease.LeaseToken, default);
+            await service.CompleteAsync(worker.Id, worker.SecretHash, lease.JobId, lease.LeaseToken,
+                new("Complete", [new("100", "主播", "粉丝牌", level, true)]), default);
+            var (job, _) = await service.ReadJobAsync(lease.JobId, default);
+            Assert.Equal(session.Id, job!.SessionId);
+            Assert.Equal("Completed", job.State);
+            Assert.Equal(1, job.Succeeded);
+            observations.Add(lease.JobId + ":" + lease.Uid);
+            await clock.UpdateOneAsync(row => row.Id == "global", Builders<AudienceMedalClock>.Update
+                .Set(row => row.CooldownUntilUtc, DateTime.UnixEpoch).Set(row => row.LastRequestAtUtc, DateTime.UnixEpoch));
+        }
+        var timeline = await history.ReadTimelineAsync("42", DateTime.UtcNow, default);
+        Assert.Equal(new[] { observations[0], observations[2] }, timeline.Select(row => row.Id));
+        var confirmed = await store.AttemptAsync(observations[1], default);
+        Assert.Equal(observations[0], confirmed!.SameStateAsId);
+        var upgraded = await store.AttemptAsync(observations[2], default);
+        var change = Assert.Single(upgraded!.Changes);
+        Assert.Equal("LevelChanged", change.Kind);
+        Assert.Equal(2, change.Level);
+    }
+
+    [MongoHttpFact]
+    public async Task RetiresOldSchedulesAfterTheIssuedRequestAndKeepsManualWork()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        await fixture.App.Services.GetServices<IHostedService>().OfType<AudienceMedalCollector>().Single().StopAsync(default);
+        await SeedAudienceAsync(fixture, ["42"]);
+        var jobs = fixture.Context.Collection<AudienceMedalJob>(AudienceMedalJob.COLLECTION);
+        var running = new AudienceMedalJob { Kind = "Scheduled", State = "Running", Total = 2 };
+        var queued = new AudienceMedalJob { Kind = "Scheduled", State = "Queued", Total = 1 };
+        var manual = new AudienceMedalJob { Kind = "All", State = "Queued", Total = 2 };
+        await jobs.InsertManyAsync([running, queued, manual]);
+        var worker = new TranscodeWorker { Kind = "Analytics", SecretHash = "worker", Capabilities = new() { AudienceMedalExecutionVersion = 1 } };
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").InsertOneAsync(worker);
+        const string TOKEN = "issued-lease";
+        await fixture.Context.Collection<AudienceMedalClock>("audience_medal_clock").InsertOneAsync(new()
+        {
+            JobId = running.Id, Uid = "42", WorkerId = worker.Id, WorkerCredentialHash = worker.SecretHash,
+            AccountVersion = "issued", LeaseTokenHash = TranscodeWorkerService.SecretHash(TOKEN), LeaseUntilUtc = DateTime.UtcNow.AddMinutes(2)
+        });
+        await fixture.Context.Collection<AudienceMedalWorkItem>("audience_medal_work").InsertOneAsync(new()
+        {
+            Id = running.Id + ":42", JobId = running.Id, Uid = "42"
+        });
+        var service = fixture.App.Services.GetRequiredService<AudienceMedalCollectionService>();
+        await service.TickAsync(default);
+        Assert.Equal("Cancelled", (await jobs.Find(row => row.Id == queued.Id).SingleAsync()).State);
+        Assert.Equal("Running", (await jobs.Find(row => row.Id == running.Id).SingleAsync()).State);
+        await service.CompleteAsync(worker.Id, worker.SecretHash, running.Id, TOKEN, new("Complete", []), default);
+        await service.TickAsync(default);
+        var retired = await jobs.Find(row => row.Id == running.Id).SingleAsync();
+        Assert.Equal("Cancelled", retired.State);
+        Assert.Equal(1, retired.Processed);
+        Assert.Equal("Queued", (await jobs.Find(row => row.Id == manual.Id).SingleAsync()).State);
+    }
+
+    private static async Task<BroadcastSession> SeedAudienceAsync(HttpServerFixture fixture, string[] uids,
+        string directoryName = "medal-queue", bool pending = false, string[]? additionalUids = null)
     {
         var now = DateTime.UtcNow.AddMinutes(-5);
-        var session = new BroadcastSession { StartedAtUtc = now, DirectoryPath = "medal-queue", RoomId = 42 };
+        var session = new BroadcastSession
+        {
+            StartedAtUtc = now, EndedAtUtc = now.AddMinutes(1), LastMediaAtUtc = now.AddMinutes(1), DirectoryPath = directoryName,
+            RoomId = 42, State = "Completed", PendingMedalCollectionAtUtc = pending ? DateTime.UtcNow : null
+        };
+        await WriteArchiveAsync(directoryName, uids);
+        if (additionalUids is not null)
+        {
+            var extra = directoryName + "-handoff";
+            await WriteArchiveAsync(extra, additionalUids);
+            session.EventSources = [new() { DirectoryPath = directoryName }, new() { DirectoryPath = extra, StartOffsetMs = 20000 }];
+        }
+        await fixture.Context.Collection<RecordingSegment>("segments").InsertOneAsync(new()
+        {
+            SessionId = session.Id, DurationMs = 60000, IsClosed = true, RelativePath = "录像/segment.flv"
+        });
         await fixture.Context.Collection<BroadcastSession>("sessions").InsertOneAsync(session);
-        var directory = Path.Combine(fixture.StoragePath, session.DirectoryPath, "弹幕");
-        Directory.CreateDirectory(directory);
-        await File.WriteAllLinesAsync(Path.Combine(directory, "事件.jsonl"), uids.Select((uid, index) =>
-            JsonSerializer.Serialize(new RecordedEventEnvelope { EventId = uid, Sequence = index + 1, Kind = "Danmu",
-                UserId = uid, OffsetMs = index, ReceivedAtUtc = now.AddMilliseconds(index) }, JsonFiles.Options)));
-        await fixture.App.Services.GetRequiredService<AgentIdentityIndexer>().RefreshSessionAsync(session.Id, default);
+        if (!pending)
+        {
+            await fixture.App.Services.GetRequiredService<AgentIdentityIndexer>().RefreshSessionAsync(session.Id, default);
+        }
+        return session;
+
+        async Task WriteArchiveAsync(string source, string[] users)
+        {
+            var directory = Path.Combine(fixture.StoragePath, source, "弹幕");
+            Directory.CreateDirectory(directory);
+            await File.WriteAllLinesAsync(Path.Combine(directory, "事件.jsonl"), users.Select((uid, index) =>
+                JsonSerializer.Serialize(new RecordedEventEnvelope
+                {
+                    EventId = uid, Sequence = index + 1, Kind = "Danmu", UserId = uid, OffsetMs = index, ReceivedAtUtc = now.AddMilliseconds(index)
+                }, JsonFiles.Options)));
+        }
     }
 }

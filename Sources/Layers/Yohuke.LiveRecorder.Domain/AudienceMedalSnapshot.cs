@@ -10,6 +10,7 @@ public sealed record AudienceMedalSnapshot
     public DateTime ObservedAtUtc { get; init; }
     public string Status { get; init; } = "Failed";
     public string AccountId { get; init; } = "";
+    public string? SameStateAsId { get; init; }
     public AudienceMedalBadge[] Medals { get; init; } = [];
     public AudienceMedalChange[] Changes { get; init; } = [];
     public string? Error { get; init; }

@@ -1,6 +1,6 @@
 namespace Yohuke.LiveRecorder.Domain;
 
-/// <summary>全站或指定报告的一次公开勋章墙采集。</summary>
+/// <summary>一次全站、录制场次或运营报告范围内的粉丝牌采集。</summary>
 public sealed class AudienceMedalJob : Entity
 {
     public const string COLLECTION = "audience_medal_jobs";
@@ -13,6 +13,8 @@ public sealed class AudienceMedalJob : Entity
     public string? ExecutingWorkerId { get; set; }
     public string? AccountId { get; set; }
     public string? OwnerId { get; set; }
+    public string? SessionId { get; set; }
+    public string? SessionTitle { get; set; }
     public string? ReportId { get; set; }
     public DateTime? PreparationStartedAtUtc { get; set; }
     public DateTime? PreparedAtUtc { get; set; }

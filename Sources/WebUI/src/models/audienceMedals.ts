@@ -2,8 +2,7 @@ import type { TaskStage } from './taskHistory'
 
 export interface AudienceMedalSettings
 {
-  enabled: boolean
-  scanIntervalMinutes: number
+  collectAfterUpload: boolean
   refreshAfterDays: number
   requestIntervalSeconds: number
   accountId: string | null
@@ -11,19 +10,21 @@ export interface AudienceMedalSettings
 }
 
 export const defaultAudienceMedalSettings = (): AudienceMedalSettings =>
-  ({ enabled: false, scanIntervalMinutes: 60, refreshAfterDays: 7, requestIntervalSeconds: 10, accountId: null, workerId: null })
+  ({ collectAfterUpload: true, refreshAfterDays: 7, requestIntervalSeconds: 10, accountId: null, workerId: null })
 
 export function validAudienceMedalSettings(value: AudienceMedalSettings): boolean
 {
-  const integerWithin = (input: number, min: number, max: number) => Number.isInteger(input) && input >= min && input <= max
-  return integerWithin(value.scanIntervalMinutes, 1, 10080) && integerWithin(value.refreshAfterDays, 1, 365)
+  return typeof value.collectAfterUpload === 'boolean'
+    && Number.isInteger(value.refreshAfterDays) && value.refreshAfterDays >= 1 && value.refreshAfterDays <= 365
     && Number.isFinite(value.requestIntervalSeconds) && value.requestIntervalSeconds >= 0.1 && value.requestIntervalSeconds <= 86400
 }
 
 export interface AudienceMedalJob
 {
   id: string
-  kind: 'All' | 'Scheduled' | 'Report'
+  kind: 'All' | 'Scheduled' | 'Report' | 'Session'
+  sessionId?: string | null
+  sessionTitle?: string | null
   reportId?: string | null
   state: 'Preparing' | 'Queued' | 'Running' | 'Paused' | 'Completed' | 'Cancelled' | 'Failed'
   accountId?: string | null

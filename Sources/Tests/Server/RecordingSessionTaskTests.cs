@@ -119,15 +119,37 @@ public sealed class RecordingSessionTaskTests
         var commit = await fixture.UploadAsync(true);
         await fixture.CommitAsync(commit);
         var receipts = fixture.Fixture.Mongo.Collection<RecordingSessionReceipt>("recordingSessions");
+        var sessions = fixture.Fixture.Mongo.Collection<BroadcastSession>("sessions");
         Assert.True((await receipts.Find(_ => true).SingleAsync()).Published);
         Assert.Null((await receipts.Find(_ => true).SingleAsync()).FinalizedAtUtc);
+        Assert.Null((await sessions.Find(_ => true).SingleAsync()).PendingMedalCollectionAtUtc);
 
         await fixture.SealSessionAsync();
         var finalized = (await receipts.Find(_ => true).SingleAsync()).FinalizedAtUtc;
         Assert.NotNull(finalized);
+        Assert.NotNull((await sessions.Find(_ => true).SingleAsync()).PendingMedalCollectionAtUtc);
+        await sessions.UpdateOneAsync(row => row.Id == fixture.Session.SessionId,
+            Builders<BroadcastSession>.Update.Set(row => row.PendingMedalCollectionAtUtc, null));
         await fixture.Ingest.RegisterSessionAsync(fixture.WorkerId, fixture.Lease.AssignmentId, fixture.Lease.Generation,
             fixture.Lease.Token, fixture.Session, CancellationToken.None);
         Assert.Equal(finalized, (await receipts.Find(_ => true).SingleAsync()).FinalizedAtUtc);
+        Assert.Null((await sessions.Find(_ => true).SingleAsync()).PendingMedalCollectionAtUtc);
+    }
+
+    /// <summary>关闭上传后采集时，重新封口已有场次不会补建自动采集。</summary>
+    [Fact]
+    public async Task DisabledPostUploadCollectionDoesNotReplayAfterReenable()
+    {
+        await using var fixture = await RecordingIngestTestContext.CreateAsync();
+        var settings = fixture.Fixture.Settings.Settings;
+        settings.AudienceMedals = settings.AudienceMedals with { CollectAfterUpload = false };
+        await fixture.CommitAsync(await fixture.UploadAsync(true));
+        await fixture.SealSessionAsync();
+        var sessions = fixture.Fixture.Mongo.Collection<BroadcastSession>("sessions");
+        Assert.Null((await sessions.Find(_ => true).SingleAsync()).PendingMedalCollectionAtUtc);
+        settings.AudienceMedals = settings.AudienceMedals with { CollectAfterUpload = true };
+        await fixture.SealSessionAsync();
+        Assert.Null((await sessions.Find(_ => true).SingleAsync()).PendingMedalCollectionAtUtc);
     }
 
     private static RecordingSessionProgress CreateProgress(RecordingIngestTestContext fixture, string sessionId) => new()

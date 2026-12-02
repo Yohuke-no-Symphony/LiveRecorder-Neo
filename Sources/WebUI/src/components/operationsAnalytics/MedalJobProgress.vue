@@ -6,6 +6,7 @@
       <span v-if="account" class="text-medium-emphasis">{{ t('audienceMedals.actualAccount', { account }) }}</span>
       <span class="text-caption">{{ formatDate(job.createdAtUtc) }}</span>
     </div>
+    <MedalSessionLink v-if="job.kind === 'Session' && job.sessionId" :session-id="job.sessionId" :session-title="job.sessionTitle"/>
     <div class="d-flex flex-wrap ga-2 text-body-2">
       <span>{{ t('audienceMedals.preferredWorker', { worker: workerName?.(job.workerId) || job.workerId || t('audienceMedals.anyWorker') }) }}</span>
       <span v-if="job.executingWorkerId">{{ t('audienceMedals.executingWorker', { worker: workerName?.(job.executingWorkerId) || job.executingWorkerId }) }}</span>
@@ -36,6 +37,7 @@ import type { AudienceMedalJob } from '@/models/audienceMedals'
 import { formatDate } from '@/utilities/format'
 import { taskStageError } from '@/utilities/taskHistory'
 import { medalFailureLabel } from './reportDisplay'
+import MedalSessionLink from './MedalSessionLink.vue'
 
 const props = defineProps<{ job: AudienceMedalJob; account?: string; workerName?: (id?: string | null) => string; stageId?: string }>()
 const { t } = useI18n()

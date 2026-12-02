@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting;
 using MongoDB.Driver;
 using Xunit;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Recording;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
@@ -21,6 +22,7 @@ public sealed class RecordingLogicalSessionTests
         await using var fixture = await HttpServerFixture.CreateAsync();
         await fixture.InstallAsync();
         await fixture.App.Services.GetServices<IHostedService>().OfType<RecordingSupervisor>().Single().StopAsync(CancellationToken.None);
+        await fixture.App.Services.GetServices<IHostedService>().OfType<AudienceMedalCollector>().Single().StopAsync(CancellationToken.None);
         var projection = fixture.App.Services.GetRequiredService<RecordingSessionProjectionService>();
         var started = DateTime.UtcNow;
         var session = new BroadcastSession
@@ -54,11 +56,75 @@ public sealed class RecordingLogicalSessionTests
 
         var saved = await fixture.Context.Collection<BroadcastSession>("sessions").Find(value => value.Id == session.Id).SingleAsync();
         Assert.Null(saved.EndedAtUtc);
+        Assert.Null(saved.PendingMedalCollectionAtUtc);
         Assert.Equal(250, saved.TotalBytes);
         Assert.Equal(2, saved.EventSources.Count);
         Assert.Equal(2000, saved.EventSources[1].StartOffsetMs);
         Assert.Equal(2, await fixture.Context.Collection<RecordingSegment>("segments").CountDocumentsAsync(value => value.SessionId == session.Id));
         Assert.Single(await fixture.Context.Collection<BroadcastSession>("sessions").Find(value => value.RoomId == session.RoomId).ToListAsync());
+
+        var ended = saved.Lifecycle! with { Revision = 2, EndReason = RecordingSessionEndReason.MediaTimeout, EndedAtUtc = nextStart };
+        await projection.SynchronizeLifecycleAsync(session.Id, ended, CancellationToken.None);
+        var sessions = fixture.Context.Collection<BroadcastSession>("sessions");
+        var completed = await sessions.Find(row => row.Id == session.Id).SingleAsync();
+        Assert.False(completed.HasDanmu);
+        Assert.NotNull(completed.PendingMedalCollectionAtUtc);
+        var expectedTime = completed.PendingMedalCollectionAtUtc;
+        var oldManifest = await sessions.Find(row => row.Id == session.Id).SingleAsync();
+        oldManifest.PendingMedalCollectionAtUtc = null;
+        await RecordingSessionDocuments.ReplaceAsync(fixture.Context, oldManifest, CancellationToken.None);
+        Assert.Equal(expectedTime, (await sessions.Find(row => row.Id == session.Id).SingleAsync()).PendingMedalCollectionAtUtc);
+        var medals = fixture.App.Services.GetRequiredService<AudienceMedalCollectionService>();
+        await medals.TickAsync(CancellationToken.None);
+        var job = Assert.Single((await medals.StatusAsync(CancellationToken.None)).Jobs);
+        Assert.Equal(session.Id, job.SessionId);
+        Assert.Equal("Completed", job.State);
+        Assert.Equal(0, job.Total);
+        await RecordingSessionDocuments.ReplaceAsync(fixture.Context, completed, CancellationToken.None);
+        await projection.SynchronizeLifecycleAsync(session.Id, ended, CancellationToken.None);
+        Assert.Null((await sessions.Find(row => row.Id == session.Id).SingleAsync()).PendingMedalCollectionAtUtc);
+
+        completed.Id = "imported-history";
+        await RecordingSessionDocuments.ReplaceAsync(fixture.Context, completed, CancellationToken.None);
+        Assert.Null((await sessions.Find(row => row.Id == completed.Id).SingleAsync()).PendingMedalCollectionAtUtc);
+    }
+
+    /// <summary>放弃未完成的物理来源可结束逻辑场次，但不会触发上传成功后的采集。</summary>
+    [MongoHttpFact]
+    public async Task AbandonedCaptureCompletesWithoutPostUploadCollection()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        await fixture.App.Services.GetServices<IHostedService>().OfType<RecordingSupervisor>().Single().StopAsync(CancellationToken.None);
+        await fixture.App.Services.GetServices<IHostedService>().OfType<AudienceMedalCollector>().Single().StopAsync(CancellationToken.None);
+        var projection = fixture.App.Services.GetRequiredService<RecordingSessionProjectionService>();
+        var sessions = fixture.Context.Collection<BroadcastSession>("sessions");
+        var started = DateTime.UtcNow.AddMinutes(-10);
+        var ended = new RecordingSessionLifecycleState
+        {
+            Revision = 2, TimeoutAnchorUtc = started, EndReason = RecordingSessionEndReason.MediaTimeout, EndedAtUtc = started.AddMinutes(5)
+        };
+        var logical = new BroadcastSession
+        {
+            Id = "ended-partial", DirectoryPath = "streamer/partial", StartedAtUtc = started, Lifecycle = ended, State = "Finalizing"
+        };
+        await sessions.InsertOneAsync(logical);
+        var abandoned = new RecordingUploadAbandonment { Id = "partial-capture", AssignmentId = "worker-assignment", Generation = 1 };
+        await fixture.Context.Collection<RecordingCaptureBinding>("recordingCaptureBindings").InsertOneAsync(new()
+        {
+            Id = abandoned.Id, LogicalSessionId = logical.Id, DirectoryPath = logical.DirectoryPath, StartedAtUtc = started,
+            AssignmentId = abandoned.AssignmentId, Generation = abandoned.Generation
+        });
+        await projection.SynchronizeLifecycleAsync(logical.Id, ended, CancellationToken.None);
+        var waiting = await sessions.Find(row => row.Id == logical.Id).SingleAsync();
+        Assert.Equal("Finalizing", waiting.State);
+        Assert.Null(waiting.PendingMedalCollectionAtUtc);
+        await fixture.Context.Collection<RecordingUploadAbandonment>("recordingUploadAbandonments").InsertOneAsync(abandoned);
+        await projection.ApplyAbandonmentAsync(abandoned, CancellationToken.None);
+        await projection.SynchronizeLifecycleAsync(logical.Id, ended, CancellationToken.None);
+        var closed = await sessions.Find(row => row.Id == logical.Id).SingleAsync();
+        Assert.Equal("Completed", closed.State);
+        Assert.Null(closed.PendingMedalCollectionAtUtc);
     }
 
     /// <summary>采集绑定一旦建立便不能被其它逻辑场次或执行代次复用。</summary>

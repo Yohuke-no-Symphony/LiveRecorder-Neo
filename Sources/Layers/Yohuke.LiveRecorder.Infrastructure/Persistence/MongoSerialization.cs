@@ -9,9 +9,17 @@ public static class MongoSerialization
     static MongoSerialization()
     {
         BsonSerializer.RegisterSerializer(new PermissionSetBsonSerializer());
-        ReadWithLegacyReportFields<AiAnalysisJob>();
-        ReadWithLegacyReportFields<AiAnalysisResult>();
-        ReadWithLegacyReportFields<AiSettings>();
+        ReadWithLegacyFields<AiAnalysisJob>();
+        ReadWithLegacyFields<AiAnalysisResult>();
+        ReadWithLegacyFields<AiSettings>();
+        ReadWithLegacyFields<AudienceMedalSettings>();
+        BsonClassMap.RegisterClassMap<AudienceMedalSnapshot>(mapping =>
+        {
+            mapping.AutoMap();
+            mapping.MapMember(row => row.SameStateAsId).SetIgnoreIfNull(true);
+            mapping.MapMember(row => row.Medals).SetShouldSerializeMethod(row => ((AudienceMedalSnapshot)row).SameStateAsId is null);
+            mapping.MapMember(row => row.Changes).SetShouldSerializeMethod(row => ((AudienceMedalSnapshot)row).SameStateAsId is null);
+        });
         BsonClassMap.RegisterClassMap<UserAccount>(mapping =>
         {
             mapping.AutoMap();
@@ -28,7 +36,7 @@ public static class MongoSerialization
         });
     }
 
-    private static void ReadWithLegacyReportFields<T>()
+    private static void ReadWithLegacyFields<T>()
     {
         BsonClassMap.RegisterClassMap<T>(mapping =>
         {

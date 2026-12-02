@@ -1,15 +1,13 @@
 <template>
   <ContentCard :title="t('audienceMedals.collection')">
     <div class="form-stack">
-      <v-switch v-model="settings.enabled" :label="t('audienceMedals.schedule')" :disabled="disabled"/>
+      <v-switch v-model="settings.collectAfterUpload" :label="t('audienceMedals.collectAfterUpload')" :disabled="disabled"/>
       <div class="form-row">
-        <v-select v-model="settings.accountId" :items="scheduledAccounts" :label="t('audienceMedals.collectionAccount')"
+        <v-select v-model="settings.accountId" :items="collectionAccounts" :label="t('audienceMedals.collectionAccount')"
                   :disabled="disabled || accountsLoading" :loading="accountsLoading"/>
-        <v-select v-model="settings.workerId" :items="scheduledWorkers" :label="t('audienceMedals.collectionWorker')" :disabled="disabled || !workers"/>
+        <v-select v-model="settings.workerId" :items="collectionWorkers" :label="t('audienceMedals.collectionWorker')" :disabled="disabled || !workers"/>
       </div>
       <div class="form-row">
-        <v-text-field v-model.number="settings.scanIntervalMinutes" type="number" step="1" min="1" max="10080"
-                      :label="t('audienceMedals.scanInterval')" :disabled="disabled"/>
         <v-text-field v-model.number="settings.refreshAfterDays" type="number" step="1" min="1" max="365"
                       :label="t('audienceMedals.refreshAfter')" :disabled="disabled"/>
         <v-text-field v-model.number="settings.requestIntervalSeconds" type="number" step="any" min="0.1" max="86400"
@@ -70,7 +68,7 @@ const openedJobId = ref('')
 const detailsOpen = ref(false)
 const busy = ref(false)
 const actionError = ref('')
-const scheduledAccounts = computed(() => {
+const collectionAccounts = computed(() => {
   const name = accounts.value?.find(account => account.isEffectiveDefault)?.userName
   const title = [t('views.targets.defaultAccount'), name].filter(Boolean).join(' · ')
   const id = settings.value.accountId
@@ -81,7 +79,7 @@ const scheduledAccounts = computed(() => {
 const runAccounts = computed(() => [{ title: t('audienceMedals.savedAccount'), value: null }, ...validAccounts.value])
 const workerOptions = computed(() => capableWorkers.value.map(worker => ({ title: worker.isOnline ? worker.name
   : t('audienceMedals.offlineWorker', { worker: worker.name }), value: worker.id })))
-const scheduledWorkers = computed(() => {
+const collectionWorkers = computed(() => {
   const id = settings.value.workerId
   const unavailable = id && !capableWorkers.value.some(worker => worker.id === id)
     ? [{ title: workerName(id) + ' · ' + t('components.status.unavailable'), value: id, props: { disabled: true } }] : []

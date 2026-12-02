@@ -15,6 +15,8 @@ public sealed class AudienceMedalStore(IMongoContext context)
         var keys = Builders<AudienceMedalSnapshot>.IndexKeys;
         return Snapshots.Indexes.CreateManyAsync([
             new(keys.Ascending(item => item.Uid).Descending(item => item.ObservedAtUtc).Descending(item => item.Id)),
+            new(keys.Ascending(item => item.Uid).Ascending(item => item.SameStateAsId)
+                .Descending(item => item.ObservedAtUtc).Descending(item => item.Id)),
             new(keys.Ascending(item => item.Uid).Ascending("Medals.TargetUid").Descending(item => item.ObservedAtUtc))
         ], ct);
     }
@@ -28,18 +30,15 @@ public sealed class AudienceMedalStore(IMongoContext context)
         {
             var scope = Builders<AudienceMedalSnapshot>.Filter.Where(row => batch.Contains(row.Uid) && row.ObservedAtUtc <= cutoffUtc);
             var observations = await LastPerUserAsync(scope & Builders<AudienceMedalSnapshot>.Filter.Ne(row => row.Status, "Failed"), ct);
+            var missing = batch.Except(observations.Select(row => row.Uid)).ToArray();
+            if (missing.Length > 0)
+            {
+                observations.AddRange(await LastPerUserAsync(scope & Builders<AudienceMedalSnapshot>.Filter.In(row => row.Uid, missing), ct));
+            }
+            await ResolveStatesAsync(observations, ct);
             foreach (var row in observations)
             {
                 result.Add(row.Uid, row);
-            }
-            var missing = batch.Where(uid => !result.ContainsKey(uid)).ToArray();
-            if (missing.Length > 0)
-            {
-                var failures = await LastPerUserAsync(scope & Builders<AudienceMedalSnapshot>.Filter.In(row => row.Uid, missing), ct);
-                foreach (var row in failures)
-                {
-                    result.Add(row.Uid, row);
-                }
             }
         }
         return result;
@@ -49,16 +48,51 @@ public sealed class AudienceMedalStore(IMongoContext context)
         Snapshots.Aggregate().Match(filter).SortBy(row => row.Uid).ThenByDescending(row => row.ObservedAtUtc)
             .ThenByDescending(row => row.Id).Group(row => row.Uid, group => group.First()).ToListAsync(ct);
 
-    internal Task<AudienceMedalSnapshot?> AttemptAsync(string id, CancellationToken ct) =>
-        Snapshots.Find(row => row.Id == id).FirstOrDefaultAsync(ct)!;
+    internal async Task<AudienceMedalSnapshot?> AttemptAsync(string id, CancellationToken ct)
+    {
+        var rows = await Snapshots.Find(row => row.Id == id).ToListAsync(ct);
+        await ResolveStatesAsync(rows, ct);
+        return rows.SingleOrDefault();
+    }
+
+    internal async Task ResolveStatesAsync(List<AudienceMedalSnapshot> rows, CancellationToken ct)
+    {
+        var ids = rows.Select(row => row.SameStateAsId).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+        if (ids.Length == 0)
+        {
+            return;
+        }
+        var states = (await Snapshots.Find(row => ids.Contains(row.Id) && row.SameStateAsId == null).ToListAsync(ct))
+            .ToDictionary(row => row.Id, StringComparer.Ordinal);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.SameStateAsId is not { } id)
+            {
+                continue;
+            }
+            if (!states.TryGetValue(id, out var state) || state.Uid != row.Uid || state.Status != row.Status
+                || state.ObservedAtUtc > row.ObservedAtUtc)
+            {
+                throw new InvalidDataException("The confirmed medal observation references an invalid state.");
+            }
+            rows[i] = row with { Medals = state.Medals };
+        }
+    }
 
     internal async Task AppendAsync(AudienceMedalSnapshot snapshot, CancellationToken ct)
     {
-        if (snapshot.Status is "Complete" or "Partial" or "WornOnly")
+        var states = Builders<AudienceMedalSnapshot>.Filter.Where(row => row.Uid == snapshot.Uid
+            && row.ObservedAtUtc <= snapshot.ObservedAtUtc && row.SameStateAsId == null);
+        var last = await LastStateAsync(states, ct);
+        if (last is not null && SameState(last, snapshot))
         {
-            var previous = await Snapshots.Find(row => row.Uid == snapshot.Uid && row.ObservedAtUtc <= snapshot.ObservedAtUtc
-                && row.Status != "Failed" && row.Status != "Hidden").SortByDescending(row => row.ObservedAtUtc)
-                .ThenByDescending(row => row.Id).FirstOrDefaultAsync(ct);
+            snapshot = snapshot with { SameStateAsId = last.Id, Medals = [], Changes = [] };
+        }
+        else if (last is not null && CanCompare(snapshot))
+        {
+            var previous = CanCompare(last) ? last : await LastStateAsync(states &
+                Builders<AudienceMedalSnapshot>.Filter.Where(row => row.Status != "Failed" && row.Status != "Hidden"), ct);
             if (previous is not null)
             {
                 snapshot = snapshot with { Changes = AudienceMedalDifference.Compare(previous, snapshot) };
@@ -73,4 +107,14 @@ public sealed class AudienceMedalStore(IMongoContext context)
             // 重启后重放的同一次请求已发布。
         }
     }
+
+    private async Task<AudienceMedalSnapshot?> LastStateAsync(FilterDefinition<AudienceMedalSnapshot> filter, CancellationToken ct) =>
+        await Snapshots.Find(filter).SortByDescending(row => row.ObservedAtUtc).ThenByDescending(row => row.Id).FirstOrDefaultAsync(ct);
+
+    private static bool CanCompare(AudienceMedalSnapshot row) => row.Status is "Complete" or "Partial" or "WornOnly";
+
+    private static bool SameState(AudienceMedalSnapshot before, AudienceMedalSnapshot after) =>
+        before.Status == after.Status && before.Error == after.Error && before.Medals.Length == after.Medals.Length &&
+        before.Medals.OrderBy(badge => badge.TargetUid, StringComparer.Ordinal)
+            .SequenceEqual(after.Medals.OrderBy(badge => badge.TargetUid, StringComparer.Ordinal));
 }

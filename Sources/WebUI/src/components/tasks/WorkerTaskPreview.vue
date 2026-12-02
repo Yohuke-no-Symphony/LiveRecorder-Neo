@@ -9,7 +9,9 @@
     </div>
     <div v-for="task in tasks?.slice(0, 3)" :key="taskKey(task)" class="worker-task-item" :data-task-id="task.id">
       <span class="worker-task-title"
-            :title="taskTitle(task)">{{ taskTitle(task) }}</span>
+            :title="taskTitle(task)">{{ taskTitle(task) }}
+        <MedalSessionLink v-if="task.audienceMedalKind === 'Session' && task.sessionId" :session-id="task.sessionId" :session-title="task.title"/>
+      </span>
       <StatusChip :status="task.state"/>
       <TaskStages :stages="task.stages" :task-type="task.type" @select="emit('stage', task, $event)"/>
     </div>
@@ -27,6 +29,7 @@ import {taskKey, taskTitle} from '@/utilities/taskHistory'
 import StatusChip from '@/components/common/StatusChip.vue'
 import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import TaskStages from './TaskStages.vue'
+import MedalSessionLink from '@/components/operationsAnalytics/MedalSessionLink.vue'
 
 defineProps<{ workerId?: string; tasks?: TaskSummary[]; unavailable?: boolean }>()
 const emit = defineEmits<{ stage: [task: TaskSummary, id: string] }>()

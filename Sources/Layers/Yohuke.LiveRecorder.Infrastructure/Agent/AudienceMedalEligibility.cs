@@ -17,7 +17,7 @@ public sealed class AudienceMedalEligibility(IMongoContext context)
     public async IAsyncEnumerable<string> EnumerateAsync(DateTime knownAtUtc, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         string? previousUid = null;
-        await foreach (var row in ReadVisibleAsync(null, knownAtUtc, cancellationToken))
+        await foreach (var row in ReadVisibleAsync(null, null, knownAtUtc, cancellationToken))
         {
             if (row.SubjectId != previousUid)
             {
@@ -31,22 +31,28 @@ public sealed class AudienceMedalEligibility(IMongoContext context)
     public async Task<bool> ContainsAsync(string uid, CancellationToken cancellationToken) =>
         await SourceAsync(uid, cancellationToken) is not null;
 
-    internal async Task<string?> SourceAsync(string uid, CancellationToken cancellationToken)
+    internal Task<string?> SourceAsync(string uid, CancellationToken cancellationToken) => SourceAsync(uid, null, cancellationToken);
+
+    internal async Task<string?> SourceAsync(string uid, string? sessionId, CancellationToken cancellationToken)
     {
-        await foreach (var row in ReadVisibleAsync(uid, null, cancellationToken))
+        await foreach (var row in ReadVisibleAsync(uid, sessionId, null, cancellationToken))
         {
             return row.SourceId;
         }
         return null;
     }
 
-    private async IAsyncEnumerable<AgentIdentityRow> ReadVisibleAsync(string? uid, DateTime? knownAtUtc,
+    private async IAsyncEnumerable<AgentIdentityRow> ReadVisibleAsync(string? uid, string? sessionId, DateTime? knownAtUtc,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var filter = Builders<AgentIdentityRow>.Filter.Eq(row => row.Kind, "user");
         if (uid is not null)
         {
             filter &= Builders<AgentIdentityRow>.Filter.Eq(row => row.SubjectId, uid);
+        }
+        if (sessionId is not null)
+        {
+            filter &= Builders<AgentIdentityRow>.Filter.Eq(row => row.SourceId, sessionId);
         }
         if (knownAtUtc is { } cutoff)
         {

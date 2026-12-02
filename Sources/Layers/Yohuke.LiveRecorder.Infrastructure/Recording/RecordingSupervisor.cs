@@ -866,7 +866,7 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                         capture, new ReplaceOptions { IsUpsert = true }, cancellationToken);
                 }
                 await RestoreLocalActivityAsync(manifest, cancellationToken);
-                await context.Collection<BroadcastSession>("sessions").ReplaceOneAsync(x => x.Id == manifest.Session.Id, manifest.Session, new ReplaceOptions { IsUpsert = true }, cancellationToken);
+                await RecordingSessionDocuments.ReplaceAsync(context, manifest.Session, cancellationToken);
                 foreach (var segment in manifest.Segments)
                 {
                     segment.AssetId = TranscodeAssetRegistry.AssetId(manifest.Session, segment);

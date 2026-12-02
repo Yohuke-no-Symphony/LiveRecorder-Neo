@@ -19,6 +19,7 @@ public sealed class BroadcastSession : Entity
     public RecordingSessionLifecycleState? Lifecycle { get; set; }
     public string State { get; set; } = "Recording";
     public bool HasDanmu { get; set; }
+    public DateTime? PendingMedalCollectionAtUtc { get; set; }
     public string? TranslationDanmuPatternOverride { get; set; }
     public int ConfigurationRevision { get; set; } = 1;
     public long TotalBytes { get; set; }

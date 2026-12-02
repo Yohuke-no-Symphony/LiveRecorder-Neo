@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Domain;
@@ -37,13 +38,41 @@ internal sealed class AgentIdentityIndexer(AgentIdentityIndex index, IMongoConte
     internal async Task RefreshSessionAsync(string sessionId, CancellationToken ct)
     {
         await using var guard = await MediaJobExecutionLock.AcquireAsync(paths, "identity-" + AgentArchiveStore.Key(sessionId), ct);
+        await RefreshSessionIndexAsync(sessionId, ct);
+    }
+
+    internal async Task ReadSessionUsersAsync(string sessionId, Func<IAsyncEnumerable<string>, Task> consume, CancellationToken ct)
+    {
+        await using var guard = await MediaJobExecutionLock.AcquireAsync(paths, "identity-" + AgentArchiveStore.Key(sessionId), ct);
+        var generation = await RefreshSessionIndexAsync(sessionId, ct);
+        if (generation is not null)
+        {
+            await consume(UsersAsync(sessionId, generation, ct));
+        }
+    }
+
+    private async IAsyncEnumerable<string> UsersAsync(string sessionId, string generation, [EnumeratorCancellation] CancellationToken ct)
+    {
+        using var cursor = await index.Rows.Find(row => row.Kind == "user" && row.SourceId == sessionId && row.Generation == generation)
+            .Project(row => row.SubjectId).ToCursorAsync(ct);
+        while (await cursor.MoveNextAsync(ct))
+        {
+            foreach (var uid in cursor.Current)
+            {
+                yield return uid;
+            }
+        }
+    }
+
+    private async Task<string?> RefreshSessionIndexAsync(string sessionId, CancellationToken ct)
+    {
         var session = await context.Collection<BroadcastSession>("sessions").Find(s => s.Id == sessionId).FirstOrDefaultAsync(ct);
         var previous = await index.Checkpoints.Find(s => s.Id == sessionId).FirstOrDefaultAsync(ct);
         if (session is null || session.IsHidden || session.IsTrashed || !session.ProjectionReady)
         {
             await index.Checkpoints.DeleteOneAsync(s => s.Id == sessionId, ct);
             await index.Rows.DeleteManyAsync(r => r.Kind == "user" && r.SourceId == sessionId, ct);
-            return;
+            return null;
         }
         var projection = AgentIdentityIndex.Projection(session);
         var projected = SessionGroupingService.Sources(session);
@@ -54,7 +83,7 @@ internal sealed class AgentIdentityIndexer(AgentIdentityIndex index, IMongoConte
         var rebuild = previous is null || projection != previous.Projection || previous.Sources.Length != positions.Length;
         if (!rebuild && positions.Select((p, i) => Unchanged(p, previous!.Sources[i])).All(same => same))
         {
-            return;
+            return previous!.Generation;
         }
         var opened = new EventArchiveSnapshot?[files.Length];
         try
@@ -85,7 +114,7 @@ internal sealed class AgentIdentityIndexer(AgentIdentityIndex index, IMongoConte
             var scopes = SessionGroupingService.Sources(detail.Session, detail.DurationMs);
             if (AgentIdentityIndex.Projection(detail.Session) != projection)
             {
-                return;
+                return null;
             }
             var batch = new Dictionary<string, AgentIdentityRow>(StringComparer.Ordinal);
             for (var i = 0; i < files.Length; i++)
@@ -129,6 +158,7 @@ internal sealed class AgentIdentityIndexer(AgentIdentityIndex index, IMongoConte
             {
                 await index.Rows.DeleteManyAsync(r => r.Kind == "user" && r.SourceId == session.Id && r.Generation != generation, ct);
             }
+            return generation;
         }
         finally
         {

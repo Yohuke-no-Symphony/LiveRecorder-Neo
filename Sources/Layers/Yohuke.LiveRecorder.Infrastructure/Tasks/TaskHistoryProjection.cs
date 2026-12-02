@@ -199,8 +199,9 @@ internal static class TaskHistoryProjection
 
     private static List<BsonDocument> AudienceMedals() =>
     [
-        Project("audienceMedal", Literal("CollectAudienceMedals"), "$Kind", BsonNull.Value,
-            Cond(Eq("$Kind", "Scheduled"), "Automatic", "User"), "$OwnerId", Literal(""),
+        Project("audienceMedal", Literal("CollectAudienceMedals"), Cond(Eq("$Kind", "Session"), "$SessionTitle", "$Kind"), "$SessionId",
+            Cond(new BsonDocument("$in", new BsonArray { "$Kind", new BsonArray { "Scheduled", "Session" } }), "Automatic", "User"),
+            "$OwnerId", Literal(""),
             IfNull("$ExecutingWorkerId", "$WorkerId"), "$State", new BsonDocument("MedalJob", "$$ROOT")),
         new("$unset", new BsonArray { "Data.MedalJob.AccountId", "Data.MedalJob.LastProcessedItemId" })
     ];

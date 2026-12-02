@@ -10,11 +10,15 @@ public sealed record AudienceMedalManagementJobProgress : OperationsMedalJobProg
         AccountId = job.AccountId;
         OwnerId = job.OwnerId;
         ReportId = job.ReportId;
+        SessionId = job.SessionId;
+        SessionTitle = job.SessionTitle;
         FailureReasons = job.FailureReasons;
     }
 
     public string? AccountId { get; }
     public string? OwnerId { get; }
     public string? ReportId { get; }
+    public string? SessionId { get; }
+    public string? SessionTitle { get; }
     public IReadOnlyDictionary<string, int> FailureReasons { get; }
 }

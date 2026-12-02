@@ -27,13 +27,13 @@ public sealed partial class AudienceMedalCollectionService
             return null;
         }
         var jobs = await Jobs.Find(job => (job.State == "Queued" || job.State == "Running")
-            && (job.WorkerId == null || job.WorkerId == workerId) && (policy.Enabled || job.Kind != "Scheduled"))
+            && (job.WorkerId == null || job.WorkerId == workerId) && job.Kind != "Scheduled")
             .SortBy(job => job.CreatedAtUtc).Limit(8).ToListAsync(ct);
         foreach (var job in jobs)
         {
-            if (!await ReportExistsAsync(job, ct))
+            if (!await SourceExistsAsync(job, ct))
             {
-                await CancelDeletedReportAsync(job, ct);
+                await CancelMissingSourceAsync(job, ct);
                 continue;
             }
             var item = await Items.Find(row => row.JobId == job.Id && row.State == "Pending")
@@ -50,7 +50,8 @@ public sealed partial class AudienceMedalCollectionService
                 await FinishItemAsync(job, item, recorded.Status, ct, recorded.Error);
                 continue;
             }
-            if (!await eligibility.ContainsAsync(item.Uid, ct) || job.Kind != "All" && !(await DueAsync([item.Uid], policy, Now, ct)).Contains(item.Uid))
+            if (await eligibility.SourceAsync(item.Uid, job.SessionId, ct) is null ||
+                !SamplesEveryUser(job) && !(await DueAsync([item.Uid], policy, Now, ct)).Contains(item.Uid))
             {
                 await FinishItemAsync(job, item, "Skipped", ct);
                 continue;
@@ -84,8 +85,8 @@ public sealed partial class AudienceMedalCollectionService
         var clock = await RequireLeaseAsync(workerId, credentialHash, jobId, token, ct);
         var job = await RequireAsync(jobId, ct);
         var policy = (await settings.GetAsync(ct)).AudienceMedals;
-        if (clock.AccountVersion is not null || job.State != "Running" || job.Kind == "Scheduled" && !policy.Enabled ||
-            !await ReportExistsAsync(job, ct) || !await eligibility.ContainsAsync(clock.Uid!, ct))
+        if (clock.AccountVersion is not null || job.State != "Running" || job.Kind == "Scheduled" ||
+            !await SourceExistsAsync(job, ct) || await eligibility.SourceAsync(clock.Uid!, job.SessionId, ct) is null)
         {
             throw ExpiredLease();
         }
@@ -128,8 +129,8 @@ public sealed partial class AudienceMedalCollectionService
         }
         var policy = (await settings.GetAsync(ct)).AudienceMedals;
         var job = await RequireAsync(jobId, ct);
-        var active = job.State == "Running" && await ReportExistsAsync(job, ct);
-        if (active && result.Status is ("RateLimited" or "AccountUnavailable") && await eligibility.ContainsAsync(clock.Uid!, ct))
+        var active = job.State == "Running" && await SourceExistsAsync(job, ct);
+        if (active && result.Status is ("RateLimited" or "AccountUnavailable") && await eligibility.SourceAsync(clock.Uid!, job.SessionId, ct) is not null)
         {
             await store.AppendAsync(new()
             {
@@ -156,7 +157,7 @@ public sealed partial class AudienceMedalCollectionService
             else
             {
                 var item = new AudienceMedalWorkItem { Id = job.Id + ":" + clock.Uid, Uid = clock.Uid!, JobId = job.Id };
-                if (await eligibility.ContainsAsync(item.Uid, ct))
+                if (await eligibility.SourceAsync(item.Uid, job.SessionId, ct) is not null)
                 {
                     await store.AppendAsync(new()
                     {
@@ -218,12 +219,18 @@ public sealed partial class AudienceMedalCollectionService
         return SetClockAsync(additional is null ? release : ClockUpdate.Combine(release, additional), ct);
     }
 
-    private Task<bool> ReportExistsAsync(AudienceMedalJob job, CancellationToken ct) =>
-        job.ReportId is null ? Task.FromResult(true) :
+    private Task<bool> SourceExistsAsync(AudienceMedalJob job, CancellationToken ct)
+    {
+        if (job.SessionId is not null)
+        {
+            return Sessions.Find(row => row.Id == job.SessionId && !row.IsTrashed && !row.IsHidden).AnyAsync(ct);
+        }
+        return job.ReportId is null ? Task.FromResult(true) :
             context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION)
                 .Find(row => row.Id == job.ReportId && row.OwnerId == job.OwnerId && row.State == "Completed").AnyAsync(ct);
+    }
 
-    private Task CancelDeletedReportAsync(AudienceMedalJob job, CancellationToken ct) =>
+    private Task CancelMissingSourceAsync(AudienceMedalJob job, CancellationToken ct) =>
         Jobs.UpdateOneAsync(row => row.Id == job.Id, Set.Set(row => row.State, "Cancelled").Set(row => row.FinishedAtUtc, Now),
             cancellationToken: ct);
 

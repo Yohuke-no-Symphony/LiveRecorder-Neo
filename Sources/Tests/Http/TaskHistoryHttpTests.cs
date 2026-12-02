@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using MongoDB.Bson;
@@ -100,7 +101,7 @@ public sealed class TaskHistoryHttpTests
         Assert.Equal(40, staged.Stages[2].Progress);
     }
 
-    /// <summary>粉丝牌采集按原任务和阶段进入管理员列表，定时、手动和报表任务共用节点预览。</summary>
+    /// <summary>粉丝牌采集显示原任务、来源和关联场次，各采集类型共用节点预览。</summary>
     [MongoHttpFact]
     public async Task AudienceMedalsShareTaskIdentityStagesAndWorkerPreviewsOnlyWithAdministrators()
     {
@@ -122,7 +123,12 @@ public sealed class TaskHistoryHttpTests
                 AccountId = "private-medal-account", LastProcessedItemId = "private-medal-item"
             },
             new() { Id = "medal-paused", Kind = "All", State = "Paused", WorkerId = "fixed", Error = "AccountUnavailable", CreatedAtUtc = now.AddMinutes(-3) },
-            new() { Id = "medal-done", Kind = "Scheduled", State = "Completed", WorkerId = "fixed", CreatedAtUtc = now.AddMinutes(-5), FinishedAtUtc = now.AddMinutes(-4) }
+            new() { Id = "medal-done", Kind = "Scheduled", State = "Completed", WorkerId = "fixed", CreatedAtUtc = now.AddMinutes(-5), FinishedAtUtc = now.AddMinutes(-4) },
+            new()
+            {
+                Id = "medal-upload", Kind = "Session", SessionId = "logical-session", SessionTitle = "Late show",
+                State = "Cancelled", CreatedAtUtc = now.AddMinutes(-7), FinishedAtUtc = now.AddMinutes(-6)
+            }
         ]);
 
         const string path = "/api/admin/worker-tasks?kind=audienceMedal&type=CollectAudienceMedals";
@@ -130,12 +136,21 @@ public sealed class TaskHistoryHttpTests
         response.EnsureSuccessStatusCode();
         Assert.DoesNotContain("private-medal-", await response.Content.ReadAsStringAsync());
         var page = (await response.Content.ReadFromJsonAsync<TaskHistoryPage>())!;
-        Assert.Equal(5, page.Total);
+        Assert.Equal(6, page.Total);
         Assert.All(page.Items, task => Assert.Equal(new[] { "Preparing", "CollectingMedals" }, task.Stages.Select(stage => stage.Id)));
         var scheduled = Assert.Single(page.Items, task => task.Id == "medal-queued");
         Assert.Equal("Scheduled", scheduled.AudienceMedalKind);
         Assert.Equal("Automatic", scheduled.Origin);
         Assert.Null(scheduled.WorkerId);
+        var automatic = (await fixture.Admin.Client.GetFromJsonAsync<TaskHistoryPage>(path + "&origin=Automatic&search=Late"))!;
+        var session = Assert.Single(automatic.Items);
+        Assert.Equal("Session", session.AudienceMedalKind);
+        Assert.Equal("logical-session", session.SessionId);
+        Assert.Equal("Late show", session.Title);
+        Assert.Equal("Automatic", session.Origin);
+        var sessionDetail = (await fixture.Admin.Client.GetFromJsonAsync<JsonObject>("/api/settings/audience-medals/jobs/medal-upload"))!["job"]!;
+        Assert.Equal(session.SessionId, sessionDetail["sessionId"]!.GetValue<string>());
+        Assert.Equal(session.Title, sessionDetail["sessionTitle"]!.GetValue<string>());
         var report = Assert.Single(page.Items, task => task.Id == "medal-report");
         Assert.Equal("Report", report.AudienceMedalKind);
         Assert.Equal("User", report.Origin);

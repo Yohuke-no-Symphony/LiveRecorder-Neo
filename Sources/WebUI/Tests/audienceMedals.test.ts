@@ -61,17 +61,19 @@ beforeEach(() => { i18n.global.locale.value = 'zh-CN' })
 afterEach(() => vi.restoreAllMocks())
 
 describe('粉丝牌运营分析', () => {
-  it('请求间隔支持 0.1 秒起的小数，扫描间隔和观测有效期使用整数', () => {
+  it('上传后采集默认开启，请求间隔支持 0.1 秒起的小数，观测有效期使用整数', () => {
     const defaults = defaultAudienceMedalSettings()
     expect(defaults.requestIntervalSeconds).toBe(10)
+    expect(defaults.collectAfterUpload).toBe(true)
+    expect(validAudienceMedalSettings({ ...defaults, collectAfterUpload: false })).toBe(true)
     for (const requestIntervalSeconds of [0.1, 0.25, 0.5, 1, 1.5, 2, 10, 86400]) {
       expect(validAudienceMedalSettings({ ...defaults, requestIntervalSeconds })).toBe(true)
     }
-    expect(validAudienceMedalSettings({ ...defaults, scanIntervalMinutes: 1, refreshAfterDays: 1 })).toBe(true)
-    expect(validAudienceMedalSettings({ ...defaults, scanIntervalMinutes: 10080, refreshAfterDays: 365 })).toBe(true)
+    expect(validAudienceMedalSettings({ ...defaults, refreshAfterDays: 1 })).toBe(true)
+    expect(validAudienceMedalSettings({ ...defaults, refreshAfterDays: 365 })).toBe(true)
     for (const invalid of [{ requestIntervalSeconds: 0 }, { requestIntervalSeconds: 0.09 }, { requestIntervalSeconds: 86400.1 },
-      { requestIntervalSeconds: NaN }, { requestIntervalSeconds: Infinity }, { scanIntervalMinutes: 0 }, { scanIntervalMinutes: 1.5 },
-      { scanIntervalMinutes: 10081 }, { refreshAfterDays: 0 }, { refreshAfterDays: 1.5 }, { refreshAfterDays: 366 }]) {
+      { requestIntervalSeconds: NaN }, { requestIntervalSeconds: Infinity },
+      { refreshAfterDays: 0 }, { refreshAfterDays: 1.5 }, { refreshAfterDays: 366 }]) {
       expect(validAudienceMedalSettings({ ...defaults, ...invalid })).toBe(false)
     }
   })
@@ -121,6 +123,10 @@ describe('粉丝牌运营分析', () => {
       global: { plugins: [i18n, createVuetify({ components: { VTextField } })], stubs: { ...stubs, VTextField: false } } })
     try {
       await flushPromises()
+      const autoCollect = view.getComponent({ name: 'VSwitch' })
+      expect(autoCollect.attributes('label')).toBe('录像上传完成后自动采集本场观众的粉丝牌')
+      autoCollect.vm.$emit('update:modelValue', false)
+      expect(view.find('input[max="10080"]').exists()).toBe(false)
       const interval = view.get<HTMLInputElement>('input[type="number"][max="86400"]')
       await interval.setValue('0.25')
       expect(interval.element.checkValidity()).toBe(true)
@@ -130,7 +136,7 @@ describe('粉丝牌运营分析', () => {
       expect(details).not.toHaveBeenCalled()
       const runAccount = view.get('select[aria-label="本次全量获取账号"]')
       expect(runAccount.text()).not.toContain('旧账号')
-      await view.get('select[aria-label="定时和报表采样节点"]').setValue('online')
+      await view.get('select[aria-label="默认采样节点"]').setValue('online')
       await runAccount.setValue('valid')
       const runWorker = view.get('select[aria-label="本次全量获取节点"]')
       expect(runWorker.text()).not.toContain('旧版分析')
@@ -138,7 +144,7 @@ describe('粉丝牌运营分析', () => {
       await view.findAll('button').find(b => b.text() === '立即获取全部已知观众')!.trigger('click')
       await flushPromises()
       expect(start).toHaveBeenCalledExactlyOnceWith('valid', 'offline')
-      expect(settings).toMatchObject({ enabled: false, accountId: 'expired', workerId: 'online' })
+      expect(settings).toMatchObject({ collectAfterUpload: false, accountId: 'expired', workerId: 'online' })
       expect(details).toHaveBeenCalledExactlyOnceWith('all', expect.any(AbortSignal))
       const modal = () => view.get('[role="dialog"]')
       expect(modal().find('select[aria-label="任务"]').exists()).toBe(false)
@@ -210,6 +216,22 @@ describe('粉丝牌运营分析', () => {
       await flushPromises()
       expect(view.get('[role="dialog"]').text()).toContain('报表补采')
       expect(view.text()).not.toContain('定时采集')
+    } finally { view.unmount() }
+  })
+
+  it('上传后采集详情显示关联场次，未命名时仍可按场次 ID 打开', async () => {
+    mockCollectionOptions()
+    const job = medalJob({ kind: 'Session', sessionId: 'merged/1', sessionTitle: '晚间直播' })
+    vi.spyOn(AudienceMedalsAPI, 'job').mockResolvedValueOnce({ job, cooldownUntilUtc: null })
+      .mockResolvedValue({ job: { ...job, id: 'second', sessionId: 'session-2', sessionTitle: null }, cooldownUntilUtc: null })
+    const view = mount(MedalCollectionTaskDialog, { props: { modelValue: true, jobId: job.id }, global: { plugins: [i18n], stubs } })
+    try {
+      await flushPromises()
+      expect(view.text()).toContain('上传后自动采集')
+      expect(view.get('a[href="/sessions/merged%2F1"]').text()).toContain('晚间直播')
+      await view.setProps({ jobId: 'second' })
+      await flushPromises()
+      expect(view.get('a[href="/sessions/session-2"]').text()).toContain('session-2')
     } finally { view.unmount() }
   })
 
