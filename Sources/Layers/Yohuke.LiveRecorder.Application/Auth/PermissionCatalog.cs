@@ -30,9 +30,7 @@ public static class PermissionCatalog
         new(PermissionIds.VIEW_ANALYTICS, "analytics", "shell.permissions.viewAnalytics", null,
             "mdi-chart-timeline-variant", false, false),
         new(PermissionIds.VIEW_OPERATIONS_ANALYTICS, "analytics", "shell.permissions.viewOperationsAnalytics", "shell.permissions.viewOperationsAnalyticsDescription",
-            "mdi-chart-box-outline", false, false),
-        new(PermissionIds.GENERATE_ANALYTICS, "analytics", "shell.permissions.generateAnalytics",
-            "shell.permissions.generateDescription", "mdi-creation-outline", false, false)
+            "mdi-chart-box-outline", false, false)
     ]);
 
     public static PermissionSet All { get; } = new(Definitions.Select(item => item.Id));

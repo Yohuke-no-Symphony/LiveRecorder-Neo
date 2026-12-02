@@ -1,5 +1,5 @@
 <template>
-  <PageHeader :title="t(requestedReport && currentScope ? 'operationsAnalytics.types.' + reportType : 'shell.nav.operationsAnalytics')">
+  <PageHeader v-if="!previewReportId" :title="t(requestedReport && currentScope ? 'operationsAnalytics.types.' + reportType : 'shell.nav.operationsAnalytics')">
     <v-btn v-if="requestedReport" variant="text" prepend-icon="mdi-history" @click="showHistory">
       {{ t('operationsAnalytics.history.title') }}
     </v-btn>
@@ -11,8 +11,8 @@
       {{ t(reportType === 'user' ? 'operationsAnalytics.generateUserReport' : 'operationsAnalytics.generate') }}
     </v-btn>
   </PageHeader>
-  <div class="operations-layout">
-    <OperationsGenerationDialog v-model="generationOpen" :initial-query="generationScope" :catalog="displayCatalog"
+  <div class="operations-layout" :class="{'operations-preview-layout': previewReportId}">
+    <OperationsGenerationDialog v-if="!previewReportId" v-model="generationOpen" :initial-query="generationScope" :catalog="displayCatalog"
                                 :report-type="generationType" :regenerating="regenerating"
                                 :catalog-loading="catalogLoading" :catalog-error="catalogError" :submitting="submitting"
                                 :error="generationError" :room-identity="roomIdentity"
@@ -54,8 +54,8 @@
       <v-progress-circular color="primary" indeterminate :aria-label="t('operationsAnalytics.loadingReport')"/>
     </div>
     <div v-if="report && (!reportUid || userDetail)" :key="report.reportId" class="operations-results" :style="contentsStyle">
-      <div ref="contentsElement" class="operations-navigation">
-        <AnalyticsContents ref="contents" :sections="sections" :scroll-offset="contentsHeight">
+      <div v-if="!previewReportId" ref="contentsElement" class="operations-navigation">
+        <AnalyticsContents :sections="sections" :scroll-offset="contentsHeight">
           <template v-if="!reportUid" #actions>
             <v-btn ref="lookupToggle" type="button" size="small" color="primary" prepend-icon="mdi-account-search-outline"
                    class="operations-lookup-toggle" :variant="lookupOpen ? 'tonal' : 'text'"
@@ -67,15 +67,10 @@
       </div>
       <OperationsRoomReport v-if="!reportUid" :report="report" :room-identity="roomIdentity" @stale="refresh" @user="openLookup"/>
       <OperationsUserReport v-else-if="userDetail" :report="report" :detail="userDetail" :room-identity="roomIdentity"/>
-      <section id="operations-preferences" class="operations-section" tabindex="-1"
-               :aria-label="t('operationsPreferences.title')">
-        <OperationsPreferencesPanel :report="report" :room-identity="roomIdentity" :job-id="linkedAiJob"
-                                    :read-only-snapshot="status?.status === 'Stale'" @stale="refresh"/>
-      </section>
-      <v-footer v-if="!reportUid && lookupOpen" app :order="1" tag="div" color="transparent" class="operations-lookup-dock">
+      <v-footer v-if="!reportUid && lookupOpen" :app="!previewReportId" :order="1" tag="div" color="transparent" class="operations-lookup-dock">
         <div class="page-container operations-lookup-dock-content">
           <OperationsUserLookup :id="lookupPanelId" ref="lookupPanel" v-model:uid="lookupUid" v-model:detail="lookupUser"
-                                :report="report" :room-identity="roomIdentity" @stale="refresh" @close="closeLookup"
+                                :report="report" :room-identity="roomIdentity" :read-only="Boolean(previewReportId)" @stale="refresh" @close="closeLookup"
                                 @generate="generateFromLookup"/>
         </div>
       </v-footer>
@@ -99,7 +94,6 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import OperationsArchiveCoverage from '@/components/operationsAnalytics/OperationsArchiveCoverage.vue'
 import OperationsGenerationDialog from '@/components/operationsAnalytics/OperationsGenerationDialog.vue'
 import OperationsHistoryList from '@/components/operationsAnalytics/OperationsHistoryList.vue'
-import OperationsPreferencesPanel from '@/components/operationsAnalytics/OperationsPreferencesPanel.vue'
 import OperationsReportProgressDialog from '@/components/operationsAnalytics/OperationsReportProgressDialog.vue'
 import OperationsRoomReport from '@/components/operationsAnalytics/OperationsRoomReport.vue'
 import OperationsUserLookup from '@/components/operationsAnalytics/OperationsUserLookup.vue'
@@ -109,7 +103,8 @@ import type { OperationsRoomIdentity } from '@/components/operationsAnalytics/re
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const { id, status, loading, error, createError, pending, report, clear, create, open, refresh } = useOperationsAnalytics()
+const props = defineProps<{previewReportId?: string}>()
+const { id, status, loading, error, createError, pending, report, clear, create, open, refresh } = useOperationsAnalytics(Boolean(props.previewReportId))
 const catalog = shallowRef<OperationsAnalyticsRooms>()
 const catalogLoading = ref(false)
 const catalogError = ref('')
@@ -142,21 +137,18 @@ const lookupPanelId = useId()
 const lookupPanel = ref<InstanceType<typeof OperationsUserLookup>>()
 const lookupToggle = ref<ComponentPublicInstance>()
 let lookupActivator: HTMLElement | undefined
-const contents = ref<InstanceType<typeof AnalyticsContents>>()
 const contentsElement = ref<HTMLElement>()
 const contentsHeight = ref(0)
 const contentsStyle = computed(() => ({ '--operations-contents-height': contentsHeight.value + 'px' }))
 let catalogController: AbortController | undefined
 let userController: AbortController | undefined
-const requestedReport = computed(() => typeof route.query.report === 'string' ? route.query.report : '')
+const requestedReport = computed(() => props.previewReportId ?? (typeof route.query.report === 'string' ? route.query.report : ''))
 const catalogRooms = computed(() => new Map((catalog.value?.rooms ?? []).map(room => [room.id, room])))
 const snapshotRooms = computed(() => new Map((status.value?.rooms ?? []).map(room => [room.id, room])))
 const displayCatalog = computed(() => catalog.value && {
   ...catalog.value,
   rooms: catalog.value.rooms.map(room => ({ ...room, name: displayRoomName(room, room.id) })),
 })
-const linkedAiJob = computed(() => typeof route.query.aiJob === 'string' && requestedReport.value === report.value?.reportId
-  ? route.query.aiJob : undefined)
 const sections = computed<AnalyticsSection[]>(() => [
   { id: 'operations-overview', title: t('operationsAnalytics.sections.overview') },
   ...(!reportUid.value && (report.value?.query.roomIds.length ?? 0) > 1
@@ -165,7 +157,6 @@ const sections = computed<AnalyticsSection[]>(() => [
     ? [{ id: 'operations-activity', title: t('operationsAnalytics.activity.title') }] : []),
   { id: 'operations-value-flow', title: t('operationsAnalytics.sections.valueFlow') },
   ...(!reportUid.value ? [{ id: 'operations-users', title: t('operationsAnalytics.sections.users') }] : []),
-  { id: 'operations-preferences', title: t('operationsPreferences.title') },
 ])
 
 watch(requestedReport, value =>
@@ -193,10 +184,6 @@ watch(() => report.value?.reportId, () =>
 watch(pending, value => { if (!value) { progressOpen.value = false } })
 watch([() => report.value?.reportId, () => report.value?.fingerprint, reportUid],
   () => void loadUserDetail(), { flush: 'sync' })
-watch([linkedAiJob, contents], ([job, navigation]) =>
-{
-  if (job && navigation) { void jumpTo('operations-preferences') }
-}, { flush: 'post' })
 watch(contentsElement, (element, _, onCleanup) =>
 {
   if (!element) { return }
@@ -209,7 +196,7 @@ watch(contentsElement, (element, _, onCleanup) =>
     onCleanup(() => observer.disconnect())
   }
 }, { flush: 'post' })
-onMounted(() => void loadCatalog())
+onMounted(() => { if (!props.previewReportId) { void loadCatalog() } })
 onScopeDispose(() =>
 {
   catalogController?.abort()
@@ -376,12 +363,6 @@ function showHistory()
     aiJob: undefined, aiTurn: undefined } })
 }
 
-async function jumpTo(sectionId: string): Promise<void>
-{
-  await nextTick()
-  contents.value?.navigate(sectionId)
-}
-
 async function openLookup(uid?: string, trigger: EventTarget | null = document.activeElement): Promise<void>
 {
   if (!lookupOpen.value)
@@ -487,4 +468,6 @@ function generateFromLookup(uid: string, trigger: EventTarget | null): void
     justify-content: start;
   }
 }
+.operations-preview-layout .operations-results { margin-inline-start: 0; }
+.operations-preview-layout .operations-lookup-dock { grid-row: 1; }
 </style>

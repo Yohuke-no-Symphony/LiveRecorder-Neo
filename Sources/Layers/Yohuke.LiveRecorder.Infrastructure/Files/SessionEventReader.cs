@@ -10,6 +10,9 @@ public sealed class SessionEventReader(EventArchiveReader reader)
 {
     internal const long SOURCE_SEQUENCE_STRIDE = 1_000_000_000_000;
 
+    internal static long SequencePrefix(BroadcastSession session, int sourceIndex) =>
+        session.EventSources.Count == 0 ? 0 : checked((sourceIndex + 1L) * SOURCE_SEQUENCE_STRIDE);
+
     /// <summary>按播放时刻选择最近的展示消息，并预取后续消息及关联红包的原始阶段。</summary>
     public Task<PlaybackEventWindow> ReadPlaybackWindowAsync(SessionDetail detail, string storageRoot, double offsetMs, string? kind, int limit, CancellationToken cancellationToken = default)
     {
@@ -61,7 +64,7 @@ public sealed class SessionEventReader(EventArchiveReader reader)
         for (var index = 0; index < sources.Count; index++)
         {
             var source = sources[index];
-            var prefix = (index + 1) * SOURCE_SEQUENCE_STRIDE;
+            var prefix = SequencePrefix(session, index);
             if (cursor >= prefix + SOURCE_SEQUENCE_STRIDE)
             {
                 continue;

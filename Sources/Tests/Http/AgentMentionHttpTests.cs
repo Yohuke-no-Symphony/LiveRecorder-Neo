@@ -1,11 +1,15 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using Xunit;
+using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Agent;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
+using Yohuke.LiveRecorder.Infrastructure.Files;
 
 namespace Yohuke.LiveRecorder.Http.Tests;
 
@@ -103,6 +107,76 @@ public sealed class AgentMentionHttpTests
         await sessions.UpdateOneAsync(s => s.Id == second.Id, Builders<BroadcastSession>.Update.Set(s => s.IsHidden, true));
         using var hidden = await site.Admin.Client.GetAsync(url);
         Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
+    }
+
+    [MongoHttpFact]
+    public async Task ReportMentionSearchAndSendRespectOwnerSourceAndOperatingDates()
+    {
+        await using var site = await HttpServerFixture.CreateAsync();
+        await site.InstallAsync();
+        await site.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        using var settings = await site.Admin.SendAsync(HttpMethod.Put, "/api/settings/agent", new AiSettings
+        {
+            Enabled = true, Provider = "Custom", BaseUrl = "http://agent.test/v1", Model = "bind-only", ApiKey = "test-key"
+        });
+        settings.EnsureSuccessStatusCode();
+        var users = site.Context.Collection<UserAccount>("users");
+        var owner = await site.CreateUserAsync("report-mention@example.test");
+        var rights = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS]);
+        await users.UpdateOneAsync(u => u.Id == owner.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, rights));
+        using var member = site.NewBrowser();
+        await member.LoginAsync(owner.Email, HttpServerFixture.USER_PASSWORD);
+        var session = new BroadcastSession { Title = "Moon" };
+        var sessions = site.Context.Collection<BroadcastSession>("sessions");
+        await sessions.InsertOneAsync(session);
+        var reports = site.Context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION);
+        var range = new OperationsAnalyticsQuery { RoomIds = ["123"], StartDate = new(2026, 11, 1), EndDate = new(2026, 11, 7) };
+        var report = new OperationsAnalyticsJob { OwnerId = owner.Id, Kind = OperationsAnalyticsAssignment.BUILD_REPORT,
+            Title = "周报", State = "Completed", ReportQuery = range, ReportRooms = [new() { Id = "123", Name = "Moon" }] };
+        await reports.InsertManyAsync([report,
+            new() { OwnerId = "other", Kind = report.Kind, Title = report.Title, ReportQuery = range },
+            new() { OwnerId = owner.Id, Kind = report.Kind, Title = report.Title, ReportQuery = range, State = "Deleted" }]);
+        var path = site.App.Services.GetRequiredService<OperationsAnalyticsIndexStore>().ReportInputPath(report);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new OperationsAnalyticsReportInput
+        {
+            ReportId = report.Id, Query = range, Fingerprint = report.Fingerprint, Sources = [new() { SessionId = session.Id }]
+        }, JsonFiles.Options));
+        const string name = "周报 · 2026-11-01 – 2026-11-07";
+        foreach (var query in new[] { "", "Moon", "123", "2026-11-04", report.Id, Uri.EscapeDataString("周报") })
+        {
+            var result = Assert.Single(await CandidatesAsync(member, "kind=report&q=" + query));
+            Assert.Equal(report.Id, result!["id"]!.ToString());
+            Assert.Equal(name, result["name"]!.ToString());
+        }
+        Assert.Empty(await CandidatesAsync(site.Admin, "kind=report&q=" + report.Id));
+        using var created = await member.SendAsync(HttpMethod.Post, "/api/agent/conversations", new { });
+        var chat = (await created.Content.ReadFromJsonAsync<AgentConversation>())!;
+        var turns = $"/api/agent/conversations/{chat.Id}/turns";
+        var reference = new { kind = "report", id = report.Id, start = 0, length = name.Length + 1 };
+        using var foreignChat = await site.Admin.SendAsync(HttpMethod.Post, "/api/agent/conversations", new { });
+        var foreignId = (await foreignChat.Content.ReadFromJsonAsync<AgentConversation>())!.Id;
+        using var foreign = await site.Admin.SendAsync(HttpMethod.Post, $"/api/agent/conversations/{foreignId}/turns",
+            new { clientId = "foreign", question = "@" + name, mentions = new[] { reference } });
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        using var forged = await member.SendAsync(HttpMethod.Post, turns,
+            new { clientId = "wrong-label", question = "@月报" + name[2..], mentions = new[] { reference } });
+        Assert.Equal(HttpStatusCode.BadRequest, forged.StatusCode);
+        using var sent = await member.SendAsync(HttpMethod.Post, turns,
+            new { clientId = "report", question = "@" + name, mentions = new[] { reference } });
+        sent.EnsureSuccessStatusCode();
+        var turn = (await sent.Content.ReadFromJsonAsync<AgentTurn>())!;
+        var saved = await site.Context.Collection<AgentTurn>("agent_turns").Find(t => t.Id == turn.Id).SingleAsync();
+        Assert.Equal(session.Id, Assert.Single(saved.SourceSessionIds));
+        Assert.Equal(report.Id, JsonNode.Parse(saved.ModelQuestion)!["mentions"]![0]!["id"]!.ToString());
+        var guidance = new { text = "@" + name, mentions = new[] { reference } };
+        await sessions.UpdateOneAsync(s => s.Id == session.Id, Builders<BroadcastSession>.Update.Set(s => s.IsHidden, true));
+        using var hidden = await member.SendAsync(HttpMethod.Post, turns + "/" + turn.Id + "/steer", guidance);
+        Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
+        var basic = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS]);
+        await users.UpdateOneAsync(u => u.Id == owner.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, basic));
+        using var forbidden = await member.Client.GetAsync("/api/agent/mentions?kind=report");
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
     }
 
     private static async Task<JsonArray> CandidatesAsync(HttpBrowser member, string query)

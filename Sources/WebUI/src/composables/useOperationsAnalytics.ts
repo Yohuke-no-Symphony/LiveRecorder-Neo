@@ -9,7 +9,7 @@ import type {
 const POLL_INTERVAL = 1800
 const runningStates = new Set<OperationsAnalyticsReportState>(['WaitingForIndex', 'WaitingForWorker', 'Queued', 'Running'])
 
-export function useOperationsAnalytics()
+export function useOperationsAnalytics(preview = false)
 {
   const { t } = useI18n()
   const status = shallowRef<OperationsAnalyticsReportStatus>()
@@ -56,7 +56,11 @@ export function useOperationsAnalytics()
         {
           status.value = undefined
         }
-        error.value = value instanceof Error ? value.message : t('operationsAnalytics.loadFailed')
+        if (preview && value instanceof ApiError && [401, 403, 404].includes(value.status))
+        {
+          error.value = t(value.status === 404 ? 'agentChat.operationsUnavailable' : 'agentChat.operationsDenied')
+        }
+        else { error.value = value instanceof Error ? value.message : t('operationsAnalytics.loadFailed') }
       }
     }
   }

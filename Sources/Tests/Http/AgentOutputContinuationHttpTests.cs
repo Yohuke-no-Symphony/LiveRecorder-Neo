@@ -67,8 +67,10 @@ public sealed class AgentOutputContinuationHttpTests
         await provider.StartAsync();
         var history = scenario is "stalled" or "near" ? new JsonArray(new JsonObject { ["question"] = "旧问题", ["answer"] = scenario == "near" ? new string('A', 180_000) : "旧回答",
             ["operatorUpdates"] = new JsonArray("保留口径") }) : new JsonArray();
+        const string frozenPrompt = "  管理员提示词\n\n 私有补充约定  ";
         var input = new
         {
+            systemPrompt = frozenPrompt,
             settings = new AiSettings { Model = "mock", Provider = "Custom", BaseUrl = provider.Urls.Single(),
                 MaxOutputTokens = 256, ContextWindowTokens = scenario == "near" ? 65_536 : 0, MaxModelRequests = scenario == "limited" ? 1 : 0 }, apiKey = "",
             tools = new[] { "read_metric", "read_room" }.Select(n => new { type = "function", function = new { name = n,
@@ -100,7 +102,11 @@ public sealed class AgentOutputContinuationHttpTests
             Assert.Equal((expectedRequests, state), (requests.Count, progress.Last()["state"]!.ToString()));
             Assert.Equal(answer, progress.Last(v => v.ContainsKey("draft"))["draft"]!.ToString());
             Assert.Equal(expectedCompactions, progress.Count(p => p.ContainsKey("compactionCount")));
-            Assert.All(requests, body => Assert.Equal(256, body["max_tokens"]!.GetValue<int>()));
+            Assert.All(requests, body =>
+            {
+                Assert.Equal(256, body["max_tokens"]!.GetValue<int>());
+                Assert.Equal(frozenPrompt, body["messages"]![0]!["content"]!.ToString());
+            });
             if (scenario is "stream" or "json")
             {
                 Assert.Null(requests[1]["tools"]);

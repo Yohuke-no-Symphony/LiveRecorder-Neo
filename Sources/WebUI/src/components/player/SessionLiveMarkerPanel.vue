@@ -105,7 +105,7 @@
     </div>
     <SessionLiveMarkerUploadDialog v-model="uploadOpen" :default-time-zone-id="defaultTimeZoneId" :busy="saving"
                                    :error="actionError" @upload="uploadFile"/>
-    <AiAnalysisDetailsDialog v-model="aiDetailsOpen" purpose="LiveMarkers" :status="aiStatus" :loading="aiLoading"
+    <AiLiveMarkerDetailsDialog v-model="aiDetailsOpen" :status="aiStatus" :loading="aiLoading"
                              :busy="aiBusy" :error="aiError" :ended="ended" :can-cancel="canCancelAi"
                              @refresh="refreshAi" @cancel="cancelAi"/>
     <SessionLiveMarkerAlignmentDialog v-model="alignmentOpen" :file="editingFile" :busy="saving" :error="actionError"
@@ -133,7 +133,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import SessionLiveMarkerUploadDialog from './SessionLiveMarkerUploadDialog.vue'
 import SessionLiveMarkerAlignmentDialog from './SessionLiveMarkerAlignmentDialog.vue'
 import AiLiveMarkerActions from './AiLiveMarkerActions.vue'
-import AiAnalysisDetailsDialog from '@/components/analytics/AiAnalysisDetailsDialog.vue'
+import AiLiveMarkerDetailsDialog from '@/components/player/AiLiveMarkerDetailsDialog.vue'
 import PlaybackListSearch from './PlaybackListSearch.vue'
 
 const props = withDefaults(defineProps<{

@@ -376,7 +376,7 @@ public sealed class AiExecutionWriteRaceTests
         AiMongoFixture fixture, CancellationToken cancellationToken)
     {
         var session = await fixture.SeedAsync();
-        await fixture.Service().CreateAsync(session.Id, "user", false, cancellationToken);
+        await fixture.Service().CreateAsync(session.Id, "user", "", AiJobPurposes.LIVE_MARKERS, false, cancellationToken);
         var worker = await fixture.RegisterNodeAsync(cancellationToken);
         var heartbeat = await fixture.Scheduler.HeartbeatAsync(worker.Id, new()
         {

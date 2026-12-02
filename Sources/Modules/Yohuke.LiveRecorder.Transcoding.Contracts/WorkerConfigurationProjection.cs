@@ -36,14 +36,14 @@ public static class WorkerConfigurationProjection
     public static AgentWorkerConfiguration ToAgent(WorkerConfiguration value) => new()
     {
         PythonExecutable = value.PythonExecutable, PythonWorkDirectory = value.PythonWorkDirectory,
-        MaxConcurrentJobs = value.MaxConcurrentEncodes, MinimumFreeBytes = value.MinimumFreeBytes
+        MaxConcurrentJobs = value.MaxConcurrentEncodes, MaxCacheBytes = value.MaxCacheBytes, MinimumFreeBytes = value.MinimumFreeBytes
     };
 
     /// <summary>将 Agent 配置转换成控制通道使用的模型。</summary>
     public static WorkerConfiguration ToLegacy(AgentWorkerConfiguration value) => new()
     {
         PythonExecutable = value.PythonExecutable, PythonWorkDirectory = value.PythonWorkDirectory,
-        MaxConcurrentEncodes = value.MaxConcurrentJobs, MinimumFreeBytes = value.MinimumFreeBytes
+        MaxConcurrentEncodes = value.MaxConcurrentJobs, MaxCacheBytes = value.MaxCacheBytes, MinimumFreeBytes = value.MinimumFreeBytes
     };
 
     /// <summary>Reads a task-specific configuration while accepting the common legacy transport shape.</summary>

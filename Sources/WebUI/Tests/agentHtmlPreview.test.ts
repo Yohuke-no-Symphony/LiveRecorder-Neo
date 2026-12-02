@@ -43,6 +43,18 @@ describe('Agent 内嵌 HTML 报告', () => {
     expect(frame.srcdoc.indexOf('Content-Security-Policy')).toBeLessThan(frame.srcdoc.indexOf(html))
     expect(frame.srcdoc).toContain("connect-src 'none'")
     expect(frame.srcdoc).toContain('color-scheme')
+    const reference = '/sessions/session-1?at=1000&event=2&revision=0'
+    const referenceMessage = (source: Window | null, path: string) => new MessageEvent('message', {
+      source, origin:'null', data:{type:'agent-report-playback', path},
+    })
+    window.dispatchEvent(referenceMessage(window, reference))
+    window.dispatchEvent(referenceMessage(frame.contentWindow, '//example.test/'))
+    await flushPromises()
+    expect(cards[0]!.find('.playback-reference').exists()).toBe(false)
+    window.dispatchEvent(referenceMessage(frame.contentWindow, reference))
+    await flushPromises()
+    expect(cards[0]!.get('.playback-reference a').attributes('href')).toBe(reference)
+    expect(cards[1]!.find('.playback-reference').exists()).toBe(false)
     const scroll = vi.fn()
     Object.defineProperty(cards[0]!.element, 'scrollIntoView', {value:scroll, configurable:true})
     await wrapper.get('li .agent-file-link').trigger('click')

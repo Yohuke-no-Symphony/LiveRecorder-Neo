@@ -1,6 +1,6 @@
 <template>
   <details v-if="evidence.length" class="operations-ai-evidence mt-2">
-    <summary>{{ t('operationsPreferences.evidence', { count: formatNumber(evidence.length) }) }}</summary>
+    <summary>{{ t('operationsChat.evidence', { count: formatNumber(evidence.length) }) }}</summary>
     <ul>
       <li v-for="source in evidence" :key="source.id" class="mt-2">
         <strong class="text-body-2">

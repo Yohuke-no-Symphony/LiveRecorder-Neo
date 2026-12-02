@@ -173,7 +173,7 @@ public sealed class AgentWorkerProcessHttpTests
             Assert.Equal(1, titles);
             var worker = await site.Context.Collection<TranscodeWorker>("transcodeWorkers").Find(item => item.Id == workerId).SingleAsync(ct);
             Assert.NotNull(worker.LastSeenAtUtc);
-            Assert.True(worker.Capabilities.AgentExecutionVersion >= 1);
+            Assert.True(worker.Capabilities.AgentExecutionVersion >= 2);
             Assert.Equal(worker.ConfigurationRevision, worker.AppliedConfigurationRevision);
             Assert.Equal(root, worker.Configuration.PythonWorkDirectory);
             Assert.Single(Directory.EnumerateDirectories(root, id, SearchOption.AllDirectories));

@@ -131,7 +131,6 @@ describe('AI 生成共享直播记录', () =>
   {
     const auth = useAuthStore()
     expect(auth.canGenerateLiveMarkers).toBe(true)
-    expect(auth.canGenerateAnalytics).toBe(false)
     expect(auth.canViewAnalytics).toBe(false)
     expect(auth.canUploadLiveMarkers).toBe(false)
     const wrapper = await mountPanel()

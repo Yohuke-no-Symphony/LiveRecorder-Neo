@@ -122,7 +122,7 @@ public sealed partial class AgentConversationStore
         try
         {
             result = local ? body["result"] : write
-                ? await data.ExecuteApprovedAsync(initial.OwnerId, Hash(id + ":" + callId), name, args, ct)
+                ? await data.ExecuteApprovedAsync(initial.OwnerId, Hash(id + ":" + callId), name, args, ct, initial.CreatedAtUtc)
                 : await data.ReadAsync(initial.OwnerId, name, args, initial.CreatedAtUtc, ct, initial.Id);
             success = result is not JsonObject value || value["error"] is null;
         }

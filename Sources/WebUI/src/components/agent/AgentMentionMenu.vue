@@ -14,11 +14,12 @@
           <v-icon icon="mdi-chevron-right" size="16" aria-hidden="true"/>
         </template>
         <template v-else>
-          <AgentMentionAvatar v-if="option.kind !== 'session'" :kind="option.kind" :id="option.id" :name="option.name"/>
+          <AgentMentionAvatar v-if="option.kind === 'room' || option.kind === 'user'" :kind="option.kind" :id="option.id" :name="option.name"/>
           <div class="agent-mention-label">
             <span class="agent-mention-name" :title="option.name">{{ option.name }}</span>
             <span class="agent-mention-identity">
               <template v-if="option.kind === 'session'">{{ option.streamerName }}<span v-if="option.streamerName"> · </span>{{ formatDate(option.startedAtUtc) }}</template>
+              <template v-else-if="option.kind === 'report'">{{ formatDate(option.createdAtUtc) }}</template>
               <template v-else>{{ option.kind === 'user' ? 'UID' : t('views.targets.roomId') }} {{ option.id }}</template>
             </span>
           </div>
@@ -40,7 +41,7 @@ defineProps<{listId: string; category?: AgentMentionKind; options: readonly (Age
   selected: number; loading: boolean; error: string}>()
 const emit = defineEmits<{choose: [option: AgentMentionKind | AgentMentionCandidate]; back: []}>()
 const {t} = useI18n()
-const labels = {session:'agentChat.mentionSession', user:'agentChat.mentionUser', room:'agentChat.mentionRoom'} as const
+const labels = {session:'agentChat.mentionSession', user:'agentChat.mentionUser', room:'agentChat.mentionRoom', report:'agentChat.mentionReport'} as const
 </script>
 
 <style scoped>

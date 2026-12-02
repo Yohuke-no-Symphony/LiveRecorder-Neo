@@ -20,7 +20,6 @@ public static class OperationsAnalyticsServiceCollectionExtensions
     {
         services.AddSingleton<OperationsAnalyticsArchiveCatalog>();
         services.AddSingleton<OperationsAudienceArchiveReader>();
-        services.AddSingleton<OperationsAudienceSessionInspection>();
         services.AddSingleton<OperationsAnalyticsIndexStore>();
         services.AddSingleton<OperationsAnalyticsUserNames>();
         services.AddSingleton<OperationsAnalyticsPresetService>();
@@ -58,17 +57,9 @@ public static class OperationsAnalyticsServiceCollectionExtensions
         services.AddSingleton(provider => new AgentDataTools(provider.GetRequiredService<IMongoContext>(), provider.GetRequiredService<AgentArchiveStore>(),
             provider.GetRequiredService<AgentAudienceDirectory>(), provider.GetRequiredService<OperationsAnalyticsReportService>(),
             provider.GetRequiredService<OperationsAnalyticsHistoryService>(), provider.GetRequiredService<AiAnalysisService>(),
-            provider.GetRequiredService<MediaJobService>(), provider.GetRequiredService<AgentIdentityIndex>()));
-        services.AddSingleton(provider => new OperationsAudiencePreferencesService(
-            provider.GetRequiredService<IMongoContext>(),
-            provider.GetRequiredService<IAppPaths>(),
-            provider.GetRequiredService<ISettingsStore>(),
-            provider.GetRequiredService<OperationsAnalyticsReportService>(),
-            provider.GetRequiredService<OperationsAnalyticsAiEvidenceBuilder>(),
-            provider.GetRequiredService<OperationsAudienceArchiveReader>(),
-            provider.GetRequiredService<TimeProvider>(),
-            provider.GetService<TaskEventLogStore>(),
-            provider.GetRequiredService<OperationsAudienceSessionInspection>()));
+            provider.GetRequiredService<MediaJobService>(), provider.GetRequiredService<AgentIdentityIndex>(),
+            provider.GetRequiredService<OperationsAnalyticsRankingService>(), provider.GetRequiredService<OperationsAudienceArchiveReader>(),
+            provider.GetRequiredService<ISettingsStore>()));
         services.AddSingleton(provider => new OperationsAnalyticsExecutionService(
             provider.GetRequiredService<IMongoContext>(),
             provider.GetRequiredService<IAppPaths>(),
@@ -77,7 +68,6 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<OperationsAnalyticsReportService>(),
             provider.GetRequiredService<TranscodeWorkerService>(),
             provider.GetRequiredService<TimeProvider>()));
-        services.AddSingleton<OperationsAnalyticsAiEvidenceBuilder>();
         services.AddHostedService<OperationsAnalyticsReconciler>();
         return services;
     }

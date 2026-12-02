@@ -14,6 +14,6 @@
     <InternalsVisibleTo Include="Yohuke.LiveRecorder.Http.Tests" />
     <InternalsVisibleTo Include="Yohuke.LiveRecorder.Clipping.Worker.Tests" />
     <InternalsVisibleTo Include="Yohuke.LiveRecorder.Recording.Worker.Tests" />
-    <InternalsVisibleTo Include="Yohuke.LiveRecorder.Analytics.Worker.Tests" />
+    <InternalsVisibleTo Include="Yohuke.LiveRecorder.Agent.Worker.Tests" />
   </ItemGroup>
 </Project>

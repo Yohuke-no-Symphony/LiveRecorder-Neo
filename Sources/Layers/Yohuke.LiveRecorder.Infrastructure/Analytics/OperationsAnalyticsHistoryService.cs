@@ -174,7 +174,7 @@ public sealed class OperationsAnalyticsHistoryService
             streamer => streamer.RoomId.ToString(CultureInfo.InvariantCulture), OperationsAnalyticsReportService.RoomAvatar, StringComparer.Ordinal);
     }
 
-    private static FilterDefinition<OperationsAnalyticsJob> Owned(string ownerId) =>
+    internal static FilterDefinition<OperationsAnalyticsJob> Owned(string ownerId) =>
         Builders<OperationsAnalyticsJob>.Filter.Where(job => job.Kind == OperationsAnalyticsAssignment.BUILD_REPORT && job.OwnerId == ownerId);
 
     private static FilterDefinition<AiAnalysisJob> Linked(string ownerId, string[] ids) =>

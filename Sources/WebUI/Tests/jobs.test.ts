@@ -419,7 +419,7 @@ describe('统一任务表格', () =>
     const modal = wrapper.get('[role="dialog"]')
     expect(modal.text()).toContain('77')
     expect(modal.text()).toContain('全部分页')
-    await wrapper.get('select[aria-label="类型"]').setValue('Analysis'); await flushPromises()
+    await wrapper.get('select[aria-label="类型"]').setValue('LiveMarkers'); await flushPromises()
     await findButton(modal, '清空已完成').trigger('click'); await flushPromises()
     expect(api.clearCompleted).toHaveBeenCalledWith('personal', expect.objectContaining({ type: 'Clip' }), '2026-11-17T00:00:59Z')
   })
@@ -465,13 +465,13 @@ describe('统一任务表格', () =>
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
   })
 
-  it('保留Merge多文件下载和AI结果链接，错误只进入详情', async () =>
+  it('保留合并产物下载，历史话题分析没有结果操作，错误只进入详情', async () =>
   {
     api.list.mockResolvedValue(page([task({ id: 'merge', type: 'Merge', state: 'Completed', canCancel: false, outputCount: 2 }), task({ id: 'ai', kind: 'ai', type: 'Analysis', error: '详情错误' })]))
     const wrapper = await open()
     expect(wrapper.get('a[aria-label="下载文件 1"]').attributes('href')).toBe('/api/jobs/merge/outputs/0')
     expect(wrapper.get('a[aria-label="下载文件 2"]').attributes('href')).toBe('/api/jobs/merge/outputs/1')
-    expect(wrapper.get('a[aria-label="查看分析"]').attributes('href')).toBe('/analytics?sessionId=session%2Fid')
+    expect(wrapper.find('a[aria-label="查看分析"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('详情错误')
   })
 

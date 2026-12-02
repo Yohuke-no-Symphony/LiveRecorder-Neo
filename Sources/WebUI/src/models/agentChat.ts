@@ -21,7 +21,7 @@ export interface AgentModelSelection
   reasoningEffort?: string
 }
 
-export type AgentMentionKind = 'session' | 'user' | 'room'
+export type AgentMentionKind = 'session' | 'user' | 'room' | 'report'
 
 export interface AgentMentionCandidate
 {
@@ -30,6 +30,7 @@ export interface AgentMentionCandidate
   name: string
   streamerName?: string
   startedAtUtc?: string
+  createdAtUtc?: string
 }
 
 export interface AgentMention
@@ -44,6 +45,7 @@ export interface AgentConversation
 {
   id: string
   title: string
+  presetId?: string | null
   accessRestricted?: boolean
   workerId?: string | null
   parentId?: string | null

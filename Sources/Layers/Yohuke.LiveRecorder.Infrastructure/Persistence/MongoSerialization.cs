@@ -9,6 +9,9 @@ public static class MongoSerialization
     static MongoSerialization()
     {
         BsonSerializer.RegisterSerializer(new PermissionSetBsonSerializer());
+        ReadWithLegacyReportFields<AiAnalysisJob>();
+        ReadWithLegacyReportFields<AiAnalysisResult>();
+        ReadWithLegacyReportFields<AiSettings>();
         BsonClassMap.RegisterClassMap<UserAccount>(mapping =>
         {
             mapping.AutoMap();
@@ -22,6 +25,15 @@ public static class MongoSerialization
             mapping.MapMember(clip => clip.ShareToken).SetIgnoreIfNull(true);
             mapping.MapMember(clip => clip.ShareVisibility).SetIgnoreIfNull(true);
             mapping.MapMember(clip => clip.SharePasswordHash).SetIgnoreIfNull(true);
+        });
+    }
+
+    private static void ReadWithLegacyReportFields<T>()
+    {
+        BsonClassMap.RegisterClassMap<T>(mapping =>
+        {
+            mapping.AutoMap();
+            mapping.SetIgnoreExtraElements(true);
         });
     }
 

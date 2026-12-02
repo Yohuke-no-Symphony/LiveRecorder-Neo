@@ -196,7 +196,7 @@
                               :offset-ms="offsetMs" :duration-ms="detail.durationMs"
                               :has-danmu="detail.session.hasDanmu" :is-live="isLive" :editable="bookmarksEditable"
                               :configuration-revision="detail.session.configurationRevision" :ended="isFinished"
-                              :live-marker-file-id="requestedMarkerFileId"
+                              :live-marker-file-id="requestedMarkerFileId" :event-target="requestedEvent" :media-revision="detail.session.mediaRevision"
                               :show-live-markers="route.query.panel === 'markers'" @seek="player?.seek($event)"
                               @configure="configurationOpen = true"/>
     </div>
@@ -293,6 +293,7 @@ import {absoluteShareLink, copyShareLink} from '@/utilities/shareLinks'
 import TranscodeDialog from '@/components/library/TranscodeDialog.vue'
 import MediaPlayer from '@/components/player/MediaPlayer.vue'
 import SessionPlaybackSidebar from '@/components/player/SessionPlaybackSidebar.vue'
+import {playbackEventTarget} from '@/utilities/playbackLink'
 import ClipDialog from '@/components/player/ClipDialog.vue'
 import SessionDownloadDialog from '@/components/player/SessionDownloadDialog.vue'
 import SessionDownloadMenu from '@/components/player/SessionDownloadMenu.vue'
@@ -324,6 +325,7 @@ const streamer = computed(() => streamers.value?.find(item => item.id === detail
 const offsetMs = ref(0)
 const feedNavigationRevision = ref(0)
 const requestedOffset = computed(() => parsePlaybackOffset(route.query.at))
+const requestedEvent = computed(() => playbackEventTarget(route.query))
 const initialOffset = computed(() => {
   const offset = requestedOffset.value ?? 0
   const duration = detail.value?.durationMs ?? 0

@@ -56,7 +56,7 @@ pwsh ./release.ps1 --all --version 1.2.3
 
 产物目录为 `Artifacts/server/<version>/<runtime>/`，压缩包为 `Artifacts/server/<version>/server-<version>-<runtime>.zip`，解压后直接得到运行文件。程序自带 .NET 运行时；保留同目录的 `webui/` 和 `appsettings*.json`，FFmpeg 与 ffprobe 另行安装。
 
-独立 Worker 使用 `pwsh ./release-worker.ps1 -Runtime win-x64 --version 1.2.3` 发布，支持同样的平台和 `--all` 参数。每个平台生成一个 `Artifacts/workers/<version>/workers-<version>-<runtime>.zip`，包内 `transcoding/`、`clip/`、`recording/`、`analytics/` 和 `agent/` 分别提供转码、切片、录像、[运营和 AI 分析](Worker/Yohuke.LiveRecorder.Analytics.Worker/README.md)及[Agent Worker](Worker/Yohuke.LiveRecorder.Agent.Worker/README.md) 的程序及部署说明。
+独立 Worker 使用 `pwsh ./release-worker.ps1 -Runtime win-x64 --version 1.2.3` 发布，支持同样的平台和 `--all` 参数。每个平台生成一个 `Artifacts/workers/<version>/workers-<version>-<runtime>.zip`，包内 `transcoding/`、`clip/`、`recording/`、`analytics/` 和 `agent/` 分别提供转码、切片、录像、[运营分析](Worker/Yohuke.LiveRecorder.Analytics.Worker/README.md)及[Agent Worker](Worker/Yohuke.LiveRecorder.Agent.Worker/README.md) 的程序及部署说明。
 
 ## 部署与配置
 
@@ -142,9 +142,11 @@ pwsh ./release-standalone.ps1 -RuntimeIdentifier osx-arm64 -Version 1.2.3
 
 ## Agent 对话
 
-管理员在「设置 → AI 设置」添加供应商，配置密钥、可用模型及每个模型的思考强度。分析使用管理员指定的全局模型与强度，Agent 可启用多个供应商。管理员给使用者授予 `agent.use` 后即可开始对话。运营报表和 AI 复盘由 Analytics Worker 执行，对话由 Agent Worker 执行。[Agent Worker 部署](Worker/Yohuke.LiveRecorder.Agent.Worker/README.md)
+管理员在「设置 → AI 设置」添加供应商，配置密钥、可用模型及每个模型的思考强度。直播标记使用管理员指定的模型与强度，Agent 可启用多个供应商。管理员给使用者授予 `agent.use` 后即可开始对话。Analytics Worker 构建运营报表和场次索引。Agent Worker 执行会话工具和 AI 直播标记，并测试模型连接。[Agent Worker 部署](Worker/Yohuke.LiveRecorder.Agent.Worker/README.md)
 
-从主导航打开 Agent，可以输入时间范围、用 `@` 选择主播或观众，再从输入框的模型弹层选择本轮模型与思考强度。已有会话也可以切换。已提交的回合沿用提交时的选择。工具按账号已有权限读取录播、直播中已落盘的事件和报表。产生的图表和数据文件随会话保存。创建切片、报表、AI 分析或直播标记时，操作参数会显示在对话中，确认后才会创建相应业务任务。
+从主导航打开 Agent，可以输入时间范围、用 `@` 选择录像、主播、观众或自己的运营报表。输入框的模型弹层可以切换本轮模型与思考强度。已提交的回合沿用提交时的选择。工具按账号权限读取录播和已落盘的直播事件。图表和数据文件随会话保存，回答可以链接到回放时间或具体弹幕。
+
+在对话中指定运营日期、直播间和可选的观众 UID，Agent 会优先查找条件一致的已有报表。也可以选择「@ → 运营报表」直接指定一份。点击回答里的报表链接即可在对话中预览，再从预览打开完整页面。普通报表仍可从「运营分析」生成和查看。需要新建运营报表、切片或直播标记时，先在对话中确认操作参数。
 
 左栏可以新建、打开、改名或删除会话。首次成功回答后会自动生成短标题。点击「分享会话」，选择已结束的截止回合，即可为截至该回合的问答和附件创建独立分享链接。同一会话可以发布多份快照，每条链接都可以单独复制或撤销。
 

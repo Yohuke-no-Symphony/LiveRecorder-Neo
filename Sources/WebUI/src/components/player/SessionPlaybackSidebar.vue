@@ -5,6 +5,15 @@
       <v-tab value="translations">{{ t('translations.tab') }}</v-tab>
       <v-tab value="markers">{{ t('liveMarkers.recordsTab') }}</v-tab>
     </v-tabs>
+    <section v-if="tab === 'events' && eventTarget && !dismissed && (focusedEvent || targetUnavailable)"
+             class="event-reference" :aria-label="t('agentChat.referencedEvent')">
+      <header>
+        <strong>{{ t('agentChat.referencedEvent') }}</strong>
+        <v-btn size="x-small" variant="text" icon="mdi-close" :aria-label="t('agentChat.close')" @click="dismissed = true"/>
+      </header>
+      <EventMessageRow v-if="focusedEvent" :session-id="sessionId" :event="focusedEvent" @seek="emit('seek', $event)"/>
+      <span v-else>{{ t('agentChat.eventUnavailable') }}</span>
+    </section>
     <EventFeed v-show="tab === 'events'" class="sidebar-panel" :active="tab === 'events'" :session-id="sessionId"
                :offset-ms="offsetMs" :enabled="hasDanmu" :is-live="isLive" :navigation-revision="navigationRevision"
                :retention-count="auth.user?.playbackEventRetentionCount ?? DEFAULT_PLAYBACK_EVENT_RETENTION_COUNT"
@@ -24,12 +33,14 @@
 </template>
 
 <script setup lang="ts">
-import {ref, watch} from 'vue'
+import {computed, ref, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {useAuthStore} from '@/stores/auth'
 import {DEFAULT_PLAYBACK_EVENT_RETENTION_COUNT} from '@/models/playbackPreferences'
 import {provideSessionEventSnapshot} from '@/composables/useSessionEventSnapshot'
 import EventFeed from './EventFeed.vue'
+import EventMessageRow from '@/components/events/EventMessageRow.vue'
+import type {PlaybackEventTarget} from '@/utilities/playbackLink'
 import PlaybackEventSettings from './PlaybackEventSettings.vue'
 import SessionLiveMarkerPanel from './SessionLiveMarkerPanel.vue'
 import SessionTranslationPanel from './SessionTranslationPanel.vue'
@@ -41,6 +52,8 @@ const props = withDefaults(defineProps<{
   hasDanmu: boolean;
   isLive: boolean;
   navigationRevision: number;
+  mediaRevision?: number;
+  eventTarget?: PlaybackEventTarget;
   editable?: boolean;
   configurationRevision?: number;
   ended?: boolean;
@@ -56,13 +69,24 @@ watch([() => props.sessionId, () => props.showLiveMarkers, () => props.liveMarke
     tab.value = 'markers'
   }
 }, {immediate: true})
-provideSessionEventSnapshot({
+const dismissed = ref(false)
+watch([() => props.sessionId, () => props.eventTarget], () => {
+  dismissed.value = false
+  if (props.eventTarget) tab.value = 'events'
+}, {immediate: true})
+const snapshot = provideSessionEventSnapshot({
   sessionId: () => props.sessionId,
   active: () => tab.value === 'events' || tab.value === 'translations',
   enabled: () => props.hasDanmu,
   isLive: () => props.isLive,
   configurationRevision: () => props.configurationRevision
 })
+const focusedEvent = computed(() => {
+  const target = props.eventTarget
+  if (!target || target.revision !== props.mediaRevision) return undefined
+  return snapshot.events.value.find(event => event.sequence === target.sequence && Math.floor(event.offsetMs) === target.offsetMs)
+})
+const targetUnavailable = computed(() => props.eventTarget?.revision !== props.mediaRevision || !props.hasDanmu || snapshot.hasSnapshot.value)
 </script>
 
 <style scoped>
@@ -85,4 +109,7 @@ provideSessionEventSnapshot({
   border: 0;
   border-radius: 0;
 }
+.event-reference { padding: 8px 16px; max-height: 30%; overflow: auto; background: rgba(var(--v-theme-primary), .08); }
+.event-reference header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.event-reference strong, .event-reference > span { font-size: .8rem; }
 </style>

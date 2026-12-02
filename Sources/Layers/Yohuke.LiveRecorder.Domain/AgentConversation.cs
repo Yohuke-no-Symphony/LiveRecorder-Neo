@@ -7,6 +7,7 @@ public sealed class AgentConversation : Entity
 {
     [JsonIgnore] public string OwnerId { get; set; } = "";
     public string Title { get; set; } = "";
+    public string? PresetId { get; set; }
     [JsonIgnore] public string TitleState { get; set; } = "Existing";
     [JsonIgnore] public string? TitleTurnId { get; set; }
     [JsonIgnore] public string? TitleLeaseHash { get; set; }

@@ -23,13 +23,13 @@ public sealed class AiNodeExecutionTests
         var execution = Execution(fixture, workers);
         var scheduler = new AiJobScheduler(fixture.Mongo, fixture.Settings, fixture.Workspace.Paths, workers, execution, new());
         var session = await fixture.SeedAsync();
-        await fixture.Service().CreateAsync(session.Id, "user", false, CancellationToken.None);
+        await fixture.Service().CreateAsync(session.Id, "user", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         var second = await fixture.SeedAsync();
-        await fixture.Service().CreateAsync(second.Id, "user", false, CancellationToken.None);
+        await fixture.Service().CreateAsync(second.Id, "user", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         var nodeOne = await RegisterAsync(workers, fixture);
         var nodeTwo = await RegisterAsync(workers, fixture);
 
-        var legacy = Heartbeat(nodeOne) with { Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.ARCHIVE_EXECUTION_VERSION } };
+        var legacy = Heartbeat(nodeOne) with { Capabilities = new() { AiExecutionVersion = 0 } };
         Assert.Empty((await scheduler.HeartbeatAsync(nodeOne.Id, legacy, CancellationToken.None)).AiAssignments);
         var first = await scheduler.HeartbeatAsync(nodeOne.Id, Heartbeat(nodeOne), CancellationToken.None);
         var other = await scheduler.HeartbeatAsync(nodeTwo.Id, Heartbeat(nodeTwo), CancellationToken.None);
@@ -51,7 +51,7 @@ public sealed class AiNodeExecutionTests
         settings.ReasoningEffort = "Medium";
         settings.ApiKey = fixture.Protector.Protect("original-key");
         var session = await fixture.SeedAsync();
-        var created = await fixture.Service().CreateAsync(session.Id, "user", false, CancellationToken.None);
+        var created = await fixture.Service().CreateAsync(session.Id, "user", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         settings.ProviderId = "replacement";
         settings.BaseUrl = "https://replacement.example/v1";
         settings.Model = "replacement-model";
@@ -74,7 +74,7 @@ public sealed class AiNodeExecutionTests
         var execution = Execution(fixture, workers);
         var scheduler = new AiJobScheduler(fixture.Mongo, fixture.Settings, fixture.Workspace.Paths, workers, execution, new());
         var session = await fixture.SeedAsync();
-        await fixture.Service().CreateAsync(session.Id, "user", false, CancellationToken.None);
+        await fixture.Service().CreateAsync(session.Id, "user", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         var node = await RegisterAsync(workers, fixture);
         var assigned = Assert.Single((await scheduler.HeartbeatAsync(node.Id, Heartbeat(node), CancellationToken.None)).AiAssignments);
         var specification = await execution.GetExecutionAsync(node.Id, assigned.JobId, assigned.Attempt, assigned.LeaseToken, CancellationToken.None);
@@ -104,7 +104,7 @@ public sealed class AiNodeExecutionTests
         var execution = Execution(fixture, workers);
         var scheduler = new AiJobScheduler(fixture.Mongo, fixture.Settings, fixture.Workspace.Paths, workers, execution, new());
         var session = await fixture.SeedAsync();
-        await fixture.Service().CreateAsync(session.Id, "user", false, CancellationToken.None);
+        await fixture.Service().CreateAsync(session.Id, "user", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         var node = await RegisterAsync(workers, fixture);
         var assignment = Assert.Single((await scheduler.HeartbeatAsync(node.Id, Heartbeat(node), CancellationToken.None)).AiAssignments);
         var specification = await execution.GetExecutionAsync(node.Id, assignment.JobId, assignment.Attempt, assignment.LeaseToken, CancellationToken.None);
@@ -146,7 +146,7 @@ public sealed class AiNodeExecutionTests
         for (var index = 0; index < 3; index++)
         {
             var session = await fixture.SeedAsync();
-            await fixture.Service().CreateAsync(session.Id, "user", false, CancellationToken.None);
+            await fixture.Service().CreateAsync(session.Id, "user", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         }
         var firstNode = await RegisterAsync(workers, fixture);
         var secondNode = await RegisterAsync(workers, fixture);
@@ -175,7 +175,7 @@ public sealed class AiNodeExecutionTests
         var execution = Execution(fixture, workers);
         var scheduler = new AiJobScheduler(fixture.Mongo, fixture.Settings, fixture.Workspace.Paths, workers, execution, new());
         var session = await fixture.SeedAsync();
-        await fixture.Service().CreateAsync(session.Id, "user", false, CancellationToken.None);
+        await fixture.Service().CreateAsync(session.Id, "user", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         var node = await RegisterAsync(workers, fixture);
         var assignment = Assert.Single((await scheduler.HeartbeatAsync(node.Id, Heartbeat(node), CancellationToken.None)).AiAssignments);
         var specification = await execution.GetExecutionAsync(node.Id, assignment.JobId, assignment.Attempt, assignment.LeaseToken, CancellationToken.None);
@@ -212,7 +212,7 @@ public sealed class AiNodeExecutionTests
         var execution = Execution(fixture, workers);
         var scheduler = new AiJobScheduler(fixture.Mongo, fixture.Settings, fixture.Workspace.Paths, workers, execution, new());
         var session = await fixture.SeedAsync();
-        await fixture.Service().CreateAsync(session.Id, "user", false, CancellationToken.None);
+        await fixture.Service().CreateAsync(session.Id, "user", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         var node = await RegisterAsync(workers, fixture);
         var assignment = Assert.Single((await scheduler.HeartbeatAsync(node.Id, Heartbeat(node), CancellationToken.None)).AiAssignments);
         var specification = await execution.GetExecutionAsync(node.Id, assignment.JobId, assignment.Attempt, assignment.LeaseToken, CancellationToken.None);
@@ -250,7 +250,7 @@ public sealed class AiNodeExecutionTests
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
-        await fixture.Service().CreateAsync(session.Id, "user", false, CancellationToken.None);
+        await fixture.Service().CreateAsync(session.Id, "user", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         var worker = await fixture.RegisterNodeAsync();
         var assignment = Assert.Single((await fixture.Scheduler.HeartbeatAsync(worker.Id, Heartbeat(worker), CancellationToken.None)).AiAssignments);
         var request = new WorkerJobRecoveryRequest
@@ -275,11 +275,11 @@ public sealed class AiNodeExecutionTests
     }
 
     [Fact]
-    public async Task SettledAudienceInterruptionIsAlreadyTerminalForRecovery()
+    public async Task RetiredAudienceInterruptionCannotRecoverAnExecutionLease()
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
-        await fixture.Service().CreateAsync(session.Id, "user", false, CancellationToken.None);
+        await fixture.Service().CreateAsync(session.Id, "user", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         var worker = await fixture.RegisterNodeAsync();
         var assignment = Assert.Single((await fixture.Scheduler.HeartbeatAsync(worker.Id, Heartbeat(worker), CancellationToken.None)).AiAssignments);
         await fixture.Jobs.UpdateOneAsync(value => value.Id == assignment.JobId,
@@ -293,19 +293,69 @@ public sealed class AiNodeExecutionTests
             NextLeaseToken = Guid.NewGuid().ToString("N")
         }, null, CancellationToken.None);
 
-        Assert.Equal("Completed", result.Disposition);
-        Assert.Equal("Interrupted", result.State);
+        Assert.Equal("Rejected", result.Disposition);
         var saved = await fixture.Jobs.Find(value => value.Id == assignment.JobId).SingleAsync();
         Assert.Equal("AI_REQUEST_TIMEOUT", saved.ErrorCode);
     }
 
+    [Fact]
+    public async Task LegacyAnalyticsReceiptSettlesOnceWithoutCredentialsAndAgentContinuesFromThatCheckpoint()
+    {
+        await using var fixture = await AiMongoFixture.CreateAsync();
+        fixture.Settings.Value.Ai.ApiKey = fixture.Protector.Protect("marker-key");
+        var agent = await fixture.RegisterNodeAsync();
+        var legacy = await fixture.Workers.CreateAsync("legacy", "Analytics", default);
+        var session = await fixture.SeedAsync();
+        var job = await fixture.Service().CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, default);
+        var assignment = Assert.Single((await fixture.Scheduler.HeartbeatAsync(agent.Id, Heartbeat(agent), default)).AiAssignments);
+        var seeded = await fixture.Execution.GetExecutionAsync(agent.Id, job.Id, assignment.Attempt, assignment.LeaseToken, default);
+        seeded.Execution.ModelRequests = 1;
+        seeded.Execution.RequestInFlight = true;
+        seeded.Execution.ReservedTokens = 64;
+        await fixture.Execution.CheckpointAsync(agent.Id, job.Id, assignment.Attempt, assignment.LeaseToken,
+            new() { Sequence = 1, Execution = seeded.Execution }, default);
+        await fixture.Jobs.UpdateOneAsync(row => row.Id == job.Id, Builders<AiAnalysisJob>.Update
+            .Set(row => row.WorkerId, legacy.Worker.Id).Set(row => row.LeaseOwner, legacy.Worker.Id));
+        var next = Guid.NewGuid().ToString("N");
+        var recovered = await fixture.Execution.RecoverAsync(legacy.Worker.Id, new()
+        {
+            JobId = job.Id, Attempt = assignment.Attempt, LeaseToken = assignment.LeaseToken, NextLeaseToken = next
+        }, new() { JobId = job.Id, Attempt = assignment.Attempt, HasDispatchedRequest = true, HasKnownResponse = true,
+            ModelRequests = 1, Sequence = 1, RequestFingerprint = "retained" }, default, legacy: true);
+        Assert.Equal("ReportOnly", recovered.Disposition);
+        var spec = await fixture.Execution.GetExecutionAsync(legacy.Worker.Id, job.Id, assignment.Attempt, next, default);
+        Assert.Empty(spec.ApiKey);
+        var state = spec.Execution;
+        state.ModelRequests = 2;
+        await Assert.ThrowsAsync<InfrastructureException>(() => fixture.Execution.CheckpointAsync(legacy.Worker.Id, job.Id,
+            assignment.Attempt, next, new() { Sequence = 2, Execution = state }, default));
+        state.ModelRequests = 1;
+        state.RequestInFlight = false;
+        state.PromptTokens = 11;
+        state.CompletionTokens = 8;
+        state.ReservedTokens = 0;
+        var memory = new AiAnalysisMemory { JobId = job.Id, SessionId = job.SessionId, Version = 4, ConversationJson = """[{"role":"assistant","content":"saved"}]""" };
+        var settled = new AiExecutionCheckpoint { Sequence = 2, Execution = state, Memory = memory };
+        await fixture.Execution.CheckpointAsync(legacy.Worker.Id, job.Id, assignment.Attempt, next, settled, default);
+        await fixture.Execution.CheckpointAsync(legacy.Worker.Id, job.Id, assignment.Attempt, next, settled, default);
+        state.State = "Interrupted";
+        state.ErrorCode = "AI_PROCESS_INTERRUPTED";
+        await fixture.Execution.CompleteAsync(legacy.Worker.Id, job.Id, assignment.Attempt, next,
+            new() { Sequence = 3, Execution = state, Memory = memory }, default);
+        var continued = Assert.Single((await fixture.Scheduler.HeartbeatAsync(agent.Id, Heartbeat(agent), default)).AiAssignments);
+        var resumed = await fixture.Execution.GetExecutionAsync(agent.Id, job.Id, continued.Attempt, continued.LeaseToken, default);
+        Assert.Equal((1, 11L, 8L), (resumed.Execution.ModelRequests, resumed.Execution.PromptTokens, resumed.Execution.CompletionTokens));
+        Assert.Equal(memory.ConversationJson, resumed.Memory!.ConversationJson);
+        Assert.Equal("marker-key", resumed.ApiKey);
+    }
+
     private static async Task<TranscodeWorker> RegisterAsync(TranscodeWorkerService workers, AiMongoFixture fixture)
     {
-        var created = await workers.CreateAsync("AI test", "Analytics", CancellationToken.None);
+        var created = await workers.CreateAsync("AI test", "Agent", CancellationToken.None);
         await workers.ConnectAsync(new()
         {
-            WorkerId = created.Worker.Id, Secret = created.Secret, Kind = "Analytics", ExpectedConfigurationRevision = created.Worker.ConfigurationRevision,
-            InitialConfiguration = new() { TempDirectory = fixture.Workspace.Paths.DataDirectory, MinimumFreeBytes = 0, MaxConcurrentEncodes = 1 },
+            WorkerId = created.Worker.Id, Secret = created.Secret, Kind = "Agent", ExpectedConfigurationRevision = created.Worker.ConfigurationRevision,
+            InitialConfiguration = new() { PythonWorkDirectory = fixture.Workspace.Paths.DataDirectory, TempDirectory = fixture.Workspace.Paths.DataDirectory, MinimumFreeBytes = 0, MaxConcurrentEncodes = 1 },
             Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION }
         }, CancellationToken.None);
         return await workers.RequireAsync(created.Worker.Id, CancellationToken.None);

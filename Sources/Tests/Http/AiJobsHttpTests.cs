@@ -24,7 +24,7 @@ public sealed class AiJobsHttpTests
         await fixture.Context.Collection<BroadcastSession>("sessions").InsertOneAsync(session);
         var job = new AiAnalysisJob
         {
-            SessionId = session.Id, OwnerId = "someone-else", State = "Queued", ActiveKey = session.Id,
+            Purpose = AiJobPurposes.LIVE_MARKERS, SessionId = session.Id, OwnerId = "someone-else", State = "Queued", ActiveKey = session.Id,
             Settings = new() { ApiKey = "private-key-must-not-appear" },
             Snapshot = new() { Title = "old-title", EvidenceRelativePath = "private-evidence-path" },
             PromptTokens = 1240000, CompletionTokens = 60000, ModelRequests = 56, ToolCalls = 108, Progress = 50,
@@ -54,7 +54,7 @@ public sealed class AiJobsHttpTests
         {
             Assert.Equal(HttpStatusCode.OK, grant.StatusCode);
         }
-        Assert.Empty((await viewer.Client.GetFromJsonAsync<AiAnalysisJobSummary[]>("/api/ai/jobs"))!);
+        Assert.Equal(job.Id, Assert.Single((await viewer.Client.GetFromJsonAsync<AiAnalysisJobSummary[]>("/api/ai/jobs"))!).Id);
         using (var grant = await fixture.Admin.SendAsync(HttpMethod.Put, $"/api/admin/users/{account.Id}/permissions",
                    new PermissionSet([PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_ANALYTICS])))
         {
@@ -83,7 +83,7 @@ public sealed class AiJobsHttpTests
             Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         }
         using (var grant = await fixture.Admin.SendAsync(HttpMethod.Put, $"/api/admin/users/{account.Id}/permissions",
-                   new PermissionSet([PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_ANALYTICS, PermissionIds.GENERATE_ANALYTICS])))
+                   new PermissionSet([PermissionIds.VIEW_RECORDINGS, PermissionIds.GENERATE_LIVE_MARKERS])))
         {
             Assert.Equal(HttpStatusCode.OK, grant.StatusCode);
         }
@@ -111,13 +111,14 @@ public sealed class AiJobsHttpTests
         var now = DateTime.UtcNow;
         var jobs = Enumerable.Range(0, 210).Select(index => new AiAnalysisJob
         {
-            SessionId = visible.Id, State = "Completed", CreatedAtUtc = now.AddMinutes(index - 210)
+            Purpose = AiJobPurposes.LIVE_MARKERS, SessionId = visible.Id, State = "Completed", CreatedAtUtc = now.AddMinutes(index - 210)
         }).ToList();
         var newest = jobs[^1].Id;
         jobs.AddRange(new[] { hidden.Id, trashed.Id, pending.Id, "missing-session" }.Select(id => new AiAnalysisJob
         {
-            SessionId = id, State = "Completed", CreatedAtUtc = now
+            Purpose = AiJobPurposes.LIVE_MARKERS, SessionId = id, State = "Completed", CreatedAtUtc = now
         }));
+        jobs.Add(new() { SessionId = visible.Id, Purpose = AiJobPurposes.ANALYSIS, State = "Completed", CreatedAtUtc = now });
         await fixture.Context.Collection<AiAnalysisJob>("ai_analysis_jobs").InsertManyAsync(jobs);
         var listed = (await fixture.Admin.Client.GetFromJsonAsync<AiAnalysisJobSummary[]>("/api/ai/jobs"))!;
         Assert.Equal(200, listed.Length);

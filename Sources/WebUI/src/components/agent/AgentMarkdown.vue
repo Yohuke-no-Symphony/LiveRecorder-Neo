@@ -17,6 +17,7 @@
 
 <script setup lang="ts" generic="TFile extends Pick<AgentArtifact, 'id' | 'name'>">
 import {computed, h} from 'vue'
+import AgentOperationsReportLink from './AgentOperationsReportLink.vue'
 import {markdownTokens, parseMarkdown, type MarkdownBlock} from './agentMarkdown'
 import type {AgentArtifact} from '@/models/agentChat'
 
@@ -32,6 +33,7 @@ function InlineText({value}: {value: string})
     {
       case 'code': content = h('code', token.label); break
       case 'file': content = h('button', {type:'button', class:'agent-file-link', onClick:() => emit('file', token.file)}, token.label); break
+      case 'operations': content = h(AgentOperationsReportLink, {reportId:token.reportId, label:token.label}); break
       case 'url': content = h('a', {href:token.url, target:'_blank', rel:'noopener noreferrer'}, token.label); break
       default: content = token.label
     }

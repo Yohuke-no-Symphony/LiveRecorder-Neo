@@ -53,6 +53,7 @@
                          :model="assignmentModel(role)" :preset="assignedProvider(role)?.preset"
                          :effort="role === 'agent' ? aiConfiguration.catalog.agentDefaultReasoningEffort : aiConfiguration.catalog.analyticsReasoningEffort" :catalog-signature="JSON.stringify(aiConfiguration.catalog)"
                          :test-draft="() => AiSettingsAPI.testConfiguration(role, aiConfiguration!)"/>
+        <AgentGlobalPromptSettings v-if="role === 'agent'" :disabled="saving"/>
       </section>
     </div>
     <SettingsTabLoading v-else tab="ai"/>
@@ -208,6 +209,7 @@ import RegistrationSettings from '@/components/common/RegistrationSettings.vue'
 import {AiSettingsAPI} from '@/apis/AiSettingsAPI'
 import AiProviderAssignments from '@/components/common/AiProviderAssignments.vue'
 import AiProviderSettings from '@/components/common/AiProviderSettings.vue'
+import AgentGlobalPromptSettings from '@/components/agent/AgentGlobalPromptSettings.vue'
 import AiSettingsPanel from '@/components/common/AiSettingsPanel.vue'
 import TranscodingSettingsPanel from '@/components/common/TranscodingSettingsPanel.vue'
 import {isValidTranscodingSettings, normalizeTranscodingSettings} from '@/models/transcoding'

@@ -74,6 +74,15 @@ afterEach(() => { mounted.splice(0).forEach(cleanup => cleanup()); vi.restoreAll
 
 describe('独立 Agent 对话工作台',() =>
 {
+  it('把录播时间和具体弹幕呈现为可打开的站内链接', () => {
+    const timestamp = '/sessions/%E4%B8%AD%20a?at=0'
+    const message = '/sessions/id?at=999&event=2000000000001&revision=2'
+    const view = mount(AgentMarkdown, {props:{text:
+      '[时间](' + timestamp + ') [弹幕](' + message + ') [空](/sessions/id?at=-1) [其他](/settings) [路径](/sessions/%2e%2e?at=0)'}})
+    expect(view.findAll('a').map(a => a.attributes('href'))).toEqual([timestamp, message])
+    view.unmount()
+  })
+
   it('已选 @ 对象随编辑分支提交，源对话保留，切换时拒绝迟到的 SSE 快照',async () =>
   {
     const branch = vi.spyOn(AgentAPI,'branch').mockResolvedValue(chat('fork'))
@@ -297,7 +306,7 @@ describe('独立 Agent 对话工作台',() =>
     const field = wrapper.get('[role=textbox]')
     await wrapper.get('.agent-mention-trigger').trigger('click')
     expect(search).not.toHaveBeenCalled()
-    expect(wrapper.findAll('[role=option]').map(option => option.text())).toEqual(['录像','用户','主播'])
+    expect(wrapper.findAll('[role=option]').map(option => option.text())).toEqual(['录像','用户','主播','运营报表'])
     await field.trigger('keydown',{key:'ArrowDown',keyCode:40})
     await field.trigger('keydown',{key:'Enter',keyCode:13})
     await flushPromises()
@@ -317,6 +326,36 @@ describe('独立 Agent 对话工作台',() =>
     expect(wrapper.emitted('submit')).toBeUndefined()
   })
 
+  it('同名报表保留所选 ID，在编辑区作为一个徽标删除和撤销', async () =>
+  {
+    mockEditorGeometry()
+    const name = '周报 · 2026-11-01 – 2026-11-07'
+    const second = 'edba0dba7ccc449b8dfa4885cfd532ee'
+    vi.spyOn(AgentAPI, 'mentions').mockResolvedValue({items: [
+      {kind:'report', id:'d78ef28329f345c38a9f4f2f17db2a57', name, createdAtUtc:'2026-11-08T10:30:00Z'},
+      {kind:'report', id:second, name, createdAtUtc:'2026-11-08T12:00:00Z'},
+    ]})
+    const wrapper = mount(AgentComposer, {attachTo:document.body, props:{modelValue:'',mentions:[],label:'消息',sendLabel:'发送',canCompose:true,canCancel:false},
+      global:{plugins:[i18n],stubs:{VIcon:true}}})
+    mounted.push(() => wrapper.unmount())
+    await wrapper.get('.agent-mention-trigger').trigger('click')
+    await wrapper.findAll('[role=option]').find(option => option.text() === '运营报表')!.trigger('click')
+    await flushPromises()
+    expect(AgentAPI.mentions).toHaveBeenCalledWith('', expect.any(AbortSignal), 'report')
+    const choices = wrapper.findAll('[role=option]')
+    expect(choices[0]!.text()).not.toEqual(choices[1]!.text())
+    await choices[1]!.trigger('click')
+    expect(wrapper.emitted('update:mentions')!.at(-1)![0]).toEqual([{kind:'report', id:second, start:0, length:name.length + 1}])
+    const badge = wrapper.get('.agent-mention-badge[data-kind=report]')
+    expect(badge.text()).toBe('@' + name)
+    expect(badge.find('img').exists()).toBe(false)
+    const field = wrapper.get('[role=textbox]')
+    await field.trigger('keydown',{key:'Backspace',keyCode:8})
+    expect(wrapper.find('.agent-mention-badge').exists()).toBe(false)
+    await field.trigger('keydown',{key:'z',ctrlKey:true,keyCode:90})
+    expect(wrapper.get('.agent-mention-badge').attributes('title')).toBe(second)
+  })
+
   it('切换分类中止旧请求，组词期间保留类别，直接输入全角 ＠关键词可搜索所有可见类别', async () =>
   {
     mockEditorGeometry()
@@ -327,7 +366,7 @@ describe('独立 Agent 对话工作台',() =>
       return {items:[{kind:'session',id:'non-numeric-session',name:'月光歌回',streamerName:'小月',startedAtUtc:'2026-12-01T12:00:00Z'}]}
     })
     const wrapper = mount(AgentComposer, {attachTo:document.body, props:{modelValue:'',mentions:[],label:'消息',sendLabel:'发送',
-      canCompose:true,canCancel:false,canMentionUsers:false},global:{plugins:[i18n],stubs:{VIcon:true}}})
+      canCompose:true,canCancel:false,canMentionOperations:false},global:{plugins:[i18n],stubs:{VIcon:true}}})
     mounted.push(() => wrapper.unmount())
     const field = wrapper.get<HTMLElement>('[role=textbox]')
     function paste(text: string): void

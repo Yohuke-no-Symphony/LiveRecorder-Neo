@@ -1,5 +1,5 @@
 export const aiSettingsZh = {
-  title: 'AI 接入', enabled: '启用 AI 复盘', provider: '服务商', baseUrl: 'API 地址', model: '模型名称',
+  title: 'AI 接入', enabled: '启用 AI 直播记录生成', provider: '服务商', baseUrl: 'API 地址', model: '模型名称',
   apiKey: 'API Key', keyStored: '已保存密钥；留空保留原值', keyEmpty: '未保存密钥', clearKey: '保存时删除已有密钥',
   service: '模型服务', protocol: '服务需支持 Chat Completions 函数调用。可填写基础地址或完整的 /chat/completions 地址。',
   tokenBudget: '用量参考', perHour: '每小时录像参考 token 数', minimum: '每场最低参考 token 数', maximum: '每场最高参考 token 数',
@@ -15,7 +15,7 @@ export const aiSettingsZh = {
 }
 
 export const aiSettingsEn = {
-  title: 'AI integration', enabled: 'Enable AI analysis', provider: 'Provider', baseUrl: 'API URL', model: 'Model',
+  title: 'AI integration', enabled: 'Enable AI live markers', provider: 'Provider', baseUrl: 'API URL', model: 'Model',
   apiKey: 'API key', keyStored: 'Key saved; leave empty to keep it', keyEmpty: 'No saved key', clearKey: 'Delete the saved key on save',
   service: 'Model service', protocol: 'The service must support Chat Completions function calling. Enter a base URL or the full /chat/completions URL.',
   tokenBudget: 'Reference usage', perHour: 'Reference tokens per recorded hour', minimum: 'Minimum reference tokens per session', maximum: 'Maximum reference tokens per session',
@@ -31,7 +31,7 @@ export const aiSettingsEn = {
 }
 
 export const aiSettingsJa = {
-  title: 'AI 接続', enabled: 'AI 分析を有効にする', provider: 'サービス', baseUrl: 'API URL', model: 'モデル名',
+  title: 'AI 接続', enabled: 'AI による配信記録の生成を有効にする', provider: 'サービス', baseUrl: 'API URL', model: 'モデル名',
   apiKey: 'API キー', keyStored: 'キー保存済み。空欄で現在の値を保持します', keyEmpty: 'キー未保存', clearKey: '保存時に既存のキーを削除する',
   service: 'モデルサービス', protocol: 'Chat Completions の関数呼び出しに対応するサービスが必要です。ベース URL または完全な /chat/completions URL を入力してください。',
   tokenBudget: '使用量の目安', perHour: '録画 1 時間あたりの token 数の目安', minimum: '各配信の最低 token 数の目安', maximum: '各配信の最大 token 数の目安',

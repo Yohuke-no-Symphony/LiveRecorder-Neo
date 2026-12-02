@@ -10,6 +10,11 @@
                  :title="t('agentChat.download')" :aria-label="t('agentChat.download')"/>
         </template>
       </CardHeader>
+      <div v-if="referencePath" class="playback-reference" ref="reference">
+        <AgentOperationsReportLink v-if="operationsId" :report-id="operationsId" :label="t('agentChat.operationsPreview')" @preview="collapse"/>
+        <a v-else :href="referencePath" target="_blank" rel="noopener noreferrer">{{ t('agentChat.openPlayback') }}</a>
+        <v-btn icon="mdi-close" variant="text" size="x-small" :aria-label="t('agentChat.close')" @click="referencePath = ''"/>
+      </div>
       <ContentLoadError v-if="failed" :message="t('agentChat.reportLoadFailed')" @retry="retry++"/>
       <ContentLoading v-else-if="!documentHtml"/>
       <iframe v-else ref="frame" @load="syncTheme" :title="file.name" sandbox="allow-scripts" referrerpolicy="no-referrer" :srcdoc="documentHtml"/>
@@ -18,11 +23,14 @@
 </template>
 
 <script setup lang="ts">
-import {computed, ref, watch} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {useTheme} from 'vuetify'
 import reportThemeScript from './agentReportTheme.js?raw'
 import {AgentAPI} from '@/apis/AgentAPI'
+import AgentOperationsReportLink from './AgentOperationsReportLink.vue'
+import {operationsReportId} from '@/utilities/operationsReportLink'
+import {isPlaybackLink} from '@/utilities/playbackLink'
 import type {AgentArtifact} from '@/models/agentChat'
 import CardHeader from '@/components/common/CardHeader.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
@@ -33,6 +41,20 @@ const {t} = useI18n()
 const theme = useTheme()
 const scheme = computed(() => theme.current.value.dark ? 'dark' : 'light')
 const frame = ref<HTMLIFrameElement>()
+const referencePath = ref('')
+const reference = ref<HTMLElement>()
+const operationsId = computed(() => operationsReportId(referencePath.value))
+async function receivePlaybackReference(event: MessageEvent) {
+  if (!frame.value || event.source !== frame.value.contentWindow || event.origin !== 'null') return
+  const {type, path} = event.data ?? {}
+  if (!(type === 'agent-report-playback' && isPlaybackLink(path)) &&
+      !(type === 'agent-report-operations' && operationsReportId(path))) return
+  referencePath.value = path
+  await nextTick()
+  reference.value?.querySelector('a')?.focus()
+}
+onMounted(() => window.addEventListener('message', receivePlaybackReference))
+onBeforeUnmount(() => window.removeEventListener('message', receivePlaybackReference))
 const card = ref<HTMLDialogElement>()
 const expanded = ref(false)
 const retry = ref(0)
@@ -50,6 +72,7 @@ watch([() => props.source, () => props.sourceId, () => props.file.id, retry], as
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   documentHtml.value = ''
+  referencePath.value = ''
   failed.value = false
   try
   {
@@ -99,4 +122,6 @@ function toggle()
 .agent-html-preview :deep(.card-header) { flex-wrap: nowrap; }
 .agent-html-preview iframe { display: block; width: 100%; min-width: 0; height: var(--report-height); border: 0; border-top: 1px solid rgba(var(--v-theme-on-surface), .12); color-scheme: inherit; background: rgb(var(--v-theme-surface)); }
 .agent-html-preview:modal iframe { flex: 1; min-height: 0; }
+.playback-reference { display: flex; align-items: center; justify-content: space-between; padding: 4px 1rem; }
+.playback-reference a { color: rgb(var(--v-theme-primary)); }
 </style>

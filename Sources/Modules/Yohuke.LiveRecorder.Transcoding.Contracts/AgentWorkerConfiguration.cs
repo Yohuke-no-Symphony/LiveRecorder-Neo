@@ -6,5 +6,6 @@ public sealed record AgentWorkerConfiguration
     public string PythonExecutable { get; set; } = "";
     public string PythonWorkDirectory { get; set; } = "";
     public int MaxConcurrentJobs { get; set; } = 1;
+    public long MaxCacheBytes { get; set; } = 20L * 1024 * 1024 * 1024;
     public long MinimumFreeBytes { get; set; } = 2L * 1024 * 1024 * 1024;
 }

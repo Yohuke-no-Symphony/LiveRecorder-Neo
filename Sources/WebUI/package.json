@@ -11,6 +11,12 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@lezer/highlight": "1.2.5",
     "@mdi/font": "7.4.47",
     "echarts": "^6.1.0",
     "hls.js": "^1.6.15",

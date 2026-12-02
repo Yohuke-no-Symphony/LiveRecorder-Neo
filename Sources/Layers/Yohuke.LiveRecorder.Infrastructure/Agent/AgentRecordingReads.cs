@@ -13,7 +13,7 @@ using Yohuke.LiveRecorder.Infrastructure.Persistence;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Agent;
 
-internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveStore archives)
+internal sealed partial class AgentRecordingReads(IMongoContext context, AgentArchiveStore archives)
 {
     internal const int PAGE_SIZE = 32;
 
@@ -177,6 +177,7 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
         }
         var source = pinned.Sources[index];
         JsonNode? evidence = null;
+        var visibleInFeed = false;
         var pattern = Yohuke.LiveRecorder.Application.Library.TranslationDanmuPattern.Create(pinned.Pattern);
         await foreach (var item in archives.ReadAsync(source, pinned.AsOfUtc, ct))
         {
@@ -186,6 +187,7 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
             {
                 var kind = item.Kind == "Danmu" && pattern.IsMatch(item.Text) ? "Translation" : item.Kind;
                 evidence = Event(pinned, index, item, offset, kind);
+                visibleInFeed = PlaybackEventIdentity.IncludesKind(null, item.Kind);
             }
         }
         if (evidence is null)
@@ -193,8 +195,39 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
             throw AgentToolArguments.Invalid();
         }
         var recordings = await DescribeAsync([detail.Session], pinned.AsOfUtc, ct);
-        return Json(new { recordings, item = evidence, pinned.AsOfUtc, sourceSessionIds = new[] { pinned.SessionId } });
+        var offsetMs = evidence["offsetMs"]!.GetValue<double>();
+        var url = PlaybackUrl(pinned.SessionId, offsetMs);
+        if (visibleInFeed)
+        {
+            var projectedSequence = checked(SessionEventReader.SequencePrefix(detail.Session, index) + sequence);
+            url += FormattableString.Invariant($"&event={projectedSequence}&revision={pinned.Revision}");
+        }
+        return Json(new { recordings, item = evidence, url, pinned.AsOfUtc, sourceSessionIds = new[] { pinned.SessionId } });
     }
+
+    internal async Task<JsonNode> PlaybackLinkAsync(string ownerId, AgentToolArguments args, DateTime asOfUtc, CancellationToken ct)
+    {
+        if (args.Text("evidenceId") is { } evidenceId)
+        {
+            return await EvidenceAsync(ownerId, evidenceId, ct);
+        }
+        var id = args.Required("sessionId");
+        var offsetMs = args.Offset("offsetMs");
+        var detail = await archives.VisibleAsync(id, ct);
+        var duration = (asOfUtc - detail.Session.StartedAtUtc).TotalMilliseconds;
+        if (detail.Session.EndedAtUtc.HasValue)
+        {
+            duration = Math.Min(duration, detail.DurationMs);
+        }
+        if (detail.Session.CreatedAtUtc > asOfUtc || offsetMs >= duration)
+        {
+            throw AgentToolArguments.Invalid();
+        }
+        return Json(new { url = PlaybackUrl(id, offsetMs), sessionId = id, offsetMs, sourceSessionIds = new[] { id } });
+    }
+
+    private static string PlaybackUrl(string id, double offsetMs) =>
+        FormattableString.Invariant($"/sessions/{Uri.EscapeDataString(id)}?at={Math.Floor(offsetMs):0}");
 
     internal async Task<JsonNode> StatsAsync(string ownerId, AgentToolArguments query, DateTime asOfUtc, CancellationToken ct, string? turnId)
     {
@@ -288,6 +321,16 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
     {
         var from = query.Utc("fromUtc");
         var to = query.Utc("toUtc");
+        var startMs = query.OptionalOffset("startMs");
+        var endMs = query.OptionalOffset("endMs");
+        if (startMs is not null || endMs is not null)
+        {
+            if (from is not null || to is not null || endMs <= (startMs ?? 0) || endMs > duration)
+            {
+                throw AgentToolArguments.Invalid();
+            }
+            return (startMs ?? 0, endMs ?? duration);
+        }
         if (from is not null && to <= from)
         {
             throw AgentToolArguments.Invalid();

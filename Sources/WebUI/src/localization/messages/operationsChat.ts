@@ -1,6 +1,7 @@
 import type { MessageSchema } from '../types'
 
 export const operationsChatZh = {
+  evidence: '证据 {count} 条',
   question: '提问',
   answer: 'AI 回答',
   errors: {
@@ -46,6 +47,7 @@ export const operationsChatZh = {
 }
 
 export const operationsChatEn: MessageSchema<typeof operationsChatZh> = {
+  evidence: '{count} evidence items',
   question: 'Ask a question',
   answer: 'AI answer',
   errors: {
@@ -91,6 +93,7 @@ export const operationsChatEn: MessageSchema<typeof operationsChatZh> = {
 }
 
 export const operationsChatJa: MessageSchema<typeof operationsChatZh> = {
+  evidence: '根拠 {count} 件',
   question: '質問を入力',
   answer: 'AI の回答',
   errors: {

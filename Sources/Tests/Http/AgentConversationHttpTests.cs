@@ -163,6 +163,7 @@ public sealed class AgentConversationHttpTests
             kind = "Agent"
         });
         using var worker = new HttpClient { BaseAddress = new Uri(site.Address, "/api/agent-worker/") };
+        worker.DefaultRequestHeaders.Add("X-Agent-Execution-Version", "2");
         worker.DefaultRequestHeaders.Add("X-Worker-Id", registration["worker"]!["id"]!.ToString());
         worker.DefaultRequestHeaders.Add("X-Worker-Secret", registration["secret"]!.ToString());
         var dir = Path.Combine(site.DirectoryPath, "custom workspace", id);
@@ -313,6 +314,7 @@ public sealed class AgentConversationHttpTests
                 kind
             });
             var client = new HttpClient { BaseAddress = new Uri(site.Address, "/api/agent-worker/") };
+            client.DefaultRequestHeaders.Add("X-Agent-Execution-Version", "2");
             client.DefaultRequestHeaders.Add("X-Worker-Id", registration["worker"]!["id"]!.ToString());
             client.DefaultRequestHeaders.Add("X-Worker-Secret", registration["secret"]!.ToString());
             return client;

@@ -50,7 +50,7 @@ export const AgentAPI = {
   models: (signal?: AbortSignal) => request<AgentModelCatalog>('agent/models', {signal}),
   list: (before?: string, signal?: AbortSignal) =>
     request<{items: AgentConversation[]; nextBefore?: string | null}>(conversations + query({before}), {signal}),
-  create: (title?: string, clientId?: string) => post<AgentConversation>(conversations, {title, clientId}),
+  create: (title?: string, clientId?: string, presetId?: string | null) => post<AgentConversation>(conversations, {title, clientId, presetId}),
   read: (id: string, before?: string, signal?: AbortSignal) =>
     request<AgentConversationSnapshot>(conversation(id) + query({before}), {signal}),
   delete: (id: string) => remove(conversation(id)),

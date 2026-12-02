@@ -43,6 +43,6 @@ public sealed class RecordingConfigurationCompatibilityTests
         Assert.False(principal.HasClaim(UserPermissionNames.CLAIM_TYPE, PermissionIds.CONFIGURE_RECORDINGS));
         Assert.False(principal.HasClaim(UserPermissionNames.CLAIM_TYPE, PermissionIds.GENERATE_ANALYTICS));
         Assert.Contains(PermissionIds.CONFIGURE_RECORDINGS, PermissionCatalog.All);
-        Assert.Contains(PermissionIds.GENERATE_ANALYTICS, PermissionCatalog.All);
+        Assert.DoesNotContain(PermissionIds.GENERATE_ANALYTICS, PermissionCatalog.All);
     }
 }

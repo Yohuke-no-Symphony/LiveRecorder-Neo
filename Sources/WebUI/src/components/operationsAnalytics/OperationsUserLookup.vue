@@ -20,7 +20,7 @@
       <div class="operations-lookup-identity">
         <h3 class="section-heading ma-0">{{ t('operationsAnalytics.userDetails') }}</h3>
         <AnalyticsUserIdentity :user-id="detail.uid" :user-name="detail.userName || t('operationsAnalytics.unknownUserName')" show-uid/>
-        <v-btn type="button" color="primary" variant="tonal" size="small" prepend-icon="mdi-chart-box-outline"
+        <v-btn v-if="!readOnly" type="button" color="primary" variant="tonal" size="small" prepend-icon="mdi-chart-box-outline"
                @click="emit('generate', detail.uid, $event.currentTarget)">
           {{ t('operationsAnalytics.generateUserReport') }}
         </v-btn>
@@ -42,7 +42,7 @@ import CardActions from '@/components/common/CardActions.vue'
 import OperationsUserDetails from './OperationsUserDetails.vue'
 import type { OperationsRoomIdentity } from './reportDisplay'
 
-const props = defineProps<{ report: OperationsAnalyticsReport; roomIdentity: (id: string) => OperationsRoomIdentity }>()
+const props = defineProps<{ readOnly?: boolean; report: OperationsAnalyticsReport; roomIdentity: (id: string) => OperationsRoomIdentity }>()
 const emit = defineEmits<{ stale: []; close: []; generate: [uid: string, trigger: EventTarget | null] }>()
 const { t } = useI18n()
 const titleId = useId()

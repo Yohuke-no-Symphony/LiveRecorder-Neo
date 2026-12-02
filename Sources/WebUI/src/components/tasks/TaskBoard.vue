@@ -83,10 +83,10 @@ const auth = useAuthStore()
 const route = useRoute()
 const administration = computed(() => props.scope === 'administration')
 const stateFromQuery = (value: unknown) => typeof value === 'string' && ['all', 'active', 'Completed', 'failed', 'Cancelled', 'Skipped'].includes(value) ? value : 'all'
-const taskTypes = computed(() => ['Clip', 'Analysis', 'LiveMarkers',
+const taskTypes = computed(() => ['Clip', 'LiveMarkers',
   ...(auth.isAdmin ? ['Transcode', 'Repair', 'Merge'] : []),
   ...(administration.value ? ['Recording', 'IndexSession'] : []),
-  ...(administration.value || auth.canViewOperationsAnalytics ? ['BuildReport', 'AudiencePreferences'] : [])])
+  ...(administration.value || auth.canViewOperationsAnalytics ? ['BuildReport'] : [])])
 const typeFromQuery = (value: unknown) => typeof value === 'string' && taskTypes.value.includes(value) ? value : 'all'
 const searchFromQuery = (value: unknown) => typeof value === 'string' ? value.trim() : ''
 const state = ref(stateFromQuery(route.query.state))

@@ -79,6 +79,7 @@ export interface AnalyticsWorkerConfiguration extends WorkerStorageConfiguration
 
 export interface AgentWorkerConfiguration
 {
+  maxCacheBytes: number
   maxConcurrentJobs: number
   minimumFreeBytes: number
   pythonExecutable: string
@@ -283,7 +284,7 @@ export function defaultWorkerConfiguration(kind: WorkerKind): WorkerConfiguratio
 export function defaultWorkerConfiguration(kind: WorkerKind = 'Transcoding'): WorkerConfiguration
 {
   const storage: WorkerStorageConfiguration = { tempDirectory: '', maxCacheBytes: 20 * 1024 ** 3, minimumFreeBytes: 2 * 1024 ** 3, uploadBytesPerSecond: 0 }
-  if (kind === 'Agent') { return { minimumFreeBytes: storage.minimumFreeBytes, maxConcurrentJobs: 1, pythonExecutable: '', pythonWorkDirectory: '' } }
+  if (kind === 'Agent') { return { maxCacheBytes: storage.maxCacheBytes, minimumFreeBytes: storage.minimumFreeBytes, maxConcurrentJobs: 1, pythonExecutable: '', pythonWorkDirectory: '' } }
   if (kind === 'Analytics') { return { ...storage, maxConcurrentJobs: 1, downloadBytesPerSecond: 0 } }
   const resources: WorkerResourceConfiguration = { ...storage, maxConcurrentEncodes: 2 }
   if (kind === 'Recording') { return resources }
@@ -299,6 +300,7 @@ export function normalizeWorker(worker: Worker): Worker
     const defaults = defaultWorkerConfiguration('Agent')
     const config = worker.configuration
     return { ...worker, configuration: {
+      maxCacheBytes: config.maxCacheBytes ?? defaults.maxCacheBytes,
       pythonExecutable: config.pythonExecutable ?? defaults.pythonExecutable,
       pythonWorkDirectory: config.pythonWorkDirectory ?? defaults.pythonWorkDirectory,
       maxConcurrentJobs: config.maxConcurrentJobs ?? defaults.maxConcurrentJobs,
@@ -348,7 +350,7 @@ export function isValidWorkerConfiguration(value: WorkerConfiguration, kind: Wor
   if ('pythonWorkDirectory' in value)
   {
     return kind === 'Agent' && value.pythonExecutable.length <= 4096 && !!value.pythonWorkDirectory.trim()
-      && value.pythonWorkDirectory.length <= 4096 && integer(value.maxConcurrentJobs, 1, 64) && integer(value.minimumFreeBytes, 0)
+      && value.pythonWorkDirectory.length <= 4096 && integer(value.maxCacheBytes, 1024 ** 2) && integer(value.maxConcurrentJobs, 1, 64) && integer(value.minimumFreeBytes, 0)
   }
   const resourcesValid = value.tempDirectory.length <= 4096
     && integer(value.maxCacheBytes, 1024 ** 2) && integer(value.minimumFreeBytes, 0) && integer(value.uploadBytesPerSecond, 0)

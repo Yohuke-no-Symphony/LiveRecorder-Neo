@@ -504,7 +504,7 @@ public sealed class OperationsAnalyticsReportService
             .AnyAsync(cancellationToken);
     }
 
-    private static OperationsAnalyticsQuery Normalize(OperationsAnalyticsQuery query, OperationsAnalyticsParameters defaults)
+    internal static OperationsAnalyticsQuery Normalize(OperationsAnalyticsQuery query, OperationsAnalyticsParameters defaults)
     {
         if (query.StartDate == default || query.EndDate == DateOnly.MaxValue || query.EndDate < query.StartDate)
         {

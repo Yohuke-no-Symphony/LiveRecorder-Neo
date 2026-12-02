@@ -81,7 +81,7 @@ const stubs = {
   VCard: container, VCardText: container, VDialog: dialog, VBtn: button, VAlert: container,
   VFileInput: fileInput, VTextField: textField, VSelect: select, VVirtualScroll: virtualScroll,
   VIcon: true, VListItem: container, VProgressLinear: true, VTooltip: { props: ['text', 'location', 'disabled'], template: '<slot name="activator" :props="{}" />' },
-  AiLiveMarkerActions: true, AiAnalysisDetailsDialog: true,
+  AiLiveMarkerActions: true, AiLiveMarkerDetailsDialog: true,
 }
 
 function file(id: string, values: Partial<LiveMarkerFile> = {}): LiveMarkerFile

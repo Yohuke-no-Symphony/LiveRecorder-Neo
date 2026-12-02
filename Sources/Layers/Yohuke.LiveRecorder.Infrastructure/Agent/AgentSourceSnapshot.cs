@@ -1,3 +1,5 @@
+using Yohuke.LiveRecorder.Application.Library;
+
 namespace Yohuke.LiveRecorder.Infrastructure.Agent;
 
 internal sealed class AgentSourceSnapshot
@@ -9,5 +11,6 @@ internal sealed class AgentSourceSnapshot
     public DateTime AsOfUtc { get; init; }
     public double EndMs { get; init; }
     public string Pattern { get; init; } = "";
+    public TimelineGap[] Gaps { get; init; } = [];
     public AgentPinnedSource[] Sources { get; init; } = [];
 }

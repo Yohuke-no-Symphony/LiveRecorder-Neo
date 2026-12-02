@@ -1,10 +1,5 @@
 <template>
   <PageHeader :title="t('views.analytics.title')">
-    <AiAnalysisToolbar v-if="selectedId" :can-generate="canGenerateAi" :can-start="canStartAi" :has-result="hasAiResult"
-                       :can-generate-live-markers="canGenerateMarkers" :can-start-live-markers="canStartMarkers"
-                       :can-view-live-markers="Boolean(markerStatus || markerError)" @generate="generateAi"
-                       @details="aiDetailsOpen = true" @generate-live-markers="generateMarkers"
-                       @live-marker-details="markerDetailsOpen = true"/>
     <AnalyticsExportButton v-if="selectedId && auth.canViewAnalytics" :session-id="selectedId" :range="appliedRange"
                            :duration-ms="durationMs" :disabled="busy || rangeBusy || !analytics || !selectedSession"/>
     <v-btn v-if="selectedId" variant="text" icon="mdi-refresh" :aria-label="t('replay.refresh')" :loading="busy || detailLoading"
@@ -16,12 +11,6 @@
     </v-btn>
   </PageHeader>
   <SessionPickerDialog v-model="sessionPickerOpen" :selected-id="selectedId" @select="selectSession"/>
-  <AiAnalysisDetailsDialog v-if="selectedId" v-model="aiDetailsOpen" :status="aiStatus" :loading="aiLoading"
-                           :busy="aiBusy" :error="aiError" :ended="sessionEnded" :can-cancel="canCancelAi"
-                           @refresh="refreshAi" @cancel="cancelAi"/>
-  <AiAnalysisDetailsDialog v-if="selectedId" v-model="markerDetailsOpen" purpose="LiveMarkers" :status="markerStatus"
-                           :loading="markerLoading" :busy="markerBusy" :error="markerError" :ended="sessionEnded"
-                           :can-cancel="canCancelMarkers" @refresh="refreshMarkers" @cancel="cancelMarkers"/>
   <ContentLoadError v-if="sessionError" :message="sessionError" @retry="loadLatestSession"/>
   <ContentLoadError v-if="reportError" :message="reportError" @retry="loadReport"/>
   <ContentLoadError v-if="detailError" :message="detailError" @retry="loadDetails"/>
@@ -55,13 +44,8 @@
         <span v-if="!fullAnalytics || !selectedSession" class="d-sr-only" role="status">{{ t('core.loading') }}</span>
         <RelationshipCharts :key="selectedId" :report="selectedSession ? fullAnalytics : undefined"
                             :duration-ms="durationMs" :session-id="selectedId"
-                            :range="selectedRange" :topics="topics" @range="selectRange"/>
+                            :range="selectedRange" @range="selectRange"/>
       </ContentCard>
-    </section>
-    <section id="analytics-ai" class="analytics-section mb-6" tabindex="-1" :aria-label="t('replay.aiTitle')">
-      <AiAnalysisPanel v-if="selectedId" v-model:show-partial="showPartialAi" :session-id="selectedId" :result="aiResult"
-                       :result-stale="aiResultStale" :has-both-results="hasBothAiResults" :loading="aiLoading"
-                       :error="aiStatus ? undefined : aiError" @retry="refreshAi" @range="selectRange"/>
     </section>
     <section id="analytics-sources" class="analytics-section" tabindex="-1"
              :aria-label="t('views.analytics.amountSources')">
@@ -120,8 +104,6 @@ import {useRoute, useRouter} from 'vue-router'
 import {MediaAPI} from '@/apis/MediaAPI'
 import {useAuthStore} from '@/stores/auth'
 import {useContentResource} from '@/composables/useContentResource'
-import {useAiAnalysis} from '@/composables/useAiAnalysis'
-import {useAiLiveMarkers} from '@/composables/useAiLiveMarkers'
 import {useSessionTimeline} from '@/composables/useSessionTimeline'
 import type {Analytics, BroadcastSession} from '@/models/media'
 import {formatDate, formatNumber} from '@/utilities/format'
@@ -138,9 +120,6 @@ import RevenueComposition from '@/components/analytics/RevenueComposition.vue'
 import UserRanking from '@/components/analytics/UserRanking.vue'
 import TranslationAnalytics from '@/components/analytics/TranslationAnalytics.vue'
 import RelationshipCharts from '@/components/analytics/RelationshipCharts.vue'
-import AiAnalysisPanel from '@/components/analytics/AiAnalysisPanel.vue'
-import AiAnalysisToolbar from '@/components/analytics/AiAnalysisToolbar.vue'
-import AiAnalysisDetailsDialog from '@/components/analytics/AiAnalysisDetailsDialog.vue'
 import AnalyticsContents from '@/components/analytics/AnalyticsContents.vue'
 import AnalyticsRangeToolbar from '@/components/analytics/AnalyticsRangeToolbar.vue'
 import AnalyticsContributions from '@/components/analytics/AnalyticsContributions.vue'
@@ -163,8 +142,6 @@ const fullAnalytics = ref<Analytics>()
 const selectedRange = ref<AnalyticsRange>()
 const appliedRange = ref<AnalyticsRange>()
 const rangeBusy = ref(false)
-const aiDetailsOpen = ref(false)
-const markerDetailsOpen = ref(false)
 const sessionEnded = computed(() => selectedSession.value?.id === selectedId.value && Boolean(selectedSession.value?.endedAtUtc))
 const {
   timeline,
@@ -172,17 +149,6 @@ const {
   error: timelineError,
   refresh: refreshTimeline
 } = useSessionTimeline(selectedId, () => Boolean(selectedId.value && fullAnalytics.value), () => !sessionEnded.value)
-const {
-  status: aiStatus, loading: aiLoading, busy: aiBusy, error: aiError, showPartial: showPartialAi,
-  canGenerate: canGenerateAi, canStart: canStartAi, canCancel: canCancelAi, hasResult: hasAiResult,
-  hasBothResults: hasBothAiResults, result: aiResult, resultStale: aiResultStale, topics,
-  refresh: refreshAi, generate: startAi, cancel: cancelAi,
-} = useAiAnalysis(selectedId, sessionEnded)
-const {
-  status: markerStatus, loading: markerLoading, busy: markerBusy, error: markerError,
-  canGenerate: canGenerateMarkers, canStart: canStartMarkers, canCancel: canCancelMarkers,
-  refresh: refreshMarkers, generate: startMarkers, cancel: cancelMarkers,
-} = useAiLiveMarkers(selectedId, sessionEnded)
 const durationMs = ref(0)
 const busy = ref(false)
 const waitingForReport = computed(() => !analytics.value && (busy.value || sessionLoading.value))
@@ -221,7 +187,6 @@ let controlsObserver: ResizeObserver | undefined
 const sections = computed<AnalyticsSection[]>(() => [
   {id: 'analytics-overview', title: t('views.analytics.overview')},
   {id: 'analytics-relationships', title: t('replay.title')},
-  {id: 'analytics-ai', title: t('replay.aiTitle')},
   {id: 'analytics-sources', title: t('views.analytics.amountSources')},
   {id: 'analytics-activity', title: t('views.analytics.activityTitle')},
   {id: 'analytics-distribution', title: t('views.analytics.distributions')},
@@ -259,20 +224,6 @@ const distribution = computed(() => analytics.value ? [
   {label: t('views.common.redPocket'), count: analytics.value.redPocketCount, color: 'error'},
 ] : [])
 const maxCount = computed(() => Math.max(1, ...distribution.value.map(item => item.count)))
-
-function generateAi(): void {
-  if (canStartAi.value) {
-    aiDetailsOpen.value = true
-    void startAi()
-  }
-}
-
-function generateMarkers(): void {
-  if (canStartMarkers.value) {
-    markerDetailsOpen.value = true
-    void startMarkers()
-  }
-}
 
 function selectRange(value: AnalyticsRange | undefined): void {
   const next = value ? clampAnalyticsRange(value.fromMs, value.toMs, durationMs.value) : undefined
@@ -425,8 +376,6 @@ watch(selectedId, id => {
   fullAnalytics.value = analytics.value = undefined
   selectedSession.value = undefined
   durationMs.value = 0
-  aiDetailsOpen.value = false
-  markerDetailsOpen.value = false
   if (id) {
     refreshSession()
   }

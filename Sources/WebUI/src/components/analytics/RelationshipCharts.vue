@@ -53,7 +53,6 @@ const props = defineProps<{
   durationMs: number;
   sessionId: string;
   range?: AnalyticsRange;
-  topics?: { title: string; startMs: number; endMs: number }[]
 }>()
 const emit = defineEmits<{ range: [value: AnalyticsRange | undefined] }>()
 const {t} = useI18n()
@@ -124,12 +123,6 @@ const timelineOption = computed<EChartsCoreOption>(() => ({
         data: [{xAxis: selectedPoint.value}],
         lineStyle: {color: '#9e96dd', type: 'dashed'},
         label: {show: false}
-      },
-      markArea: {
-        silent: true,
-        itemStyle: {color: '#a092df12'},
-        label: {show: false},
-        data: (props.topics ?? []).map(topic => [{name: topic.title, xAxis: topic.startMs}, {xAxis: topic.endMs}])
       }
     },
     {

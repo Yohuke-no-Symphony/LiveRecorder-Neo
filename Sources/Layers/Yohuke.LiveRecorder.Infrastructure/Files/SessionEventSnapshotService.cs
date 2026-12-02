@@ -105,7 +105,7 @@ public sealed class SessionEventSnapshotService(EventArchiveReader reader) : IDi
                 ? (EmptyHash, baseline?.Length == 0 ? EmptyHash : null)
                 : await HashAsync(archive, length, baseline?.Length, cancellationToken);
             canResume &= baseline is not null && baseline.Length <= length && baseline.Hash == prefixHash;
-            var prefix = detail.Session.EventSources.Count == 0 ? 0 : checked((index + 1) * SessionEventReader.SOURCE_SEQUENCE_STRIDE);
+            var prefix = SessionEventReader.SequencePrefix(detail.Session, index);
             sources.Add(new(directory, projection, prefix, new(length, hash)));
         }
         var positions = sources.Select(source => source.Position).ToArray();

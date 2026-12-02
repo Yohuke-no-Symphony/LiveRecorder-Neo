@@ -10,6 +10,8 @@
   <ItemGroup>
     <ProjectReference Include="../Yohuke.LiveRecorder.Worker.Common/Yohuke.LiveRecorder.Worker.Common.csproj" />
     <ProjectReference Include="../../Modules/Yohuke.LiveRecorder.Agent/Yohuke.LiveRecorder.Agent.csproj" />
+    <ProjectReference Include="../../Modules/Yohuke.LiveRecorder.AI/Yohuke.LiveRecorder.AI.csproj" />
+    <InternalsVisibleTo Include="Yohuke.LiveRecorder.Agent.Worker.Tests" />
     <InternalsVisibleTo Include="Yohuke.LiveRecorder.Http.Tests" />
   </ItemGroup>
   <ItemGroup>

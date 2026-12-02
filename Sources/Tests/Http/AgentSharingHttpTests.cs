@@ -31,7 +31,12 @@ public sealed class AgentSharingHttpTests
         await users.UpdateOneAsync(u => u.Id == account.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, permissions));
         using var viewer = site.NewBrowser();
         await viewer.LoginAsync(account.Email, HttpServerFixture.USER_PASSWORD);
-        var chat = await Json(site.Admin, HttpMethod.Post, "/api/agent/conversations", new { title = "归档" });
+        var senderPresets = await Json(site.Admin, HttpMethod.Post, "/api/agent/presets", new { name = "sender-preset-name", text = "sender-private-prompt" });
+        var senderPresetId = senderPresets["items"]![0]!["id"]!.ToString();
+        var receiverPresets = await Json(viewer, HttpMethod.Post, "/api/agent/presets", new { name = "接收者", text = "recipient-private-prompt" });
+        var recipientPresetId = receiverPresets["items"]![0]!["id"]!.ToString();
+        await Ok(viewer, HttpMethod.Put, "/api/agent/presets/selection", new { presetId = recipientPresetId });
+        var chat = await Json(site.Admin, HttpMethod.Post, "/api/agent/conversations", new { title = "归档", presetId = senderPresetId });
         var id = chat["id"]!.ToString();
         var conversations = site.Context.Collection<AgentConversation>("agent_conversations");
         var original = await conversations.Find(c => c.Id == id).SingleAsync();
@@ -45,7 +50,7 @@ public sealed class AgentSharingHttpTests
             ScopeTracked = true, RequiredPermissions = [PermissionIds.VIEW_ANALYTICS], SourceSessionIds = [session.Id],
             ConversationId = id, OwnerId = original.OwnerId, Question = "观众", Draft = "有 42 位观众",
             Guidance = ["只看昨天"], GuidanceOffsets = [0], GuidanceActivityCounts = [1],
-            LegacyJson = "raw-private-transcript", State = "Completed",
+            LegacyJson = "raw-private-transcript", State = "Completed", SystemPromptSnapshot = "sender-private-prompt", PromptPresetId = senderPresetId,
             Activities = [new AgentActivity { Name = "read_statistics", Arguments = "private-tool-args", Output = "private-tool-output", State = "Completed" }]
         };
         var turns = site.Context.Collection<AgentTurn>("agent_turns");
@@ -73,6 +78,9 @@ public sealed class AgentSharingHttpTests
         Assert.Equal(1, page["turns"]![0]!["guidanceActivityCounts"]![0]!.GetValue<int>());
         Assert.DoesNotContain("private-tool", page.ToJsonString());
         Assert.DoesNotContain("raw-private-transcript", page.ToJsonString());
+        Assert.DoesNotContain("sender-private-prompt", page.ToJsonString());
+        Assert.DoesNotContain("sender-preset-name", page.ToJsonString());
+        Assert.DoesNotContain(senderPresetId, page.ToJsonString());
         var download = shareUrl + "/artifacts/" + html.Id;
         using var sharedHtml = await viewer.Client.GetAsync(download);
         Assert.Equal("attachment", sharedHtml.Content.Headers.ContentDisposition?.DispositionType);
@@ -96,6 +104,10 @@ public sealed class AgentSharingHttpTests
         var copied = (await viewer.Client.GetFromJsonAsync<JsonObject>(forkUrl))!;
         Assert.Equal("有 42 位观众", Assert.Single(copied["turns"]!.AsArray())!["draft"]!.ToString());
         Assert.Null(copied["conversation"]!["parentId"]);
+        Assert.Equal(recipientPresetId, copied["conversation"]!["presetId"]!.ToString());
+        var copy = await turns.Find(t => t.ConversationId == fork["id"]!.ToString() && t.SharedCopy).SingleAsync();
+        Assert.Null(copy.SystemPromptSnapshot);
+        Assert.Null(copy.PromptPresetId);
         Assert.Equal(1, copied["turns"]![0]!["guidanceActivityCounts"]![0]!.GetValue<int>());
         var copiedFiles = copied["artifacts"]!.AsArray();
         var copiedFile = copiedFiles.Single(f => f!["name"]!.ToString() == file.Name)!;
@@ -119,6 +131,8 @@ public sealed class AgentSharingHttpTests
             var request = (await ctx.Request.ReadFromJsonAsync<JsonObject>())!;
             var history = request["messages"]!.ToJsonString();
             Assert.DoesNotContain("private-tool", history);
+            Assert.DoesNotContain("sender-private-prompt", history);
+            Assert.Equal(AgentSystemPrompt.DEFAULT + "\n\nrecipient-private-prompt", request["messages"]![0]!["content"]!.ToString());
             if (Interlocked.Increment(ref rounds) == 1)
             {
                 Assert.Contains("shared/" + html.Sha256, history);
@@ -135,6 +149,7 @@ public sealed class AgentSharingHttpTests
         var follow = await Json(viewer, HttpMethod.Post, forkUrl + "/turns", new { clientId = "next", question = "读取这份 HTML 报告。" });
         var worker = await Json(site.Admin, HttpMethod.Post, "/api/transcoding/workers", new { name = "receiver-worker", kind = "Agent" });
         using var api = new HttpClient { BaseAddress = new Uri(site.Address, "/api/agent-worker/") };
+        api.DefaultRequestHeaders.Add("X-Agent-Execution-Version", "2");
         api.DefaultRequestHeaders.Add("X-Worker-Id", worker["worker"]!["id"]!.ToString());
         api.DefaultRequestHeaders.Add("X-Worker-Secret", worker["secret"]!.ToString());
         using var poll = await api.PostAsync("poll", null);

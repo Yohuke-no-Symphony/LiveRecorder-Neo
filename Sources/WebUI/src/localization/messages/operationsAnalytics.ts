@@ -127,7 +127,7 @@ export const operationsAnalyticsZh = {
     empty: '暂无历史分析',
     deleteItem: '删除 {range} 的分析',
     deleteTitle: '删除历史分析',
-    deleteDescription: '将删除这份分析快照和关联的 AI 偏好结果。',
+    deleteDescription: '将删除这份运营分析快照。',
     delete: '删除分析',
     deleteFailed: '删除历史分析失败',
     states: {
@@ -416,7 +416,7 @@ export const operationsAnalyticsEn: MessageSchema<typeof operationsAnalyticsZh> 
     empty: 'No saved analyses yet',
     deleteItem: 'Delete analysis for {range}',
     deleteTitle: 'Delete saved analysis',
-    deleteDescription: 'This removes the saved report and its associated AI preference results.',
+    deleteDescription: 'This deletes the saved operations report.',
     delete: 'Delete analysis',
     deleteFailed: 'Could not delete the saved analysis',
     states: {
@@ -705,7 +705,7 @@ export const operationsAnalyticsJa: MessageSchema<typeof operationsAnalyticsZh> 
     empty: '保存された分析はありません',
     deleteItem: '{range} の分析を削除',
     deleteTitle: '分析履歴を削除',
-    deleteDescription: 'この分析のスナップショットと関連する AI 嗜好分析の結果を削除します。',
+    deleteDescription: '保存した配信運営レポートを削除します。',
     delete: '分析を削除',
     deleteFailed: '分析履歴を削除できませんでした',
     states: {

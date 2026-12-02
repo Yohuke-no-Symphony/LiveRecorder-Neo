@@ -44,7 +44,7 @@ public sealed class TranscodingCoordinator(TranscodeWorkerService workers, Trans
         }
         if (worker.Kind == "Agent")
         {
-            return await workers.AgentHeartbeatAsync(workerId, heartbeat, cancellationToken, null, null);
+            return await AgentHeartbeatAsync(workerId, heartbeat, null, null, cancellationToken);
         }
         if (worker.Kind == "Recording")
         {
@@ -66,7 +66,7 @@ public sealed class TranscodingCoordinator(TranscodeWorkerService workers, Trans
         }
         if (worker.Kind == "Agent")
         {
-            return await workers.AgentHeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent);
+            return await AgentHeartbeatAsync(workerId, heartbeat, expectedHash, connectionIsCurrent, cancellationToken);
         }
         if (worker.Kind == "Recording")
         {
@@ -79,15 +79,24 @@ public sealed class TranscodingCoordinator(TranscodeWorkerService workers, Trans
     private async Task<WorkerState> AnalyticsHeartbeatAsync(string workerId, WorkerHeartbeat heartbeat, string? expectedHash,
         Func<bool>? connectionIsCurrent, CancellationToken cancellationToken)
     {
-        if (heartbeat.Capabilities?.AiExecutionVersion is not > 0)
+        var state = await RequireAnalytics().HeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent);
+        if (heartbeat.RecoveryRequests.Count == 0 || ai is null)
         {
-            return await RequireAnalytics().HeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent);
+            return state;
         }
-        var scheduler = RequireAi();
-        var occupied = await scheduler.ActiveCountAsync(workerId, cancellationToken);
-        var analyticsState = await RequireAnalytics().HeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent, occupied);
-        var aiState = await scheduler.HeartbeatAsync(workerId, heartbeat with { Jobs = heartbeat.AiJobs }, cancellationToken, expectedHash, connectionIsCurrent, heartbeatRecorded: true);
-        return analyticsState with { AiAssignments = aiState.AiAssignments, AiLeases = aiState.Leases, RecoveryResults = aiState.RecoveryResults };
+        state.RecoveryResults.AddRange(await ai.RecoverLegacyMarkersAsync(workerId, heartbeat, expectedHash, connectionIsCurrent, cancellationToken));
+        return state;
+    }
+
+    private async Task<WorkerState> AgentHeartbeatAsync(string workerId, WorkerHeartbeat heartbeat, string? expectedHash,
+        Func<bool>? connectionIsCurrent, CancellationToken cancellationToken)
+    {
+        if (heartbeat.Capabilities?.AiExecutionVersion is not > 0 || ai is null)
+        {
+            return await workers.AgentHeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent);
+        }
+        var state = await ai.HeartbeatAsync(workerId, heartbeat with { Jobs = heartbeat.AiJobs }, cancellationToken, expectedHash, connectionIsCurrent);
+        return state with { AiLeases = state.Leases, Leases = [] };
     }
 
     /// <summary>持久化独立日志批次，完成发布后返回精确确认。</summary>
@@ -130,7 +139,6 @@ public sealed class TranscodingCoordinator(TranscodeWorkerService workers, Trans
     /// <summary>按当前场次引用重新授权成品文件。</summary>
     public Task<RenditionAsset> ResolveRenditionAssetAsync(string sessionId, string segmentId, string renditionId, string fileName, CancellationToken cancellationToken = default) => catalog.ResolveAsync(sessionId, segmentId, renditionId, fileName, cancellationToken);
 
-    private AiJobScheduler RequireAi() => ai ?? throw new InfrastructureException("AI Worker coordination is unavailable.", 503);
 
     private OperationsAnalyticsScheduler RequireAnalytics() =>
         analytics ?? throw new InfrastructureException("Analytics Worker coordination is unavailable.", 503);

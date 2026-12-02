@@ -11,10 +11,10 @@ using Xunit;
 using Yohuke.LiveRecorder.AI.Contracts;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Application;
-using Yohuke.LiveRecorder.Application.AI;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
+using Yohuke.LiveRecorder.Infrastructure.Agent;
 using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
 
@@ -34,7 +34,7 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
         var user = await fixture.CreateUserAsync("operations-history@example.test");
         using var grant = await fixture.Admin.SendAsync(HttpMethod.Put, $"/api/admin/users/{user.Id}/permissions",
-            new[] { PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS, PermissionIds.GENERATE_ANALYTICS });
+            new[] { PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS });
         Assert.Equal(HttpStatusCode.OK, grant.StatusCode);
         var owner = fixture.NewBrowser();
         await owner.LoginAsync(user.Email, HttpServerFixture.USER_PASSWORD);
@@ -93,9 +93,9 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         using var deniedRanking = await fixture.Admin.Client.GetAsync(rankingPath);
         Assert.Equal(HttpStatusCode.NotFound, deniedRanking.StatusCode);
         using var aiStatus = await owner.SendAsync(HttpMethod.Post, path + "/ai/status", new { });
-        Assert.Equal(HttpStatusCode.Conflict, aiStatus.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, aiStatus.StatusCode);
         using var staleGenerate = await owner.SendAsync(HttpMethod.Post, path + "/ai", new { });
-        Assert.Equal(HttpStatusCode.Conflict, staleGenerate.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, staleGenerate.StatusCode);
 
         var aiJobs = fixture.Context.Collection<AiAnalysisJob>("ai_analysis_jobs");
         var aiJob = new AiAnalysisJob { OperationsReportId = snapshot.Id, OwnerId = user.Id, Purpose = AiJobPurposes.AUDIENCE_PREFERENCES };
@@ -108,15 +108,15 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         await aiJobs.UpdateOneAsync(value => value.Id == aiJob.Id, Builders<AiAnalysisJob>.Update.Set(value => value.State, "Completed")
             .Set(value => value.Result.AudiencePreferences, new AiAudiencePreferencesResult { Overview = "已保存的偏好结论" }));
         using var historicalAi = await owner.SendAsync(HttpMethod.Post, path + "/ai/status?snapshot=true", new { });
-        Assert.Equal("已保存的偏好结论", (await historicalAi.Content.ReadFromJsonAsync<AiAudiencePreferencesStatus>())?.Result?.Overview);
+        Assert.Equal(HttpStatusCode.NotFound, historicalAi.StatusCode);
         var legacyPersonalAi = new AiAnalysisJob
         {
             OperationsReportId = snapshot.Id, OwnerId = user.Id, Purpose = AiJobPurposes.AUDIENCE_PREFERENCES,
             AudienceUid = "42", State = "Completed", Result = new() { AudiencePreferences = new() { Overview = "旧版个人结果" } }
         };
         await aiJobs.InsertOneAsync(legacyPersonalAi);
-        var personalResult = await owner.Client.GetFromJsonAsync<AiAudiencePreferencesStatus>(path + "/ai/" + legacyPersonalAi.Id + "?snapshot=true");
-        Assert.Equal("旧版个人结果", personalResult?.Result?.Overview);
+        using var personalResult = await owner.Client.GetAsync(path + "/ai/" + legacyPersonalAi.Id + "?snapshot=true");
+        Assert.Equal(HttpStatusCode.NotFound, personalResult.StatusCode);
         using var deniedAi = await fixture.Admin.Client.GetAsync(path + "/ai/" + aiJob.Id + "?snapshot=true");
         Assert.Equal(HttpStatusCode.NotFound, deniedAi.StatusCode);
         var contextDirectory = Path.Combine(fixture.DataDirectory, "ai", "contexts", aiJob.Id);
@@ -185,19 +185,24 @@ public sealed class OperationsAnalyticsHistoryHttpTests
             new() { Kind = "SuperChat", Sequence = 1, EventId = "first", OffsetMs = 1000, UserId = "42", Amount = 30, PriceSource = "ProtocolPaid" },
             new() { Kind = "SuperChat", Sequence = 2, EventId = "second", OffsetMs = 2000, UserId = "42", Amount = 5, PriceSource = "ProtocolPaid", UserName = "归档观众" }
         };
-        await File.WriteAllLinesAsync(archivePath, archivedEvents.Select(item => JsonSerializer.Serialize(item, JsonFiles.Options)));
+        var messages = Enumerable.Range(0, 40).Select(i => new RecordedEventEnvelope
+        {
+            Kind = "Danmu", Sequence = i + 3, EventId = "window-" + i, OffsetMs = 2500 + i * 20,
+            UserId = "42", UserName = "归档观众", Text = "归档消息 " + i
+        });
+        await File.WriteAllLinesAsync(archivePath, archivedEvents.Concat(messages).Select(item => JsonSerializer.Serialize(item, JsonFiles.Options)));
         await fixture.App.Services.GetRequiredService<OperationsAnalyticsScheduler>().ReconcileSessionAsync(session.Id);
         var jobs = fixture.Context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION);
         var index = await jobs.Find(job => job.Id == session.Id).SingleAsync();
 
-        async Task<string> SaveSnapshotAsync(DateTime rangeEnd)
+        async Task<string> SaveSnapshotAsync(DateTime rangeEnd, string? uid = null)
         {
-            var job = Job(ownerId, query, "Completed", DateTime.UtcNow);
+            var job = Job(ownerId, query with { Uid = uid }, "Completed", DateTime.UtcNow);
             job.ReportTimeZone = settings.TimeZone;
             var directory = await WriteSnapshotAsync(fixture, job, start.AddSeconds(1), OperationsAnalyticsReport.CURRENT_SCHEMA_VERSION);
             await JsonFiles.WriteAsync(Path.Combine(directory, "input.json"), new OperationsAnalyticsReportInput
             {
-                ReportId = job.Id, Fingerprint = job.Fingerprint, TimeZone = settings.TimeZone, Query = query,
+                ReportId = job.Id, Fingerprint = job.Fingerprint, TimeZone = settings.TimeZone, Query = job.ReportQuery!,
                 FromUtc = fromUtc, ToUtc = rangeEnd,
                 Sources = [new() { Id = "0", SessionId = session.Id, Fingerprint = index.Fingerprint, StartedAtUtc = start }]
             });
@@ -208,6 +213,24 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         var current = await SaveSnapshotAsync(toUtc);
         var partial = await SaveSnapshotAsync(start.AddSeconds(2));
         var changed = await SaveSnapshotAsync(toUtc);
+        var targetedId = (await SaveSnapshotAsync(toUtc, "42")).Split('/')[^1];
+        var tools = fixture.App.Services.GetRequiredService<AgentDataTools>();
+        var cutoff = DateTime.UtcNow;
+        var sourceList = await tools.ReadAsync(ownerId, "read_report", new() { ["reportId"] = targetedId, ["section"] = "sources" }, cutoff, default);
+        var source = Assert.Single(sourceList["data"]!["items"]!.AsArray())!;
+        Assert.Equal(session.Id, source["sessionId"]!.GetValue<string>());
+        var args = new JsonObject { ["reportId"] = targetedId, ["section"] = "events", ["sourceId"] = source["sourceId"]!.ToString(),
+            ["kind"] = "Danmu", ["query"] = "归档消息" };
+        var firstEvidence = (await tools.ReadAsync(ownerId, "read_report", args, cutoff, default))["data"]!;
+        Assert.Equal(32, firstEvidence["items"]!.AsArray().Count);
+        args["cursor"] = firstEvidence["nextCursor"]!.GetValue<int>();
+        var lastEvidence = (await tools.ReadAsync(ownerId, "read_report", args, cutoff, default))["data"]!;
+        Assert.Equal(8, lastEvidence["items"]!.AsArray().Count);
+        Assert.Null(lastEvidence["nextCursor"]);
+        Assert.Equal(firstEvidence["revision"]!.ToString(), lastEvidence["revision"]!.ToString());
+        args["uid"] = "99";
+        Assert.Equal(400, (await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(ownerId, "read_report", args, cutoff, default))).StatusCode);
+        args.Remove("uid");
         var live = (await fixture.Admin.Client.GetFromJsonAsync<AnalyticsReport>($"/api/sessions/{session.Id}/analytics?toMs=4000"))!;
         var name = Assert.Single(live.TopUsers).UserName;
         Assert.Equal("归档观众", name);
@@ -222,9 +245,103 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         Assert.Null(Assert.Single(bounded.Items).UserName);
 
         await File.AppendAllTextAsync(archivePath, "\n");
+        var sourceChanged = await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(ownerId, "read_report", args, cutoff, default));
+        Assert.Equal(409, sourceChanged.StatusCode);
         var stale = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsRankingPage>(changed + "/users?snapshot=true"))!;
         Assert.Null(Assert.Single(stale.Items).UserName);
 
+    }
+
+    [MongoHttpFact]
+    public async Task AgentFollowsApprovedReportThroughStatusAndPrivatePublishedPages()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        var user = await fixture.CreateUserAsync("agent-report@example.test");
+        var outsider = await fixture.CreateUserAsync("agent-other@example.test");
+        var accounts = fixture.Context.Collection<UserAccount>("users");
+        var rights = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS]);
+        await accounts.UpdateManyAsync(u => u.Id == user.Id || u.Id == outsider.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, rights));
+        var streamer = new Streamer { RoomId = 123, Name = "月光电台", IsMonitored = true };
+        await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(streamer);
+        var session = new BroadcastSession { StreamerId = streamer.Id, RoomId = 123, DirectoryPath = "agent-report-source" };
+        var sessions = fixture.Context.Collection<BroadcastSession>("sessions");
+        await sessions.InsertOneAsync(session);
+        var tools = fixture.App.Services.GetRequiredService<AgentDataTools>();
+        var turn = new AgentTurn { OwnerId = user.Id, ConversationId = "testing-report" };
+        var create = new JsonObject { ["roomIds"] = new JsonArray("123"), ["startDate"] = "2026-11-29", ["endDate"] = "2026-11-30" };
+        var saved = await tools.ExecuteApprovedAsync(user.Id, "one-approval", "create_report", create, default);
+        var repeated = await tools.ExecuteApprovedAsync(user.Id, "one-approval", "create_report", create, default);
+        var id = saved["reportId"]!.GetValue<string>();
+        Assert.Equal(id, repeated["reportId"]!.GetValue<string>());
+        var pageUrl = "/operations-analytics?report=" + id;
+        Assert.Equal(pageUrl, saved["url"]!.ToString());
+        Assert.Equal("月光电台", saved["title"]!.ToString());
+        var afterTurn = turn.CreatedAtUtc.AddSeconds(-2);
+        turn.CreatedAtUtc = afterTurn;
+        turn.Activities.Add(new AgentActivity { Id = "confirmed", Name = "create_report", State = "Completed", Output = saved.ToJsonString() });
+        await fixture.Context.Collection<AgentTurn>("agent_turns").InsertOneAsync(turn);
+        Task<JsonNode> Read(string name, JsonObject body, string? requester = null, string? turnId = null, DateTime? asOf = null) =>
+            tools.ReadAsync(requester ?? user.Id, name, body, asOf ?? afterTurn, default, turnId);
+        var key = new JsonObject { ["reportId"] = id };
+        Assert.Empty((await Read("list_reports", new()))["items"]!.AsArray());
+        Assert.Equal(pageUrl, Assert.Single((await Read("list_reports", new() { ["type"] = "room" }, asOf: DateTime.UtcNow))["items"]!.AsArray())!["url"]!.ToString());
+        Assert.Equal(404, (await Assert.ThrowsAsync<InfrastructureException>(() => Read("read_report_status", key))).StatusCode);
+        Assert.Equal(404, (await Assert.ThrowsAsync<InfrastructureException>(() => Read("read_report_status", key, outsider.Id, turn.Id))).StatusCode);
+        var pending = await Read("read_report_status", key, turnId: turn.Id);
+        Assert.False(pending["snapshotAvailable"]!.GetValue<bool>());
+        Assert.Equal(pageUrl, pending["url"]!.ToString());
+        var jobs = fixture.Context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION);
+        var job = await jobs.Find(j => j.Id == id).SingleAsync();
+        job.Fingerprint = "published";
+        job.State = "Completed";
+        job.FinishedAtUtc = DateTime.UtcNow;
+        var directory = await WriteSnapshotAsync(fixture, job);
+        var input = new OperationsAnalyticsReportInput { ReportId = id, Query = job.ReportQuery!, Fingerprint = job.Fingerprint,
+            TimeZone = "UTC", Sources = [new() { SessionId = session.Id }] };
+        await JsonFiles.WriteAsync(Path.Combine(directory, "input.json"), input, default);
+        await jobs.ReplaceOneAsync(j => j.Id == id, job);
+        Assert.True((await Read("read_report_status", key, turnId: turn.Id))["snapshotAvailable"]!.GetValue<bool>());
+        var lookup = await Read("read_report", new() { ["reportId"] = id, ["uid"] = "42" }, turnId: turn.Id);
+        Assert.Equal("42", lookup["data"]!["uid"]!.GetValue<string>());
+        Assert.Equal(pageUrl, lookup["url"]!.ToString());
+        var rank = await Read("read_report", new() { ["reportId"] = id, ["section"] = "users", ["rankBy"] = "Revenue" }, turnId: turn.Id);
+        Assert.Equal("42", Assert.Single(rank["data"]!["items"]!.AsArray())!["uid"]!.GetValue<string>());
+        var combination = await Read("read_report", new() { ["reportId"] = id, ["section"] = "combinations" }, turnId: turn.Id);
+        Assert.Equal(1, combination["data"]!["total"]!.GetValue<int>());
+        var next = await Read("read_report", new() { ["reportId"] = id, ["section"] = "combinations", ["page"] = 2 }, turnId: turn.Id);
+        Assert.Empty(next["data"]!["items"]!.AsArray());
+        Assert.Null(next["data"]!["nextPage"]);
+        Assert.Equal(404, (await Assert.ThrowsAsync<InfrastructureException>(() => Read("read_report", key))).StatusCode);
+        var chat = new AgentConversation { Id = turn.ConversationId, OwnerId = user.Id };
+        await fixture.Context.Collection<AgentConversation>("agent_conversations").InsertOneAsync(chat);
+        turn.State = "Completed";
+        turn.Draft = $"[月光电台运营报表]({pageUrl})";
+        turn.ScopeTracked = true;
+        turn.RequiredPermissions = AgentDataTools.PermissionsFor("read_report").ToArray();
+        turn.SourceSessionIds = [session.Id];
+        turn.Activities.Add(new AgentActivity { Name = "read_report", State = "Completed", Output = lookup.ToJsonString() });
+        await fixture.Context.Collection<AgentTurn>("agent_turns").ReplaceOneAsync(t => t.Id == turn.Id, turn);
+        using var owner = fixture.NewBrowser();
+        using var recipient = fixture.NewBrowser();
+        await owner.LoginAsync(user.Email, HttpServerFixture.USER_PASSWORD);
+        await recipient.LoginAsync(outsider.Email, HttpServerFixture.USER_PASSWORD);
+        using var share = await owner.SendAsync(HttpMethod.Post, $"/api/agent/conversations/{chat.Id}/share-links",
+            new { throughTurnId = turn.Id, allowUnprivilegedView = false, clientId = "report-share" });
+        share.EnsureSuccessStatusCode();
+        var token = (await share.Content.ReadFromJsonAsync<JsonObject>())!["token"]!.ToString();
+        var shared = (await recipient.Client.GetFromJsonAsync<JsonObject>("/api/agent/share-links/" + token))!;
+        var transcript = Assert.Single(shared["turns"]!.AsArray())!;
+        Assert.Equal(turn.Draft, transcript["draft"]!.ToString());
+        Assert.All(transcript["activities"]!.AsArray(), activity => Assert.Null(activity!["output"]));
+        Assert.Empty(shared["files"]!.AsArray());
+        using var ownPreview = await owner.Client.GetAsync($"{REPORTS}/{id}?snapshot=true");
+        ownPreview.EnsureSuccessStatusCode();
+        Assert.True(ownPreview.Headers.CacheControl?.NoStore);
+        using var privatePreview = await recipient.Client.GetAsync($"{REPORTS}/{id}?snapshot=true");
+        Assert.Equal(HttpStatusCode.NotFound, privatePreview.StatusCode);
+        await sessions.UpdateOneAsync(s => s.Id == session.Id, Builders<BroadcastSession>.Update.Set(s => s.IsHidden, true));
+        Assert.Equal(404, (await Assert.ThrowsAsync<InfrastructureException>(() => Read("read_report", key, turnId: turn.Id))).StatusCode);
     }
 
     private static OperationsAnalyticsJob Job(string ownerId, OperationsAnalyticsQuery query, string state, DateTime created) =>

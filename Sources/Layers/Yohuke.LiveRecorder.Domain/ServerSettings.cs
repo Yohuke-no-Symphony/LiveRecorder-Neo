@@ -40,6 +40,7 @@ public sealed class ServerSettings : Entity
     public string FfprobePath { get; set; } = "ffprobe";
     public SmtpSettings Smtp { get; set; } = new();
     public AiProviderCatalog? ModelProviders { get; set; }
+    public string AgentSystemPrompt { get; set; } = Domain.AgentSystemPrompt.DEFAULT;
     public AiSettings Ai { get; set; } = new();
     private AiSettings? agent;
     public AiSettings Agent { get => agent ??= Ai.Copy(); set => agent = value; }

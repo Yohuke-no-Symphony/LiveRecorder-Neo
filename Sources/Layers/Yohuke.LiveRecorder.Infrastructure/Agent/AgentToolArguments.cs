@@ -32,6 +32,20 @@ internal sealed class AgentToolArguments(string name, JsonObject arguments)
 
     internal string Required(string field) => Text(field) is { Length: > 0 } text ? text : throw Invalid();
 
+    internal int? Cursor()
+    {
+        if (arguments["cursor"] is null)
+        {
+            return null;
+        }
+        return arguments["cursor"] is JsonValue value && value.TryGetValue<int>(out var cursor) && cursor >= 0 ? cursor : throw Invalid();
+    }
+
+    internal bool HasAny(params string[] fields) => fields.Any(arguments.ContainsKey);
+
+    internal bool Flag(string field) => arguments[field] is null ? false :
+        arguments[field] is JsonValue value && value.TryGetValue<bool>(out var enabled) ? enabled : throw Invalid();
+
     internal int Page()
     {
         if (arguments["page"] is null)
@@ -54,6 +68,8 @@ internal sealed class AgentToolArguments(string name, JsonObject arguments)
 
     internal DateOnly Day(string field) =>
         DateOnly.TryParseExact(Required(field), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ? day : throw Invalid();
+
+    internal double? OptionalOffset(string field) => arguments[field] is null ? null : Offset(field);
 
     internal double Offset(string field) =>
         arguments[field] is JsonValue value && value.TryGetValue<double>(out var number) && double.IsFinite(number) && number >= 0

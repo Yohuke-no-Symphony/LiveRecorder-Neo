@@ -6,8 +6,8 @@ using System.Text.Json.Nodes;
 using MongoDB.Driver;
 using Xunit;
 using Yohuke.LiveRecorder.AI.Contracts;
-using Yohuke.LiveRecorder.Analytics.Worker;
-using Yohuke.LiveRecorder.Analytics.Worker.Storage;
+using Yohuke.LiveRecorder.Agent.Worker;
+using Yohuke.LiveRecorder.Agent.Worker.Storage;
 using Yohuke.LiveRecorder.Application.AI;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Files;
@@ -74,7 +74,7 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
             Assert.Equal(HttpStatusCode.OK, configured.StatusCode);
         }
         using var created = await Server.Admin.SendAsync(HttpMethod.Post, "/api/transcoding/workers",
-            new { name = "AI preparation regression", kind = "Analytics" });
+            new { name = "AI preparation regression", kind = "Agent" });
         Assert.Equal(HttpStatusCode.OK, created.StatusCode);
         var registration = (await created.Content.ReadFromJsonAsync<JsonObject>(lifetime.Token))!;
         Options = new()
@@ -86,7 +86,7 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
         NodeDirectory = Path.Combine(Server.DirectoryPath, "ai-node");
         var configuration = new WorkerConfiguration
         {
-            TempDirectory = NodeDirectory, MinimumFreeBytes = 0, MaxCacheBytes = 16L * 1024 * 1024,
+            PythonWorkDirectory = NodeDirectory, PythonExecutable = Environment.ProcessPath!, TempDirectory = NodeDirectory, MinimumFreeBytes = 0, MaxCacheBytes = 16L * 1024 * 1024,
             MaxConcurrentEncodes = 1
         };
         using (var configured = await Server.Admin.SendAsync(HttpMethod.Put, "/api/transcoding/workers/" + WorkerId,
@@ -94,7 +94,7 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
         {
             Assert.Equal(HttpStatusCode.OK, configured.StatusCode);
         }
-        settings = new(Path.Combine(Server.DirectoryPath, "ai-node-settings.json"), "Analytics");
+        settings = new(Path.Combine(Server.DirectoryPath, "ai-node-settings.json"), "Agent");
         await settings.SaveAsync(new() { Worker = Options, Configuration = configuration }, lifetime.Token);
     }
 
@@ -118,7 +118,7 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
                 await writer.WriteAsync(new() { OffsetMs = 1000, Text = "【准备阶段应先下载完整的固定证据】" });
             }
         }
-        using var queued = await Server.Admin.SendAsync(HttpMethod.Post, $"/api/sessions/{session.Id}/ai-analysis", new { force = false });
+        using var queued = await Server.Admin.SendAsync(HttpMethod.Post, $"/api/sessions/{session.Id}/ai-live-markers", new { force = false });
         Assert.Equal(HttpStatusCode.OK, queued.StatusCode);
         return (await queued.Content.ReadFromJsonAsync<AiAnalysisJobSummary>(lifetime.Token))!;
     }
@@ -141,7 +141,7 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
     internal void SeedBlockedCache()
     {
         var workspace = new AiWorkspace(settings!.Path, WorkerId, logs.Enqueue);
-        var configuration = WorkerConfigurationProjection.ToAnalytics(settings.Current.Configuration);
+        var configuration = WorkerConfigurationProjection.ToAnalytics(settings.Current.Configuration) with { TempDirectory = NodeDirectory };
         var root = workspace.RegisterRoot(NodeDirectory);
         var corruptDirectory = Path.Combine(root, "jobs", "corrupt");
         Directory.CreateDirectory(corruptDirectory);
@@ -195,8 +195,8 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
     internal void StartWorker(bool truncateSource = true)
     {
         truncateFirstSource = truncateSource;
-        running = Yohuke.LiveRecorder.Analytics.Worker.Hosting.AnalyticsApplication.RunBoundAsync(settings!, logs.Enqueue, lifetime.Token,
-            () => new AiWorkerTestHttpHandler(respond: RespondProviderAsync), () => new AiWorkerTestHttpHandler(observe: ObserveApiAsync));
+        running = new AgentWorkerRuntime(settings!, logs.Enqueue, () => new AiWorkerTestHttpHandler(respond: RespondProviderAsync),
+            () => new AiWorkerTestHttpHandler(observe: ObserveApiAsync)).RunAsync(lifetime.Token);
     }
 
     internal Task<AiAnalysisJob> ReadJobAsync(string jobId) => Server.Context.Collection<AiAnalysisJob>("ai_analysis_jobs")
@@ -242,9 +242,9 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
         }
     }
 
-    internal async Task<AiConnectionTestResult> TestConnectionAsync()
+    internal async Task<AiConnectionTestResult> TestConnectionAsync(string role = "ai")
     {
-        using var response = await Server.Admin.SendAsync(HttpMethod.Post, "/api/settings/ai/test", AiSettings);
+        using var response = await Server.Admin.SendAsync(HttpMethod.Post, $"/api/settings/{role}/test", AiSettings);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<AiConnectionTestResult>(lifetime.Token))!;
     }
@@ -274,7 +274,21 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
 
     private async Task<HttpResponseMessage> RespondProviderAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        ProviderRequests.Enqueue((await request.Content!.ReadFromJsonAsync<JsonObject>(cancellationToken))!);
+        var payload = (await request.Content!.ReadFromJsonAsync<JsonObject>(cancellationToken))!;
+        ProviderRequests.Enqueue(payload);
+        var name = "connection_test";
+        var arguments = "{}";
+        if (payload["tools"]!.AsArray().Any(tool => tool?["function"]?["name"]?.GetValue<string>() == "submit_live_markers"))
+        {
+            var prompt = JsonNode.Parse(payload["messages"]![1]!["content"]!.GetValue<string>())!;
+            var evidence = prompt["uniformlySampledEvidence"]!.AsArray().Select(item => item!["id"]!.GetValue<string>()).ToArray();
+            name = "submit_live_markers";
+            arguments = JsonSerializer.Serialize(new
+            {
+                overview = "已核对场次证据。", complete = true, reviewedEvidenceIds = evidence,
+                markers = new[] { new { id = "opening", message = "观众参与开场讨论", anchorEvidenceId = evidence[0], evidenceIds = evidence } }
+            });
+        }
         return new(HttpStatusCode.OK)
         {
             Content = JsonContent.Create(new
@@ -288,7 +302,7 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
                             role = "assistant",
                             tool_calls = new[]
                             {
-                                new { id = "connection-test", type = "function", function = new { name = "connection_test", arguments = "{}" } }
+                                new { id = "connection-test", type = "function", function = new { name, arguments } }
                             }
                         },
                         finish_reason = "tool_calls"

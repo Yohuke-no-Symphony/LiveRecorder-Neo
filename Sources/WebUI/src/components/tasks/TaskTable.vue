@@ -114,35 +114,26 @@ const recordingUrl = (task: TaskSummary) => `/sessions/${encodeURIComponent(task
 
 function actions(task: TaskSummary): TaskAction[] {
   const result: TaskAction[] = []
-  const question = task.type === 'OperationsQuestionAnswer'
-  const operationsReportId = task.type === 'BuildReport' ? task.id : task.operationsReportId
-  if (!question && task.canViewResults && auth.canViewOperationsAnalytics && operationsReportId) {
-    const reportQuery = new URLSearchParams({report: operationsReportId})
-    if (task.type === 'AudiencePreferences') {
-      reportQuery.set('aiJob', task.id)
-    }
+  if (task.type === 'BuildReport' && task.canViewResults && auth.canViewOperationsAnalytics) {
     result.push({
-      key: 'results', label: t('taskHistory.viewAnalysis'),
-      icon: 'mdi-chart-box-outline', external: true,
-      href: '/operations-analytics?' + reportQuery.toString()
+      key: 'results', label: t('taskHistory.viewAnalysis'), icon: 'mdi-chart-box-outline', external: true,
+      href: '/operations-analytics?' + new URLSearchParams({report: task.id}).toString()
     })
-  } else if (task.canViewResults && task.kind === 'ai' && task.type !== 'AudiencePreferences' && !question) {
-    const markers = task.type === 'LiveMarkers'
+  } else if (task.type === 'LiveMarkers' && task.canViewResults && auth.canViewRecordings) {
     result.push({
-      key: 'results', label: t(markers ? 'taskHistory.viewMarkers' : 'taskHistory.viewAnalysis'),
-      icon: markers ? 'mdi-format-list-bulleted' : 'mdi-chart-box-outline', external: true,
-      href: markers ? `${recordingUrl(task)}?panel=markers${task.liveMarkerFileId ? `&liveMarkerFileId=${encodeURIComponent(task.liveMarkerFileId)}` : ''}`
-        : `/analytics?sessionId=${encodeURIComponent(task.sessionId)}`
+      key: 'results', label: t('taskHistory.viewMarkers'), icon: 'mdi-format-list-bulleted', external: true,
+      href: `${recordingUrl(task)}?panel=markers${task.liveMarkerFileId ? `&liveMarkerFileId=${encodeURIComponent(task.liveMarkerFileId)}` : ''}`
     })
   }
-  if (task.canCancel) {
+  const retired = task.kind === 'ai' && task.type !== 'LiveMarkers'
+  if (task.canCancel && !retired) {
     result.push({
       key: 'cancel',
       label: t(task.cancelRequested ? 'taskHistory.cancelling' : 'taskHistory.cancel'),
       icon: 'mdi-close'
     })
   }
-  if (task.canRetry) {
+  if (task.canRetry && !retired) {
     result.push({key: 'retry', label: t('taskHistory.retry'), icon: 'mdi-refresh', color: 'primary'})
   }
   if (task.type === 'Merge' && task.state === 'Completed' && auth.canDownloadRecordings) {

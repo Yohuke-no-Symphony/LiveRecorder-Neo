@@ -8,6 +8,7 @@
     <div class="agent-input-actions">
       <button type="button" class="agent-mention-trigger" :title="t('agentChat.mentionCandidates')" :aria-label="t('agentChat.mentionCandidates')"
               :disabled="!canCompose || !canMentionRecordings || !!action" @mousedown.prevent @click="editor?.insertMention()"><v-icon icon="mdi-at" size="19"/></button>
+      <slot name="preset"/>
       <span class="agent-input-space"/>
       <AgentModelPicker v-model:model="model" v-model:provider-id="providerId" v-model:reasoning-effort="reasoningEffort"
         :models="models" :default-model="defaultModel" :providers="providers" :default-provider-id="defaultProviderId"
@@ -34,7 +35,7 @@ import AgentModelPicker from './AgentModelPicker.vue'
 
 const props = withDefaults(defineProps<{label: string; sendLabel: string; models?: string[]; defaultModel?: string; providers?: AgentModelProvider[]
   defaultProviderId?: string; defaultReasoningEffort?: string; mentionScope?: string; canCompose: boolean; canCancel: boolean;
-  canMentionRecordings?: boolean; canMentionUsers?: boolean; action?: 'send' | 'cancel'}>(), {canMentionRecordings:true, canMentionUsers:true})
+  canMentionRecordings?: boolean; canMentionOperations?: boolean; action?: 'send' | 'cancel'}>(), {canMentionRecordings:true, canMentionOperations:true})
 const emit = defineEmits<{submit: []; cancel: []}>()
 const input = defineModel<string>({required:true})
 const mentions = defineModel<AgentMention[]>('mentions', {required:true})
@@ -52,7 +53,7 @@ const items = shallowRef<AgentMentionCandidate[]>([])
 const category = ref<AgentMentionKind>()
 const composing = ref(false)
 const menuOpen = computed(() => !!activeQuery.value && !composing.value)
-const categories = computed<AgentMentionKind[]>(() => props.canMentionUsers ? ['session','user','room'] : ['session','room'])
+const categories = computed<AgentMentionKind[]>(() => props.canMentionOperations ? ['session','user','room','report'] : ['session','room'])
 const showCategories = computed(() => !category.value && activeQuery.value?.query === '')
 const options = computed(() => showCategories.value ? categories.value : items.value)
 const selected = ref(0)
@@ -90,7 +91,7 @@ function onFocusOut(event: FocusEvent): void
 {
   if (!(event.relatedTarget instanceof Node) || !form.value?.contains(event.relatedTarget)) { resetSearch() }
 }
-watch(() => [props.mentionScope, props.canCompose, props.action, props.canMentionRecordings, props.canMentionUsers], resetSearch)
+watch(() => [props.mentionScope, props.canCompose, props.action, props.canMentionRecordings, props.canMentionOperations], resetSearch)
 watch([() => activeQuery.value?.query, category, composing], ([query, kind, isComposing], _, onCleanup) => {
   selected.value = 0
   error.value = ''

@@ -15,7 +15,7 @@ public sealed class AiAnalysisWorkerTests
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
-        var summary = await fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None);
+        var summary = await fixture.Service().CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         using var worker = fixture.Worker(new AiTestRunner(async (job, checkpoint, cancellationToken) =>
         {
             job.State = "Completed";
@@ -48,8 +48,8 @@ public sealed class AiAnalysisWorkerTests
         await using var fixture = await AiMongoFixture.CreateAsync();
         var first = await fixture.SeedAsync();
         var second = await fixture.SeedAsync();
-        var cancelled = await fixture.Service().CreateAsync(first.Id, "owner", false, CancellationToken.None);
-        var interrupted = await fixture.Service().CreateAsync(second.Id, "owner", false, CancellationToken.None);
+        var cancelled = await fixture.Service().CreateAsync(first.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
+        var interrupted = await fixture.Service().CreateAsync(second.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         await fixture.Jobs.UpdateOneAsync(job => job.Id == cancelled.Id, Builders<AiAnalysisJob>.Update
             .Set(job => job.State, "Running").Set(job => job.CancelRequested, true)
             .Set(job => job.LeaseUntilUtc, DateTime.UtcNow.AddMinutes(-1))
@@ -77,7 +77,7 @@ public sealed class AiAnalysisWorkerTests
         await using var fixture = await AiMongoFixture.CreateAsync();
         fixture.Settings.Value.Ai.ApiKey = fixture.Protector.Protect("original");
         var session = await fixture.SeedAsync();
-        var summary = await fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None);
+        var summary = await fixture.Service().CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         await fixture.Jobs.UpdateOneAsync(j => j.Id == summary.Id, Builders<AiAnalysisJob>.Update.Unset(j => j.ProtectedProviderKey));
         var chat = new AiTestChatClient((_, _) =>
         {
@@ -116,7 +116,7 @@ public sealed class AiAnalysisWorkerTests
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
-        var summary = await fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None);
+        var summary = await fixture.Service().CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         await fixture.Jobs.UpdateOneAsync(item => item.Id == summary.Id, Builders<AiAnalysisJob>.Update
             .Set(item => item.State, "Running").Set(item => item.LeaseOwner, "dead-process").Set(item => item.LeaseUntilUtc, DateTime.UtcNow.AddMinutes(-1))
             .Set(item => item.RequestInFlight, true).Set(item => item.ReservedTokens, (long)int.MaxValue + 2000).Set(item => item.EstimatedTokens, 50));
@@ -148,7 +148,7 @@ public sealed class AiAnalysisWorkerTests
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
-        var created = await fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None);
+        var created = await fixture.Service().CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         var worker = await fixture.RegisterNodeAsync();
         var heartbeat = new WorkerHeartbeat
         {
@@ -200,8 +200,8 @@ public sealed class AiAnalysisWorkerTests
         await using var fixture = await AiMongoFixture.CreateAsync();
         var first = await fixture.SeedAsync();
         var second = await fixture.SeedAsync();
-        var one = await fixture.Service().CreateAsync(first.Id, "owner", false, CancellationToken.None);
-        var two = await fixture.Service().CreateAsync(second.Id, "owner", false, CancellationToken.None);
+        var one = await fixture.Service().CreateAsync(first.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
+        var two = await fixture.Service().CreateAsync(second.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var active = 0;

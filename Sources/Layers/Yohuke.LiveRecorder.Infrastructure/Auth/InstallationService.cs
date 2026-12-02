@@ -112,6 +112,10 @@ public sealed class InstallationService(CurrentInstanceStorage current, Instance
                              ?? throw new InfrastructureException(MessageCode.SETUP_RESTORE_SETTINGS_MISSING, 409);
             }
             settings ??= new() { DefaultUserPermissions = PermissionCatalog.Defaults };
+            if (string.IsNullOrWhiteSpace(settings.AgentSystemPrompt))
+            {
+                settings.AgentSystemPrompt = AgentSystemPrompt.DEFAULT;
+            }
             await RequireOriginalKeysAsync(database, settings, candidate.SecretProtector, cancellationToken);
             if (!string.IsNullOrWhiteSpace(request.FfmpegPath))
             {

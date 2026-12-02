@@ -22,15 +22,13 @@ internal static class AiModelProviderEndpoints
         admin.MapPut("/ai-configuration", async (AiConfigurationRequest request, ISettingsStore store, ISecretProtector protector, CancellationToken ct) =>
             Redact(await store.UpdateAsync(settings => Apply(settings, request, protector), ct)));
         admin.MapPost("/ai-configuration/test/{role}", async (string role, AiConfigurationRequest request, ISettingsStore store,
-            ISecretProtector protector, IAiConnectionTester analyticsTester, Yohuke.LiveRecorder.AI.OpenAiCompatibleChatClient client, CancellationToken ct) =>
+            ISecretProtector protector, IAiConnectionTester tester, CancellationToken ct) =>
         {
             var preview = Apply(await store.GetAsync(ct), request, protector);
-            IAiConnectionTester tester = role switch
+            if (role is not ("agent" or "analytics"))
             {
-                "agent" => new Yohuke.LiveRecorder.AI.AiConnectionTester(client),
-                "analytics" => analyticsTester,
-                _ => throw new InfrastructureException(MessageCode.REQUEST_INVALID)
-            };
+                throw new InfrastructureException(MessageCode.REQUEST_INVALID);
+            }
             var target = role == "agent" ? preview.Agent : preview.Ai;
             if (target.Model.Length == 0)
             {

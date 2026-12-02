@@ -25,8 +25,7 @@
 - **分布式录像**：节点采集视频和弹幕，主站断连时在本地继续录制，恢复后补传已归档内容。
 - **直播记录**：导入 Danmu Neo 的 YAML 记录，校准时间，点击记录跳转播放。
 - **统计分析**：查看弹幕、SC、礼物、大航海和在线人数，按时间筛选并导出 Excel。
-- **AI 复盘**：接入支持工具调用的模型，根据弹幕和 SC 生成话题总结与直播记录。
-- **Agent 对话** 支持按时间、主播和观众查询录播，保存多轮历史，并在独立工作区执行 Python 分析和绘图。[Agent Worker 部署](Sources/Worker/Yohuke.LiveRecorder.Agent.Worker/README.md)
+- **Agent 对话** 可按时间、主播和观众查询录播，引用能跳转回放的弹幕，按账号权限查看直播分析、读取或生成运营报表。支持个人提示词、多轮历史和 Python 绘图。[Agent Worker 部署](Sources/Worker/Yohuke.LiveRecorder.Agent.Worker/README.md)
 - **账号与权限**：网站账号与 B 站账号分开管理，支持邮箱注册、密码找回、OAuth 和用户权限；界面支持中文、英文和日文。
 
 ## WebUI

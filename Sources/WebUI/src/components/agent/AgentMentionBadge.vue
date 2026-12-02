@@ -1,6 +1,6 @@
 <template>
   <span class="agent-mention-badge" :data-kind="kind" :title="id">
-    <span v-if="kind === 'session'" :class="['mention-symbol', 'mdi', mentionIcons.session]" aria-hidden="true"/>
+    <span v-if="kind === 'session' || kind === 'report'" :class="['mention-symbol', 'mdi', mentionIcons[kind]]" aria-hidden="true"/>
     <AgentMentionAvatar v-else class="mention-symbol" :kind="kind" :id="id" :name="name"/>
     <span>@{{ name }}</span>
   </span>

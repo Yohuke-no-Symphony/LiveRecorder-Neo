@@ -252,7 +252,7 @@ const configurationFields: {
     step: 'any',
     kinds: ['Transcoding']
   }, {key: 'cpuThreadFraction', label: 'cpuThreadFraction', min: .01, max: 1, step: 'any', kinds: ['Transcoding']},
-  {key: 'maxCacheBytes', kinds: ['Transcoding', 'Clipping', 'Recording', 'Analytics'], label: 'cacheGiB', min: 1 / 1024, step: 'any', unit: 1024 ** 3}, {
+  {key: 'maxCacheBytes', kinds: ['Transcoding', 'Clipping', 'Recording', 'Analytics', 'Agent'], label: 'cacheGiB', min: 1 / 1024, step: 'any', unit: 1024 ** 3}, {
     key: 'minimumFreeBytes',
     label: 'freeGiB',
     min: 0,
@@ -271,7 +271,7 @@ const configurationLabels: Record<WorkerKind, Partial<Record<NumericKey, string>
   Transcoding: {},
   Clipping: {maxConcurrentEncodes: 'clippingConcurrency', maxCacheBytes: 'workspaceGiB'},
   Recording: {maxConcurrentEncodes: 'recordingConcurrency', maxCacheBytes: 'recordingSpoolGiB'},
-  Agent: {maxConcurrentJobs: 'agentConcurrency'},
+  Agent: {maxConcurrentJobs: 'agentConcurrency', maxCacheBytes: 'markerCacheGiB'},
   Analytics: {},
 }
 const titleKeys: Record<WorkerKind, string> = {

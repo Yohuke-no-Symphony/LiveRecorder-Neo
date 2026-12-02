@@ -99,6 +99,7 @@ public sealed class ModelProviderCatalogHttpTests
         changed.EnsureSuccessStatusCode();
         var node = await PostAsync(site.Admin, "/api/transcoding/workers", new { name = "test-agent", kind = "Agent" });
         using var worker = new HttpClient { BaseAddress = new Uri(site.Address, "/api/agent-worker/") };
+        worker.DefaultRequestHeaders.Add("X-Agent-Execution-Version", "2");
         worker.DefaultRequestHeaders.Add("X-Worker-Id", node["worker"]!["id"]!.ToString());
         worker.DefaultRequestHeaders.Add("X-Worker-Secret", node["secret"]!.ToString());
         using var poll = await worker.PostAsync("poll", null);

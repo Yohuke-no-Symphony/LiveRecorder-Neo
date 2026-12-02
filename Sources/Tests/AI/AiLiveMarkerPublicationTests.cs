@@ -93,7 +93,7 @@ public sealed class AiLiveMarkerPublicationTests
         var id = await fixture.MarkerPublisher.PublishAsync(job, CancellationToken.None);
         var records = new SessionLiveMarkerService(fixture.Library, fixture.Settings, fixture.Workspace.Paths, fixture.MarkerFiles, new(), fixture.Mongo);
         var actor = new LiveMarkerActor("owner", "生成者", false);
-        var cancel = await Assert.ThrowsAsync<InfrastructureException>(() => fixture.Service().CancelAsync(job.Id, false, true, CancellationToken.None));
+        var cancel = await Assert.ThrowsAsync<InfrastructureException>(() => fixture.Service().CancelAsync(job.Id, true, CancellationToken.None));
         Assert.Equal("AI_PUBLICATION_IN_PROGRESS", cancel.Code);
         var deletion = await Assert.ThrowsAsync<InfrastructureException>(() => records.DeleteAsync(session.Id, id, actor));
         Assert.Equal("AI_PUBLICATION_IN_PROGRESS", deletion.Code);
@@ -166,7 +166,7 @@ public sealed class AiLiveMarkerPublicationTests
             await checkpoint.SaveAsync(job, token);
             if (cancel)
             {
-                await fixture.Service().CancelAsync(job.Id, false, true, token);
+                await fixture.Service().CancelAsync(job.Id, true, token);
             }
         }));
         await worker.StartAsync(CancellationToken.None);

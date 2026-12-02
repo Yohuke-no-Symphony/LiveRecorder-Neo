@@ -9,7 +9,7 @@ export interface AgentMessageSegment
 function validIdentity({kind, id}: AgentMention): boolean
 {
   if (typeof id !== 'string') { return false }
-  if (kind === 'session') { return id.length <= 2048 && id.trim().length > 0 }
+  if (kind === 'session' || kind === 'report') { return id.length <= 2048 && id.trim().length > 0 }
   return (kind === 'user' || kind === 'room') && /^\d{1,24}$/u.test(id)
 }
 

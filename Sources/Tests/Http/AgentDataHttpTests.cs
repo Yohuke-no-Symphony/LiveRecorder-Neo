@@ -95,7 +95,7 @@ public sealed class AgentDataHttpTests
     }
 
     [MongoHttpFact]
-    public async Task ReplaysApprovedClipAnalysisAndHighlightWritesWithoutCreatingDuplicateJobs()
+    public async Task ReplaysApprovedClipAndHighlightWritesWithoutCreatingDuplicateJobs()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
         await fixture.InstallAsync();
@@ -124,7 +124,7 @@ public sealed class AgentDataHttpTests
             await writer.WriteAsync(new() { OffsetMs = 1000, Text = "业务操作证据" });
         }
         var tools = fixture.App.Services.GetRequiredService<AgentDataTools>();
-        foreach (var name in new[] { "create_clip", "create_analysis", "create_highlights" })
+        foreach (var name in new[] { "create_clip", "create_highlights" })
         {
             var args = new JsonObject { ["sessionId"] = session.Id };
             if (name == "create_clip")
@@ -138,7 +138,54 @@ public sealed class AgentDataHttpTests
             Assert.Equal(session.Id, Assert.Single(writes[0]["sourceSessionIds"]!.AsArray())!.GetValue<string>());
         }
         Assert.Equal(1, await fixture.Context.Collection<MediaJob>("jobs").CountDocumentsAsync(job => job.OwnerId == user.Id));
-        Assert.Equal(2, await fixture.Context.Collection<AiAnalysisJob>("ai_analysis_jobs").CountDocumentsAsync(job => job.OwnerId == user.Id));
+        Assert.Equal(1, await fixture.Context.Collection<AiAnalysisJob>("ai_analysis_jobs").CountDocumentsAsync(job => job.OwnerId == user.Id));
+    }
+
+    [MongoHttpFact]
+    public async Task ReadsPagedStreamAnalyticsAndOriginalHotspotChatFromOneAuthorizedArchive()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        var user = await fixture.CreateUserAsync("stream-viewer@example.test");
+        var accounts = fixture.Context.Collection<UserAccount>("users");
+        var rights = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_ANALYTICS]);
+        await accounts.UpdateOneAsync(u => u.Id == user.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, rights));
+        var tools = fixture.App.Services.GetRequiredService<AgentDataTools>();
+        var session = new BroadcastSession { StartedAtUtc = DateTime.UtcNow.AddHours(-2), DirectoryPath = "session-metrics", RoomId = 713 };
+        await fixture.Context.Collection<BroadcastSession>("sessions").InsertOneAsync(session);
+        var archive = Path.Combine(fixture.StoragePath, session.DirectoryPath, "弹幕", "事件.jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
+        string Row(int n, double offset) => JsonSerializer.Serialize(new RecordedEventEnvelope
+        {
+            Sequence = n, EventId = "msg-" + n, OffsetMs = offset, Kind = "Danmu", Text = "调查 " + n,
+            UserId = (1000 + n).ToString(), UserName = "观众" + n, ReceivedAtUtc = session.StartedAtUtc.AddMilliseconds(offset)
+        }, JsonFiles.Options);
+        await File.WriteAllLinesAsync(archive, Enumerable.Range(1, 70).Select(i => Row(i, i * 60000d + 10)));
+        var now = DateTime.UtcNow;
+        Task<JsonNode> Read(string section, int page = 1) => tools.ReadAsync(user.Id, "read_session_analytics",
+            new JsonObject { ["sessionId"] = session.Id, ["section"] = section, ["page"] = page }, now, default);
+        var summary = await Read("summary");
+        Assert.Equal(70, summary["data"]!["activeUsers"]!.GetValue<int>());
+        Assert.Equal(70, summary["data"]!["danmuCount"]!.GetValue<int>());
+        Assert.Null(summary["data"]!["online"]!["average"]);
+        var first = await Read("users");
+        var second = await Read("users", 2);
+        Assert.Equal(2, first["data"]!["nextPage"]!.GetValue<int>());
+        Assert.Equal(32, second["data"]!["items"]!.AsArray().Count);
+        Assert.NotEqual(first["data"]!["items"]![0]!["userId"]!.ToString(), second["data"]!["items"]![0]!["userId"]!.ToString());
+        await File.AppendAllTextAsync(archive, Row(71, 60001) + "\n");
+        Assert.Equal(70, (await Read("summary"))["data"]!["danmuCount"]!.GetValue<int>());
+        Assert.NotEmpty((await Read("minutes", 2))["data"]!["items"]!.AsArray());
+        var hotspot = (await Read("hotspots"))["data"]!["items"]![0]!;
+        var window = await tools.ReadAsync(user.Id, "read_events", new JsonObject { ["sessionId"] = session.Id,
+            ["startMs"] = hotspot["fromMs"]!.GetValue<double>(), ["endMs"] = hotspot["toMs"]!.GetValue<double>() }, now, default);
+        var evidence = window["items"]![0]!["evidenceId"]!.GetValue<string>();
+        var exact = await tools.ReadAsync(user.Id, "read_evidence", new JsonObject { ["evidenceId"] = evidence }, now, default);
+        Assert.StartsWith("调查", exact["item"]!["text"]!.ToString());
+        await accounts.UpdateOneAsync(u => u.Id == user.Id, Builders<UserAccount>.Update.Set(u => u.Permissions,
+            new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS])));
+        Assert.Equal(403, (await Assert.ThrowsAsync<InfrastructureException>(() => Read("minutes"))).StatusCode);
+        Assert.DoesNotContain(AgentDataTools.Describe(), tool => tool!["function"]!["name"]!.ToString() == "create_analysis");
     }
 
     [MongoHttpFact]
@@ -148,7 +195,7 @@ public sealed class AgentDataHttpTests
         await fixture.InstallAsync();
         var user = await fixture.CreateUserAsync("operator@example.test");
         var permissions = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS,
-            PermissionIds.VIEW_OPERATIONS_ANALYTICS, PermissionIds.GENERATE_ANALYTICS]);
+            PermissionIds.VIEW_OPERATIONS_ANALYTICS]);
         var accounts = fixture.Context.Collection<UserAccount>("users");
         await accounts.UpdateOneAsync(u => u.Id == user.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, permissions));
         var streamer = new Streamer { RoomId = 123, Name = "主播甲" };
@@ -187,6 +234,31 @@ public sealed class AgentDataHttpTests
         var original = await tools.ReadAsync(user.Id, "read_evidence", evidence, now, ct);
         Assert.Equal("甲的内容", original["item"]!["text"]!.GetValue<string>());
         Assert.Equal(1000, original["item"]!["offsetMs"]!.GetValue<double>());
+        var playback = await tools.ReadAsync(user.Id, "create_playback_link", evidence, now, ct);
+        Assert.Equal($"/sessions/{session.Id}?at=1000&event=1&revision={session.MediaRevision}", playback["url"]!.GetValue<string>());
+        var seek = new JsonObject { ["sessionId"] = session.Id, ["offsetMs"] = 999.75 };
+        Assert.Equal($"/sessions/{session.Id}?at=999", (await tools.ReadAsync(user.Id, "create_playback_link", seek, now, ct))["url"]!.GetValue<string>());
+        seek["offsetMs"] = TimeSpan.FromHours(2).TotalMilliseconds;
+        await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(user.Id, "create_playback_link", seek, now, ct));
+        var grouped = new BroadcastSession
+        {
+            StreamerId = streamer.Id, RoomId = streamer.RoomId, StartedAtUtc = session.StartedAtUtc, DirectoryPath = "grouped",
+            MediaRevision = 2, EventSources = [
+                new() { DirectoryPath = session.DirectoryPath, StartOffsetMs = 0 },
+                new() { DirectoryPath = session.DirectoryPath, StartOffsetMs = 5000 }
+            ]
+        };
+        await fixture.Context.Collection<BroadcastSession>("sessions").InsertOneAsync(grouped);
+        var groupTime = DateTime.UtcNow.AddMilliseconds(1);
+        var groupPage = await tools.ReadAsync(user.Id, "read_events", new() { ["sessionId"] = grouped.Id }, groupTime, ct);
+        var secondSource = groupPage["items"]!.AsArray().Single(item => item!["offsetMs"]!.GetValue<double>() == 6000);
+        var groupArgs = new JsonObject { ["evidenceId"] = secondSource!["evidenceId"]!.GetValue<string>() };
+        var groupedLink = await tools.ReadAsync(user.Id, "create_playback_link", groupArgs, groupTime, ct);
+        Assert.Equal($"/sessions/{grouped.Id}?at=6000&event=2000000000001&revision=2", groupedLink["url"]!.GetValue<string>());
+        await fixture.Context.Collection<BroadcastSession>("sessions").UpdateOneAsync(s => s.Id == grouped.Id,
+            Builders<BroadcastSession>.Update.Inc(s => s.MediaRevision, 1));
+        var stale = await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(user.Id, "create_playback_link", groupArgs, groupTime, ct));
+        Assert.Equal(409, stale.StatusCode);
         Assert.True(JsonNode.DeepEquals(recording, Assert.Single(original["recordings"]!.AsArray())));
         var metrics = await tools.ReadAsync(user.Id, "read_statistics", args, now, ct);
         Assert.Equal(1, metrics["danmuCount"]!.GetValue<long>());
@@ -255,5 +327,7 @@ public sealed class AgentDataHttpTests
             Builders<BroadcastSession>.Update.Set(s => s.IsHidden, true));
         var hidden = await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(user.Id, "read_evidence", evidence, now, ct));
         Assert.Equal(404, hidden.StatusCode);
+        var hiddenLink = await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(user.Id, "create_playback_link", evidence, now, ct));
+        Assert.Equal(404, hiddenLink.StatusCode);
     }
 }

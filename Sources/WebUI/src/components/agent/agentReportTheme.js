@@ -10,6 +10,14 @@
   const queries = new Map()
   const originalMedia = new WeakMap()
 
+  window.addEventListener('click', event => {
+    const path = event.target.closest?.('a[href]')?.getAttribute('href')
+    const type = path?.startsWith('/sessions/') ? 'agent-report-playback' : path?.startsWith('/operations-analytics?') ? 'agent-report-operations' : undefined
+    if (!type) return
+    event.preventDefault()
+    if (event.isTrusted) parent.postMessage({type, path}, '*')
+  }, true)
+
   function updateMedia(media) {
     const original = originalMedia.get(media) ?? media.mediaText
     if (!usesScheme(original)) return

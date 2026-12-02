@@ -9,14 +9,14 @@ namespace Yohuke.LiveRecorder.AI.Tests;
 public sealed class AiRequestRetryPersistenceTests
 {
     [Fact]
-    public async Task RetryCountsAndEstimatedUsagePersistToTheJobAndPublicSummary()
+    public async Task ConfirmedProviderRetriesAndUsagePersistToTheJobAndPublicSummary()
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
-        var summary = await fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None);
+        var summary = await fixture.Service().CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         var clock = new AiManualTimeProvider();
         var client = new AiTestChatClient((call, messages) => call == 1
-            ? throw new AiProviderException("AI_RESPONSE_INTERRUPTED", true, retryable: true)
+            ? throw new AiProviderException("AI_HTTP_429", retryable: true)
             : Complete(messages));
         using var worker = fixture.Worker(new AiAnalysisRunner(client, fixture.Workspace.Evidence, clock));
         await worker.StartAsync(CancellationToken.None);
@@ -26,7 +26,7 @@ public sealed class AiRequestRetryPersistenceTests
             Assert.Equal(1, failedAttempt.ModelRequests);
             Assert.Equal(0, failedAttempt.RequestRetries);
             Assert.Equal(0, failedAttempt.ReservedTokens);
-            Assert.True(failedAttempt.EstimatedTokens > 0);
+            Assert.Equal(0, failedAttempt.EstimatedTokens);
             var completed = await AdvanceUntilTerminalAsync(fixture, summary.Id, clock);
             Assert.Equal("Completed", completed.State);
             Assert.Equal(2, completed.ModelRequests);
@@ -34,7 +34,7 @@ public sealed class AiRequestRetryPersistenceTests
             Assert.Equal(failedAttempt.EstimatedTokens, completed.EstimatedTokens);
             Assert.Equal(100, completed.PromptTokens);
             Assert.Equal(50, completed.CompletionTokens);
-            var status = await fixture.Service().GetAsync(session.Id, true, CancellationToken.None);
+            var status = await fixture.Service().GetAsync(session.Id, AiJobPurposes.LIVE_MARKERS, true, CancellationToken.None);
             Assert.Equal(1, status.CurrentJob!.RequestRetries);
             Assert.Equal(1, Assert.Single(await fixture.Service().ListAsync(CancellationToken.None)).RequestRetries);
             Assert.Equal(2, client.Calls);
@@ -54,10 +54,10 @@ public sealed class AiRequestRetryPersistenceTests
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
-        var summary = await fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None);
+        var summary = await fixture.Service().CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         await fixture.Jobs.UpdateOneAsync(j => j.Id == summary.Id, Builders<AiAnalysisJob>.Update.Unset(j => j.ProtectedProviderKey));
         var clock = new AiManualTimeProvider();
-        var client = new AiTestChatClient((_, _) => throw new AiProviderException("AI_RESPONSE_INTERRUPTED", true, retryable: true));
+        var client = new AiTestChatClient((_, _) => throw new AiProviderException("AI_HTTP_429", retryable: true));
         using var worker = fixture.Worker(new AiAnalysisRunner(client, fixture.Workspace.Evidence, clock));
         await worker.StartAsync(CancellationToken.None);
         try
@@ -104,7 +104,7 @@ public sealed class AiRequestRetryPersistenceTests
         while (true)
         {
             var job = await fixture.Jobs.Find(item => item.Id == id).SingleAsync(timeout.Token);
-            if (job.ErrorCode == "AI_RESPONSE_INTERRUPTED" && !job.RequestInFlight)
+            if (job.ErrorCode == "AI_HTTP_429" && !job.RequestInFlight)
             {
                 return job;
             }
@@ -139,10 +139,10 @@ public sealed class AiRequestRetryPersistenceTests
                 {
                     ["id"] = "finish", ["type"] = "function", ["function"] = new JsonObject
                     {
-                        ["name"] = "submit_analysis", ["arguments"] = new JsonObject
+                        ["name"] = "submit_live_markers", ["arguments"] = new JsonObject
                         {
                             ["overview"] = "已核对提供的消息，信息不足以提炼可靠话题。", ["complete"] = true,
-                            ["reviewedEvidenceIds"] = prompt["segment"]!["requiredEvidenceIds"]!.DeepClone(), ["topics"] = new JsonArray()
+                            ["reviewedEvidenceIds"] = prompt["segment"]!["requiredEvidenceIds"]!.DeepClone(), ["markers"] = new JsonArray()
                         }.ToJsonString()
                     }
                 })

@@ -90,7 +90,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Yohuke.LiveRecorder.Analyti
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Yohuke.LiveRecorder.AI.Contracts", "Modules\Yohuke.LiveRecorder.AI.Contracts\Yohuke.LiveRecorder.AI.Contracts.csproj", "{5B17A933-5D45-456C-9290-B531AB5D2DBE}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Yohuke.LiveRecorder.Analytics.Worker.Tests", "Tests\AnalyticsWorker\Yohuke.LiveRecorder.Analytics.Worker.Tests.csproj", "{E6963975-9591-4EEC-B7B8-18347C3EBEA3}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Yohuke.LiveRecorder.Agent.Worker.Tests", "Tests\AgentWorker\Yohuke.LiveRecorder.Agent.Worker.Tests.csproj", "{E6963975-9591-4EEC-B7B8-18347C3EBEA3}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Yohuke.LiveRecorder.Analytics.Contracts", "Modules\Yohuke.LiveRecorder.Analytics.Contracts\Yohuke.LiveRecorder.Analytics.Contracts.csproj", "{26C76815-E4BA-4986-8147-2D14AA004E80}"
 EndProject

@@ -13,12 +13,12 @@ using Yohuke.LiveRecorder.Infrastructure.Files;
 
 namespace Yohuke.LiveRecorder.Http.Tests;
 
-/// <summary>通过真实 HTTP 验证 AI 共享报告、独立操作权限和管理员密钥契约，不调用外部模型。</summary>
+/// <summary>通过真实 HTTP 验证 直播记录生成、独立操作权限和管理员密钥契约，不调用外部模型。</summary>
 public sealed class AiAnalysisHttpTests
 {
     /// <summary>报告读取与模型操作分别授权，生成权限也不能访问管理员密钥设置。</summary>
     [MongoHttpFact]
-    public async Task SharedReportsAreReadableWithoutGenerationAndAdministrationPermissions()
+    public async Task LiveMarkersAreReadableWithoutGenerationAndAdministrationPermissions()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
         await fixture.InstallAsync();
@@ -26,15 +26,15 @@ public sealed class AiAnalysisHttpTests
         var session = await SeedSessionAsync(fixture, true);
         var completed = new AiAnalysisJob
         {
-            SessionId = session.Id, OwnerId = "another-user", State = "Completed",
+            Purpose = AiJobPurposes.LIVE_MARKERS, SessionId = session.Id, OwnerId = "another-user", State = "Completed",
             Settings = new() { ApiKey = "internal-protected-key-sentinel" },
             Snapshot = new() { EvidenceRelativePath = "private-snapshot-path-sentinel" },
-            Result = new() { SessionId = session.Id, IsComplete = true, Overview = "所有用户共享的已完成分析" }
+            Result = new() { SessionId = session.Id, Purpose = AiJobPurposes.LIVE_MARKERS, IsComplete = true, Overview = "这场直播的记录" }
         };
         completed.Result.JobId = completed.Id;
         var queued = new AiAnalysisJob
         {
-            SessionId = session.Id, OwnerId = "another-user", ActiveKey = session.Id,
+            Purpose = AiJobPurposes.LIVE_MARKERS, SessionId = session.Id, OwnerId = "another-user", ActiveKey = session.Id,
             CreatedAtUtc = completed.CreatedAtUtc.AddSeconds(1),
             Stages = [new() { Id = "Preparing", State = "Running", Progress = 12 }]
         };
@@ -42,7 +42,13 @@ public sealed class AiAnalysisHttpTests
         var account = await fixture.CreateUserAsync("ai-reader@example.test");
         var viewer = fixture.NewBrowser();
         await viewer.LoginAsync(account.Email, HttpServerFixture.USER_PASSWORD);
-        var reportPath = $"/api/sessions/{session.Id}/ai-analysis";
+        var reportPath = $"/api/sessions/{session.Id}/ai-live-markers";
+        using (var retiredRead = await fixture.Admin.Client.GetAsync($"/api/sessions/{session.Id}/ai-analysis"))
+        using (var retiredWrite = await fixture.Admin.SendAsync(HttpMethod.Post, $"/api/sessions/{session.Id}/ai-analysis", new { force = true }))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, retiredRead.StatusCode);
+            Assert.Contains(retiredWrite.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
+        }
         var cancelPath = $"/api/ai/jobs/{queued.Id}/cancel";
         using (var anonymous = await fixture.NewBrowser().Client.GetAsync(reportPath))
         {
@@ -60,7 +66,7 @@ public sealed class AiAnalysisHttpTests
             var report = JsonNode.Parse(body)!;
             Assert.False(report["canGenerate"]!.GetValue<bool>());
             Assert.Empty(report["currentJob"]!["stages"]!.AsArray());
-            Assert.Equal("所有用户共享的已完成分析", report["latestCompleted"]!["overview"]!.GetValue<string>());
+            Assert.Equal("这场直播的记录", report["latestCompleted"]!["overview"]!.GetValue<string>());
         }
         using (var generation = await viewer.SendAsync(HttpMethod.Post, reportPath, new { force = true }))
         using (var cancellation = await viewer.SendAsync(HttpMethod.Post, cancelPath))
@@ -69,14 +75,14 @@ public sealed class AiAnalysisHttpTests
             Assert.Equal(HttpStatusCode.Forbidden, cancellation.StatusCode);
         }
         Assert.Equal("Queued", (await ReadJobAsync(fixture, queued.Id)).State);
-        await SetPermissionsAsync(fixture, account.Id, PermissionIds.VIEW_RECORDINGS, PermissionIds.GENERATE_ANALYTICS);
+        await SetPermissionsAsync(fixture, account.Id, PermissionIds.GENERATE_LIVE_MARKERS);
         using (var read = await viewer.Client.GetAsync(reportPath))
         using (var generation = await viewer.SendAsync(HttpMethod.Post, reportPath, new { force = false }))
         {
             Assert.Equal(HttpStatusCode.Forbidden, read.StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, generation.StatusCode);
         }
-        await SetPermissionsAsync(fixture, account.Id, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_ANALYTICS, PermissionIds.GENERATE_ANALYTICS);
+        await SetPermissionsAsync(fixture, account.Id, PermissionIds.VIEW_RECORDINGS, PermissionIds.GENERATE_LIVE_MARKERS);
         using (var cancellation = await viewer.SendAsync(HttpMethod.Post, cancelPath))
         {
             Assert.Equal(HttpStatusCode.NoContent, cancellation.StatusCode);
@@ -97,7 +103,7 @@ public sealed class AiAnalysisHttpTests
 
     /// <summary>会话查看者获得与任务页同源的 Worker 阶段和终态，阶段诊断使用公开文案。</summary>
     [MongoHttpFact]
-    public async Task SharedAnalysisReturnsPublicWorkerStages()
+    public async Task LiveMarkersReturnPublicWorkerStages()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
         await fixture.InstallAsync();
@@ -105,7 +111,7 @@ public sealed class AiAnalysisHttpTests
         var session = await SeedSessionAsync(fixture, true);
         var job = new AiAnalysisJob
         {
-            SessionId = session.Id, State = "Running", OwnerId = "another-user", WorkerId = "ai-worker", Attempt = 1,
+            Purpose = AiJobPurposes.LIVE_MARKERS, SessionId = session.Id, State = "Running", OwnerId = "another-user", WorkerId = "ai-worker", Attempt = 1,
             LeaseUntilUtc = DateTime.UtcNow.AddMinutes(5), Progress = 23,
             Stages =
             [
@@ -127,7 +133,7 @@ public sealed class AiAnalysisHttpTests
         var viewer = fixture.NewBrowser();
         await viewer.LoginAsync(account.Email, HttpServerFixture.USER_PASSWORD);
         await SetPermissionsAsync(fixture, account.Id, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_ANALYTICS);
-        var path = $"/api/sessions/{session.Id}/ai-analysis";
+        var path = $"/api/sessions/{session.Id}/ai-live-markers";
         using var response = await viewer.Client.GetAsync(path);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.DoesNotContain("private-worker-", await response.Content.ReadAsStringAsync());
@@ -246,14 +252,14 @@ public sealed class AiAnalysisHttpTests
             Assert.Equal(HttpStatusCode.OK, configured.StatusCode);
         }
         var live = await SeedSessionAsync(fixture, false);
-        using (var rejected = await fixture.Admin.SendAsync(HttpMethod.Post, $"/api/sessions/{live.Id}/ai-analysis", new { force = false }))
+        using (var rejected = await fixture.Admin.SendAsync(HttpMethod.Post, $"/api/sessions/{live.Id}/ai-live-markers", new { force = false }))
         {
             Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
             Assert.Contains("AI_RECORDING_NOT_FINISHED", await rejected.Content.ReadAsStringAsync());
         }
         Assert.Equal(0, await fixture.Context.Collection<AiAnalysisJob>("ai_analysis_jobs").CountDocumentsAsync(FilterDefinition<AiAnalysisJob>.Empty));
         var completed = await SeedSessionAsync(fixture, true);
-        var path = $"/api/sessions/{completed.Id}/ai-analysis";
+        var path = $"/api/sessions/{completed.Id}/ai-live-markers";
         AiAnalysisJobSummary summary;
         using (var accepted = await fixture.Admin.SendAsync(HttpMethod.Post, path, new { force = false }))
         {

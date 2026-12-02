@@ -15,7 +15,7 @@ public sealed class AiMemoryCheckpointTests
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
-        var summary = await fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None);
+        var summary = await fixture.Service().CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         using var worker = fixture.Worker(new AiTestRunner(async (job, checkpoint, cancellationToken) =>
         {
             var memory = new AiAnalysisMemory
@@ -58,7 +58,7 @@ public sealed class AiMemoryCheckpointTests
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
-        var summary = await fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None);
+        var summary = await fixture.Service().CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         using var worker = fixture.Worker(new AiTestRunner(async (job, checkpoint, cancellationToken) =>
         {
             var memory = new AiAnalysisMemory();
@@ -86,7 +86,7 @@ public sealed class AiMemoryCheckpointTests
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
-        var summary = await fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None);
+        var summary = await fixture.Service().CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         var context = new AiAnalysisContextState
         {
             Phase = "Analyzing", Segments = [new() { Index = 0, State = "Completed" }, new() { Index = 1, State = "Pending" }]

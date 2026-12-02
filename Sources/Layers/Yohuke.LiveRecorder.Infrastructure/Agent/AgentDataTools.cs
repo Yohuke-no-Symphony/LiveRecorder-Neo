@@ -20,21 +20,22 @@ public sealed class AgentDataTools
     private readonly AgentRecordingReads recordings;
     private readonly AgentArchiveStore archives;
     private readonly AgentAudienceDirectory audience;
-    private readonly OperationsAnalyticsReportService reports;
-    private readonly OperationsAnalyticsHistoryService history;
+    private readonly AgentReportReads reportReads;
+    private readonly AgentReportMentions reportMentions;
     private readonly AiAnalysisService analysis;
     private readonly MediaJobService media;
     private readonly AgentIdentityIndex identities;
 
     internal AgentDataTools(IMongoContext context, AgentArchiveStore archives, AgentAudienceDirectory audience,
         OperationsAnalyticsReportService reports, OperationsAnalyticsHistoryService history, AiAnalysisService analysis,
-        MediaJobService media, AgentIdentityIndex identities)
+        MediaJobService media, AgentIdentityIndex identities, OperationsAnalyticsRankingService rankings, OperationsAudienceArchiveReader reportArchives,
+        ISettingsStore settingsStore)
     {
         this.context = context;
         this.archives = archives;
         this.audience = audience;
-        this.reports = reports;
-        this.history = history;
+        reportReads = new(context, reports, history, rankings, reportArchives, settingsStore);
+        reportMentions = new(context, reports);
         this.analysis = analysis;
         this.media = media;
         this.identities = identities;
@@ -60,14 +61,9 @@ public sealed class AgentDataTools
     public async Task RecheckSourcesAsync(string ownerId, IEnumerable<string> permissions, IEnumerable<string> sessionIds, CancellationToken ct)
     {
         await RequireAsync(ownerId, permissions, ct);
-        var sessions = context.Collection<BroadcastSession>("sessions");
-        foreach (var ids in sessionIds.Distinct(StringComparer.Ordinal).Chunk(128))
+        if (!await AgentArchiveStore.AreSourcesVisibleAsync(context, sessionIds, ct))
         {
-            if (await sessions.CountDocumentsAsync(s => ids.Contains(s.Id) && !s.IsHidden && !s.IsTrashed && s.ProjectionReady,
-                    cancellationToken: ct) != ids.Length)
-            {
-                throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
-            }
+            throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
         }
     }
 
@@ -101,43 +97,52 @@ public sealed class AgentDataTools
         }
     }
 
-    /// <summary>按提及类型和当前账号权限搜索录像、观众及主播。</summary>
+    /// <summary>按提及类型和当前账号权限搜索录像、观众、主播及自己的运营报表。</summary>
     public async Task<JsonNode> MentionsAsync(string ownerId, string? query, CancellationToken ct, string? kind = null)
     {
         var term = query?.Trim() ?? "";
-        if (term.Length > 2048 || kind is not (null or "session" or "room" or "user"))
+        if (term.Length > 2048 || kind is not (null or "session" or "room" or "user" or "report"))
         {
             throw AgentToolArguments.Invalid();
         }
         var user = await UserAsync(ownerId, [PermissionIds.VIEW_RECORDINGS], ct);
-        var canReadUsers = user.Role == "Admin" || user.Permissions.Contains(PermissionIds.VIEW_OPERATIONS_ANALYTICS);
-        if (kind == "user" && !canReadUsers)
+        var canReadOperations = user.Role == "Admin" || user.Permissions.Contains(PermissionIds.VIEW_OPERATIONS_ANALYTICS);
+        if (kind is ("user" or "report") && !canReadOperations)
         {
             throw new InfrastructureException(MessageCode.REQUEST_FORBIDDEN, 403);
         }
-        string[] kinds = kind is not null ? [kind] : canReadUsers ? ["session", "user", "room"] : ["session", "room"];
-        var pages = await Task.WhenAll(kinds.Select(category => category == "session"
-            ? recordings.FindMentionsAsync(term, ct) : identities.SearchAsync(term, category, ct)));
+        string[] kinds = kind is not null ? [kind] : canReadOperations ? ["session", "user", "room", "report"] : ["session", "room"];
+        var pages = await Task.WhenAll(kinds.Select(category => category switch
+        {
+            "session" => recordings.FindMentionsAsync(term, ct),
+            "report" => reportMentions.SearchAsync(ownerId, term, ct),
+            _ => identities.SearchAsync(term, category, ct)
+        }));
         var items = pages.SelectMany(page => page.Select((candidate, position) => new { candidate, position }))
             .OrderByDescending(row => row.candidate.Id.Equals(term, StringComparison.OrdinalIgnoreCase))
             .ThenByDescending(row => row.candidate.Name.Equals(term, StringComparison.OrdinalIgnoreCase))
             .ThenBy(row => row.position).Take(PAGE_SIZE).Select(row => row.candidate);
-        await RequireAsync(ownerId, kinds.Contains("user") ? [PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS]
+        await RequireAsync(ownerId, kinds.Any(category => category is "user" or "report") ? [PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS]
             : [PermissionIds.VIEW_RECORDINGS], ct);
         return AgentRecordingReads.Json(new { items });
     }
 
     internal async Task<AgentMentionedText> BindAsync(string ownerId, string text, List<AgentMentionCandidate> bindings, CancellationToken ct)
     {
-        string[] permissions = !bindings.Any(item => item.Kind == "user") ? [PermissionIds.VIEW_RECORDINGS]
+        string[] permissions = !bindings.Any(item => item.Kind is "user" or "report") ? [PermissionIds.VIEW_RECORDINGS]
             : [PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS];
         await RequireAsync(ownerId, permissions, ct);
-        var people = bindings.Where(item => item.Kind != "session").ToArray();
+        var people = bindings.Where(item => item.Kind is "user" or "room").ToArray();
         var selected = bindings.Where(item => item.Kind == "session").ToArray();
         var origins = people.Length == 0 ? [] : await identities.BindAsync(people, ct);
         var sessions = selected.Length == 0 ? [] : await recordings.BindMentionsAsync(selected, ct);
+        var reportSources = await reportMentions.BindAsync(ownerId, bindings.Where(item => item.Kind == "report"), ct);
+        if (reportSources.Length > 0)
+        {
+            await RecheckSourcesAsync(ownerId, permissions, reportSources, ct);
+        }
         return new(System.Text.Json.JsonSerializer.Serialize(new { text, mentions = bindings }, JsonFiles.Options), permissions,
-            origins.Union(sessions, StringComparer.Ordinal).ToArray());
+            origins.Concat(sessions).Concat(reportSources).Distinct(StringComparer.Ordinal).ToArray());
     }
 
     /// <summary>按工具参数与回合冻结时间读取内容。</summary>
@@ -162,6 +167,13 @@ public sealed class AgentDataTools
             case "read_evidence":
                 result = await recordings.EvidenceAsync(ownerId, args.Required("evidenceId"), ct);
                 break;
+            case "create_playback_link":
+                if (arguments.ContainsKey("evidenceId") && arguments.Count != 1)
+                {
+                    throw AgentToolArguments.Invalid();
+                }
+                result = await recordings.PlaybackLinkAsync(ownerId, args, asOfUtc, ct);
+                break;
             case "read_statistics":
             case "get_session_metrics":
                 result = await recordings.StatsAsync(ownerId, args, asOfUtc, ct, turnId);
@@ -173,23 +185,14 @@ public sealed class AgentDataTools
                     nextPage = offset + PAGE_SIZE < users.Count ? args.Page() + 1 : (int?)null, asOfUtc, sourceSessionIds = sessionIds });
                 break;
             case "list_reports":
-                result = AgentRecordingReads.Json(await history.ListAsync(ownerId, args.Page(), ct, asOfUtc: asOfUtc));
+                result = await reportReads.ListAsync(ownerId, args, asOfUtc, ct);
                 break;
+            case "read_report_status":
             case "read_report":
-                var reportId = args.Required("reportId");
-                var (job, report) = await reports.RequirePublishedAsync(reportId, ownerId, ct, allowStaleSnapshot: true);
-                if (job.CreatedAtUtc > asOfUtc || job.FinishedAtUtc > asOfUtc)
-                {
-                    throw new InfrastructureException(MessageCode.OPERATIONS_ANALYTICS_REPORT_NOT_FOUND, 404);
-                }
-                var input = await reports.ReadInputAsync(job, ct);
-                var uid = AgentRecordingReads.Uid(args);
-                var data = uid is null ? AgentRecordingReads.Json(report) : AgentRecordingReads.Json(await reports.LookupAsync(reportId, ownerId, uid, ct, true));
-                result = AgentRecordingReads.Json(new
-                {
-                    job.Title, input.Query.StartDate, input.Query.EndDate, input.TimeZone,
-                    data, sourceSessionIds = input.Sources.Select(source => source.SessionId)
-                });
+                result = await reportReads.ReadAsync(ownerId, args, asOfUtc, turnId, name == "read_report_status", ct);
+                break;
+            case "read_session_analytics":
+                result = await recordings.AnalyticsAsync(ownerId, args, asOfUtc, ct, turnId);
                 break;
             case "list_clips":
                 result = await ClipsAsync(ownerId, args, asOfUtc, ct);
@@ -203,7 +206,7 @@ public sealed class AgentDataTools
     }
 
     /// <summary>将已确认内容按稳定 actionId 投递到原有业务队列。</summary>
-    public async Task<JsonNode> ExecuteApprovedAsync(string ownerId, string actionId, string name, JsonObject arguments, CancellationToken ct)
+    public async Task<JsonNode> ExecuteApprovedAsync(string ownerId, string actionId, string name, JsonObject arguments, CancellationToken ct, DateTime? asOfUtc = null)
     {
         var actor = await UserAsync(ownerId, PermissionsFor(name), ct);
         var args = new AgentToolArguments(name, arguments);
@@ -232,15 +235,14 @@ public sealed class AgentDataTools
                 }, ownerId, actor.Role == "Admin", ct, TaskProvenance.User(ownerId, actor.DisplayName), id);
                 return AgentRecordingReads.Json(new { jobId = clip.Id, clip.State, clip.SessionId, sourceSessionIds = new[] { clip.SessionId } });
             case "create_report":
-                var report = await reports.CreateAsync(new()
-                {
-                    RoomIds = args.Rooms(), StartDate = args.Day("startDate"), EndDate = args.Day("endDate"), Uid = AgentRecordingReads.Uid(args)
-                }, ownerId, actor.DisplayName, ct, id);
-                return AgentRecordingReads.Json(new { reportId = report.Id, report.Status });
-            default:
-                var purpose = name == "create_analysis" ? AiJobPurposes.ANALYSIS : AiJobPurposes.LIVE_MARKERS;
-                var job = await analysis.CreateAsync(args.Required("sessionId"), ownerId, actor.DisplayName, purpose, true, ct, requestedJobId: id);
+                var receipt = await reportReads.CreateOrReuseAsync(ownerId, actor.DisplayName, id, args, asOfUtc ?? DateTime.UtcNow, ct);
+                await RecheckSourcesAsync(ownerId, PermissionsFor(name), receipt["sourceSessionIds"]!.AsArray().Select(s => s!.ToString()), ct);
+                return receipt;
+            case "create_highlights":
+                var job = await analysis.CreateAsync(args.Required("sessionId"), ownerId, actor.DisplayName, AiJobPurposes.LIVE_MARKERS, true, ct, requestedJobId: id);
                 return AgentRecordingReads.Json(new { jobId = job.Id, job.SessionId, job.State, sourceSessionIds = new[] { job.SessionId } });
+            default:
+                throw AgentToolArguments.Invalid();
         }
     }
 

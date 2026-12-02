@@ -20,6 +20,7 @@ public sealed partial class AgentConversationStore
             target = new()
             {
                 OwnerId = recipient, Title = share.Title, JoinedShareId = share.Id, Initializing = true,
+                PresetId = (await ReadPreferencesAsync(recipient, ct)).LastPresetId,
                 SourceSessionIds = share.SourceSessionIds, RequiredPermissions = share.RequiredPermissions
             };
             await Conversations.InsertOneAsync(target, cancellationToken: ct);

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Yohuke.LiveRecorder.Transcoding.Contracts;
 using System.Text.Json.Nodes;
 using System.Text.Json;
 using Yohuke.LiveRecorder.AI.Contracts;
@@ -101,7 +102,7 @@ public sealed partial class AgentConversationStore
     }
 
     /// <summary>分配本节点可运行的最早回合或延迟清理。</summary>
-    public async Task<object?> PollAsync(string workerId, CancellationToken ct)
+    public async Task<object?> PollAsync(string workerId, int executionVersion, CancellationToken ct)
     {
         await using var guard = await LockAsync(ct);
         var interruptedDeletion = await Conversations.Find(c => c.Deleted && !c.CatalogCleaned).FirstOrDefaultAsync(ct);
@@ -115,7 +116,8 @@ public sealed partial class AgentConversationStore
         var config = (await settings.GetAsync(ct)).Agent;
         var slots = config.Enabled && await Turns.CountDocumentsAsync(t => t.Kind == "chat" && t.State == "Running",
             cancellationToken: ct) < config.MaxConcurrentJobs;
-        using var cursor = await Turns.Find(t => (slots || t.Kind == "cleanup") && t.State == "Queued" && (t.LeaseUntilUtc == null || t.LeaseUntilUtc <= now))
+        var supportsPrompts = executionVersion >= AgentExecutionProtocol.FROZEN_PROMPTS_VERSION;
+        using var cursor = await Turns.Find(t => (slots || t.Kind == "cleanup") && (supportsPrompts || t.SystemPromptSnapshot == null) && t.State == "Queued" && (t.LeaseUntilUtc == null || t.LeaseUntilUtc <= now))
             .SortBy(t => t.CreatedAtUtc).ThenBy(t => t.Id).ToCursorAsync(ct);
         while (await cursor.MoveNextAsync(ct))
         {
@@ -196,10 +198,10 @@ public sealed partial class AgentConversationStore
     }
 
     /// <summary>提供当前回合的模型配置、授权工具和对话上下文。</summary>
-    public async Task<object> InputAsync(string worker, string id, int attempt, string token, CancellationToken ct)
+    public async Task<object> InputAsync(string worker, string id, int attempt, string token, int executionVersion, CancellationToken ct)
     {
         var (turn, chat) = await LeaseAsync(worker, id, attempt, token, ct);
-        if (chat.Deleted || turn.State != "Running")
+        if (chat.Deleted || turn.State != "Running" || turn.SystemPromptSnapshot is not null && executionVersion < AgentExecutionProtocol.FROZEN_PROMPTS_VERSION)
         {
             throw Conflict();
         }
@@ -247,6 +249,7 @@ public sealed partial class AgentConversationStore
                 evidence = t.Activities.Where(a => !t.SharedCopy && a.State == "Completed" && authorized.Contains(a.Name))
                     .TakeLast(8).Select(a => new { tool = a.Name, query = a.Arguments, cacheFile = $"cache/{t.SourceTurnId ?? t.Id}/{a.Id}.json" })
             }),
+            systemPrompt = turn.SystemPromptSnapshot ?? AgentSystemPrompt.DEFAULT,
             settings = AiSettingsSecrets.Redact(model),
             apiKey = string.IsNullOrEmpty(model.ApiKey) ? "" : protector.Unprotect(model.ApiKey),
             tools = definitions

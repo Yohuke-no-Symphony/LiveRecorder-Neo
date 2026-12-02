@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using Xunit;
@@ -13,6 +14,7 @@ using Yohuke.LiveRecorder.Analytics.Worker.Hosting;
 using Yohuke.LiveRecorder.Application.Tasks;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
+using Yohuke.LiveRecorder.Infrastructure.Agent;
 using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
@@ -148,12 +150,67 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             using var personalRanking = await fixture.Admin.Client.GetAsync(personalPath + "/users", timeout.Token);
             Assert.Equal(HttpStatusCode.BadRequest, personalRanking.StatusCode);
 
-            await OperationsAudiencePreferencesHttpVerifier.StopWorkerAsync(analyticsLifetime, runtime);
-            await OperationsAudiencePreferencesHttpVerifier.VerifyAsync(fixture, ports.ControlPort, reportPath, personalPath, timeout.Token);
+            await analyticsLifetime.CancelAsync();
+            try
+            {
+                await runtime.WaitAsync(TimeSpan.FromSeconds(15));
+            }
+            catch (OperationCanceledException) when (analyticsLifetime.IsCancellationRequested)
+            {
+            }
+            foreach (var retired in new[] { reportPath, personalPath })
+            {
+                using var unavailable = await fixture.Admin.SendAsync(HttpMethod.Post, retired + "/ai", new { force = true });
+                Assert.Contains(unavailable.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
+            }
             using var retiredQuestionApi = await fixture.Admin.SendAsync(HttpMethod.Post, reportPath + "/ai/turns", new { question = "以前的入口" });
             Assert.Contains(retiredQuestionApi.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
 
+            var tools = fixture.App.Services.GetRequiredService<AgentDataTools>();
+            var owner = published.OwnerId!;
+            var date = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var group = new JsonObject { ["roomIds"] = new JsonArray("456", "123"), ["startDate"] = date, ["endDate"] = date };
+            var viewer = group.DeepClone().AsObject();
+            viewer["uid"] = "00042";
+            Task<JsonNode> Discover(JsonObject query) => tools.ReadAsync(owner, "list_reports", query, DateTime.UtcNow, timeout.Token);
+            var groupResult = Assert.Single((await Discover(group))["items"]!.AsArray())!;
+            Assert.Equal(id, groupResult["reportId"]!.ToString());
+            Assert.Equal("/operations-analytics?report=" + id, groupResult["url"]!.ToString());
+            Assert.Equal(personalStatus.Id, Assert.Single((await Discover(viewer))["items"]!.AsArray())!["reportId"]!.ToString());
+            foreach (var mismatch in new JsonObject[]
+            {
+                new() { ["roomIds"] = new JsonArray("123") }, new() { ["roomIds"] = new JsonArray("123", "456", "789") },
+                new() { ["endDate"] = day.AddDays(1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) },
+                new() { ["uid"] = "100" }
+            })
+            {
+                var requested = group.DeepClone().AsObject();
+                foreach (var field in mismatch)
+                {
+                    requested[field.Key] = field.Value?.DeepClone();
+                }
+                Assert.Empty((await Discover(requested))["items"]!.AsArray());
+            }
+            Assert.Empty((await tools.ReadAsync(owner, "list_reports", group, published.CreatedAtUtc.AddSeconds(-1), timeout.Token))["items"]!.AsArray());
+            var reused = await tools.ExecuteApprovedAsync(owner, "new-approval", "create_report", group, timeout.Token);
+            Assert.True(reused["reused"]!.GetValue<bool>());
+            Assert.Equal(groupResult["url"]!.ToString(), reused["url"]!.ToString());
+            Assert.Equal(2, await Jobs(fixture).CountDocumentsAsync(j => j.Kind == OperationsAnalyticsAssignment.BUILD_REPORT, cancellationToken: timeout.Token));
+            var forced = group.DeepClone().AsObject();
+            forced["regenerate"] = true;
+            var fresh = await tools.ExecuteApprovedAsync(owner, "fresh-approval", "create_report", forced, timeout.Token);
+            Assert.False(fresh["reused"]!.GetValue<bool>());
+            Assert.NotEqual(id, fresh["reportId"]!.ToString());
+            var freshRetry = await tools.ExecuteApprovedAsync(owner, "fresh-approval", "create_report", forced, timeout.Token);
+            Assert.Equal(fresh["url"]!.ToString(), freshRetry["url"]!.ToString());
+            Assert.Equal(3, await Jobs(fixture).CountDocumentsAsync(j => j.Kind == OperationsAnalyticsAssignment.BUILD_REPORT, cancellationToken: timeout.Token));
+
             await File.AppendAllTextAsync(ArchivePath(fixture, historical), "\n", timeout.Token);
+            Assert.Empty((await Discover(group))["items"]!.AsArray());
+            Assert.Empty((await Discover(viewer))["items"]!.AsArray());
+            var historicalDetail = await tools.ReadAsync(owner, "read_report", new() { ["reportId"] = id }, DateTime.UtcNow, timeout.Token);
+            Assert.Equal(groupResult["url"]!.ToString(), historicalDetail["url"]!.ToString());
+            Assert.Equal("Stale", historicalDetail["status"]!.ToString());
             var stale = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsReportStatus>(reportPath, timeout.Token))!;
             Assert.Equal("Stale", stale.Status);
             Assert.Null(stale.Report);

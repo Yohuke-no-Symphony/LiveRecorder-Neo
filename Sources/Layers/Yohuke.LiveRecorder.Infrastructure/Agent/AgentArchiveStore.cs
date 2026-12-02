@@ -20,6 +20,20 @@ internal sealed class AgentArchiveStore(IMongoContext context, IAppPaths paths, 
 {
     private IMongoCollection<AgentSourceSnapshot> Snapshots => context.Collection<AgentSourceSnapshot>("agent_source_snapshots");
 
+    internal static async Task<bool> AreSourcesVisibleAsync(IMongoContext context, IEnumerable<string> sources, CancellationToken ct)
+    {
+        var sessions = context.Collection<BroadcastSession>("sessions");
+        foreach (var ids in sources.Distinct(StringComparer.Ordinal).Chunk(128))
+        {
+            if (await sessions.CountDocumentsAsync(s => ids.Contains(s.Id) && !s.IsHidden && !s.IsTrashed && s.ProjectionReady,
+                    cancellationToken: ct) != ids.Length)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     internal async Task<SessionDetail> VisibleAsync(string sessionId, CancellationToken ct)
     {
         var detail = await library.GetAsync(sessionId, ct);
@@ -57,7 +71,8 @@ internal sealed class AgentArchiveStore(IMongoContext context, IAppPaths paths, 
             {
                 Id = id, OwnerId = ownerId, SessionId = sessionId, AsOfUtc = asOfUtc, Revision = session.MediaRevision,
                 EndMs = session.EndedAtUtc.HasValue ? Math.Min(duration, detail.DurationMs) : duration,
-                Pattern = TranslationDanmuPattern.Resolve(session, await settings.GetAsync(ct)), Sources = sources.ToArray()
+                Pattern = TranslationDanmuPattern.Resolve(session, await settings.GetAsync(ct)), Sources = sources.ToArray(),
+                Gaps = detail.Gaps.Where(gap => gap.StartMs < duration).ToArray()
             };
             await using var guard = turnId is null ? null : await MediaJobExecutionLock.AcquireAsync(paths, AgentConversationStore.CATALOG_LOCK, ct);
             if (turnId is not null)

@@ -15,7 +15,7 @@ public sealed class AiAnalysisServiceTests
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync(false);
-        var error = await Assert.ThrowsAsync<InfrastructureException>(() => fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None));
+        var error = await Assert.ThrowsAsync<InfrastructureException>(() => fixture.Service().CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None));
         Assert.Equal("AI_RECORDING_NOT_FINISHED", error.Code);
         Assert.Equal(409, error.StatusCode);
         Assert.Equal(0, await fixture.Jobs.CountDocumentsAsync(FilterDefinition<AiAnalysisJob>.Empty));
@@ -28,8 +28,8 @@ public sealed class AiAnalysisServiceTests
         await using var fixture = await AiMongoFixture.CreateAsync();
         fixture.Settings.Value.Ai.ApiKey = fixture.Protector.Protect("private-test-key");
         var session = await fixture.SeedAsync();
-        var created = await Task.WhenAll(fixture.Service().CreateAsync(session.Id, "first", true, CancellationToken.None),
-            fixture.Service().CreateAsync(session.Id, "second", true, CancellationToken.None));
+        var created = await Task.WhenAll(fixture.Service().CreateAsync(session.Id, "first", "", AiJobPurposes.LIVE_MARKERS, true, CancellationToken.None),
+            fixture.Service().CreateAsync(session.Id, "second", "", AiJobPurposes.LIVE_MARKERS, true, CancellationToken.None));
         Assert.Equal(created[0].Id, created[1].Id);
         var job = await fixture.Jobs.Find(FilterDefinition<AiAnalysisJob>.Empty).SingleAsync();
         Assert.Equal("", job.Settings.ApiKey);
@@ -64,7 +64,7 @@ public sealed class AiAnalysisServiceTests
             new() { SessionId = session.Id, DurationMs = 3600000, IsClosed = true, RelativePath = "first.flv" },
             new() { SessionId = session.Id, StartOffsetMs = 10800000, DurationMs = 3600000, IsClosed = true, RelativePath = "second.flv" }
         ]);
-        var summary = await fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None);
+        var summary = await fixture.Service().CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         Assert.Equal(40000, summary.TokenBudget);
     }
 
@@ -76,7 +76,7 @@ public sealed class AiAnalysisServiceTests
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
         var faulty = new AiInsertFaultContext(fixture.Mongo, committed);
-        await Assert.ThrowsAsync<TimeoutException>(() => fixture.Service(faulty).CreateAsync(session.Id, "owner", false, CancellationToken.None));
+        await Assert.ThrowsAsync<TimeoutException>(() => fixture.Service(faulty).CreateAsync(session.Id, "owner", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None));
         Assert.False(Directory.Exists(Path.Combine(fixture.Workspace.Paths.DataDirectory, "ai", "snapshots")));
         Assert.Equal(committed ? 1 : 0, await fixture.Jobs.CountDocumentsAsync(FilterDefinition<AiAnalysisJob>.Empty));
         if (committed)
@@ -98,25 +98,30 @@ public sealed class AiAnalysisServiceTests
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
         var service = fixture.Service();
-        var summary = await service.CreateAsync(session.Id, "first", false, CancellationToken.None);
+        var summary = await service.CreateAsync(session.Id, "first", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
+        var completed = await fixture.Jobs.Find(item => item.Id == summary.Id).SingleAsync();
+        completed.Result.IsComplete = true;
+        completed.Context.Segments.Add(new() { State = "ReviewedNoTopics" });
+        var fileId = await fixture.MarkerPublisher.PublishAsync(completed, default);
         await fixture.Jobs.UpdateOneAsync(item => item.Id == summary.Id, Builders<AiAnalysisJob>.Update
+            .Set(item => item.LiveMarkerFileId, fileId).Set(item => item.Result.LiveMarkerFileId, fileId)
             .Set(item => item.State, "Completed").Set(item => item.ActiveKey, null).Set(item => item.Result.IsComplete, true)
             .Set(item => item.CreatedAtUtc, DateTime.UtcNow.AddMinutes(-2)));
-        Assert.Equal(summary.Id, (await service.CreateAsync(session.Id, "second", false, CancellationToken.None)).Id);
-        var newer = await service.CreateAsync(session.Id, "second", true, CancellationToken.None);
-        var older = new AiAnalysisJob { SessionId = session.Id, State = "Partial", CreatedAtUtc = DateTime.UtcNow.AddMinutes(-3) };
-        older.Result.Topics.Add(new() { Id = "old" });
+        Assert.Equal(summary.Id, (await service.CreateAsync(session.Id, "second", "", AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None)).Id);
+        var newer = await service.CreateAsync(session.Id, "second", "", AiJobPurposes.LIVE_MARKERS, true, CancellationToken.None);
+        var older = new AiAnalysisJob { Purpose = AiJobPurposes.LIVE_MARKERS, SessionId = session.Id, State = "Partial", CreatedAtUtc = DateTime.UtcNow.AddMinutes(-3) };
+        older.Result.LiveMarkers.Add(new() { Id = "old" });
         await fixture.Jobs.InsertOneAsync(older);
         await fixture.Jobs.UpdateOneAsync(item => item.Id == summary.Id, Builders<AiAnalysisJob>.Update.Set(item => item.Identity, "old-source"));
         await fixture.Jobs.UpdateOneAsync(item => item.Id == newer.Id, Builders<AiAnalysisJob>.Update
-            .Set(item => item.State, "Partial").Set(item => item.ActiveKey, null).Set(item => item.Result.Topics, [new() { Id = "new" }]));
-        var status = await service.GetAsync(session.Id, false, CancellationToken.None);
+            .Set(item => item.State, "Partial").Set(item => item.ActiveKey, null).Set(item => item.Result.LiveMarkers, [new() { Id = "new" }]));
+        var status = await service.GetAsync(session.Id, AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None);
         Assert.Equal(summary.Id, status.LatestCompleted!.JobId);
         Assert.Equal(newer.Id, status.LatestPartial!.JobId);
         Assert.True(status.LatestCompletedStale);
         Assert.False(status.LatestPartialStale);
         Assert.False(status.CanGenerate);
         await fixture.Jobs.DeleteOneAsync(item => item.Id == newer.Id);
-        Assert.Null((await service.GetAsync(session.Id, false, CancellationToken.None)).LatestPartial);
+        Assert.Null((await service.GetAsync(session.Id, AiJobPurposes.LIVE_MARKERS, false, CancellationToken.None)).LatestPartial);
     }
 }

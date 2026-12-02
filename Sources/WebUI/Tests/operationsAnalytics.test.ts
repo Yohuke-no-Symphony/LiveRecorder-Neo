@@ -2,14 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { defineComponent, h, ref, watch } from 'vue'
+import { defineComponent, h, watch } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createVuetify } from 'vuetify'
 import { VBtn } from 'vuetify/components/VBtn'
 import { VCheckboxBtn } from 'vuetify/components/VCheckbox'
 import { VTab, VTabs } from 'vuetify/components/VTabs'
 import { ApiError } from '../src/apis/APIBase'
-import { useOperationsAi } from '../src/composables/useOperationsAi'
 import { useOperationsAnalytics } from '../src/composables/useOperationsAnalytics'
 import { roomOverlapCells } from '../src/components/operationsAnalytics/reportDisplay'
 import OperationsAnalyticsView from '../src/views/OperationsAnalyticsView.vue'
@@ -19,7 +18,6 @@ import OperationsArchiveCoverage from '../src/components/operationsAnalytics/Ope
 import OperationsAudience from '../src/components/operationsAnalytics/OperationsAudience.vue'
 import OperationsDataTable from '../src/components/operationsAnalytics/OperationsDataTable.vue'
 import OperationsHistoryList from '../src/components/operationsAnalytics/OperationsHistoryList.vue'
-import OperationsPreferencesPanel from '../src/components/operationsAnalytics/OperationsPreferencesPanel.vue'
 import OperationsReportProgressDialog from '../src/components/operationsAnalytics/OperationsReportProgressDialog.vue'
 import OperationsRoomCombinations from '../src/components/operationsAnalytics/OperationsRoomCombinations.vue'
 import OperationsUserRankings from '../src/components/operationsAnalytics/OperationsUserRankings.vue'
@@ -28,22 +26,17 @@ import OperationsValueFlow from '../src/components/operationsAnalytics/Operation
 import type { OperationsAnalyticsHistoryItem, OperationsAnalyticsHistoryPage, OperationsAnalyticsMetrics, OperationsAnalyticsRankingPage, OperationsAnalyticsReport,
   OperationsAnalyticsReportStatus, OperationsAnalyticsUserDetail, OperationsAnalyticsValueInsights } from '../src/models/operationsAnalytics'
 import { defaultOperationsAnalyticsParameters } from '../src/models/operationsAnalyticsParameters'
-import type { OperationsAiStatus } from '../src/models/operationsAi'
-import type { AiAnalysisJob } from '../src/models/aiAnalysis'
 import { PERMISSIONS } from '../src/models/auth'
 import { i18n } from '../src/plugins/i18n'
 import { useAuthStore } from '../src/stores/auth'
 
 const api = vi.hoisted(() => ({ rooms: vi.fn(), create: vi.fn(), get: vi.fn(), combinations: vi.fn(), lookup: vi.fn(),
   history: vi.fn(), remove: vi.fn(), rankings: vi.fn(), presets: vi.fn(), savePreset: vi.fn(), removePreset: vi.fn() }))
-const ai = vi.hoisted(() => ({ status: vi.fn(), job: vi.fn(), generate: vi.fn(), cancel: vi.fn() }))
 vi.mock('../src/apis/OperationsAnalyticsAPI', () => ({ OperationsAnalyticsAPI: api }))
-vi.mock('../src/apis/OperationsAiAPI', () => ({ OperationsAiAPI: ai }))
 
 const mounted: VueWrapper[] = []
 const scope = { roomIds: ['1', '2'], startDate: '2026-11-24', endDate: '2026-11-30' }
 const coverage = { selectedSessions: 2, indexedSessions: 1, pendingSessions: 0, missingSessions: 1, failedSessions: 0, sourceCount: 1, missingSourceCount: 0, coverageGaps: 0 }
-const view = { enabled: true, workerAvailable: true }
 const dateInput = defineComponent({
   props: ['modelValue', 'label'],
   emits: ['update:modelValue'],
@@ -111,7 +104,6 @@ const viewStubs = {
   UserAvatar: true, ConfirmDialog: true,
 }
 const stageStubs = { ...viewStubs, VProgressCircular: true, VTooltip: { template: '<slot name="activator" :props="{}" />' } }
-const preferencesStubs = { ...stageStubs, VTabs: container, VTab: button, VDialog: preferencesDialog, VCardText: container }
 
 function report(id: string, roomIds = scope.roomIds): OperationsAnalyticsReport
 {
@@ -128,11 +120,6 @@ function report(id: string, roomIds = scope.roomIds): OperationsAnalyticsReport
 function status(id: string, state: OperationsAnalyticsReportStatus['status']): OperationsAnalyticsReportStatus
 {
   return { id, status: state, progress: .6, coverage, report: state === 'Completed' ? report(id) : null }
-}
-
-function aiJob(id: string, state: AiAnalysisJob['state']): AiAnalysisJob
-{
-  return { id, state, progress: 15 } as AiAnalysisJob
 }
 
 function useMounted<T>(hook: () => T, permissions: string[] = [PERMISSIONS.viewRecordings, PERMISSIONS.viewOperationsAnalytics])
@@ -281,7 +268,7 @@ describe('运营分析报表', () =>
     await router.push('/operations-analytics')
     const wrapper = mount(OperationsAnalyticsView, { global: { plugins: [i18n, router], stubs: {
       ...viewStubs, AnalyticsContents: true, OperationsReportOverview: true, OperationsAudience: true,
-      OperationsValueFlow: true, OperationsUserRankings: true, OperationsUserLookup: true, OperationsPreferencesPanel: true,
+      OperationsValueFlow: true, OperationsUserRankings: true, OperationsUserLookup: true,
     } } })
     mounted.push(wrapper)
     await flushPromises()
@@ -291,7 +278,7 @@ describe('运营分析报表', () =>
     await flushPromises()
     expect(router.currentRoute.value.query.report).toBe('previous')
     expect(wrapper.findAll('.operations-section').map(item => item.attributes('id'))).toEqual([
-      'operations-overview', 'operations-audience', 'operations-value-flow', 'operations-users', 'operations-preferences',
+      'operations-overview', 'operations-audience', 'operations-value-flow', 'operations-users',
     ])
     expect(wrapper.get('[data-report-state]').text()).toContain('重新生成')
     await wrapper.findAll('.page-actions button').find(item => item.text() === '重新生成报表')!.trigger('click')
@@ -369,7 +356,7 @@ describe('运营分析报表', () =>
     const navigate = vi.fn()
     const contents = defineComponent({ setup: (_, { expose }) => { expose({ navigate }); return () => h('div') } })
     const wrapper = mount(OperationsAnalyticsView, { global: { plugins: [i18n, router], stubs: { ...viewStubs,
-      AnalyticsContents: contents, OperationsUserReport: true, OperationsPreferencesPanel: true } } })
+      AnalyticsContents: contents, OperationsUserReport: true } } })
     mounted.push(wrapper)
     await flushPromises()
 
@@ -381,15 +368,14 @@ describe('运营分析报表', () =>
     firstLookup.resolve({ ...detail, uid: '42' })
     await flushPromises()
     expect(wrapper.getComponent(OperationsUserReport).props('detail')).toEqual(detail)
-    expect(wrapper.getComponent(OperationsPreferencesPanel).props()).toMatchObject({ report: current, jobId: 'from-task' })
-    expect(navigate).toHaveBeenCalledWith('operations-preferences')
+    expect(navigate).not.toHaveBeenCalled()
     expect(wrapper.find('#operations-users').exists()).toBe(false)
     expect(wrapper.find('.operations-lookup-toggle').exists()).toBe(false)
 
     await router.push('/operations-analytics?report=missing-user')
     await flushPromises()
     expect(wrapper.text()).toContain('当前报表范围内未找到该 UID')
-    expect(wrapper.findComponent(OperationsPreferencesPanel).exists()).toBe(false)
+    expect(wrapper.find('#operations-preferences').exists()).toBe(false)
   })
 
   it('保存和套用个人预设时保留日期，套用上次恢复已提交日期和参数', async () =>
@@ -453,7 +439,7 @@ describe('运营分析报表', () =>
         onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value) }) })
     const wrapper = mount(OperationsAnalyticsView, { global: { plugins: [i18n, router], stubs: {
       ...viewStubs, AnalyticsContents: true, OperationsReportOverview: true, OperationsAudience: true, OperationsValueFlow: true,
-      OperationsPreferencesPanel: true, VAutocomplete: true, VSelect: true, VTextField: textField, VCardText: container,
+      VAutocomplete: true, VSelect: true, VTextField: textField, VCardText: container,
       VFooter: true, VPagination: true,
     } } })
     mounted.push(wrapper)
@@ -497,7 +483,6 @@ describe('运营分析报表', () =>
     api.lookup.mockResolvedValue({ uid, userName: '月光听众', rooms: [{ roomId: '1', metrics: paidMetrics },
       { roomId: '2', metrics: { ...paidMetrics, observedAmount: 0, payingUsers: 0 } }], interactionsByHour: {},
       metrics: paidMetrics, firstInteractionAtUtc: '2026-11-24T03:00:00Z' })
-    ai.status.mockResolvedValue(view)
     const footer = defineComponent({ props: { app: Boolean }, setup: (props, { slots }) => () => h('div', {
       'data-layout-footer': props.app,
     }, slots.default?.()) })
@@ -524,7 +509,6 @@ describe('运营分析报表', () =>
     expect(toggle.attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('.operations-lookup-panel').exists()).toBe(false)
 
-    expect(ai.status).toHaveBeenCalledExactlyOnceWith(loaded.reportId, undefined, expect.any(AbortSignal))
     await toggle.trigger('click')
     const panel = wrapper.get('[data-layout-footer="true"] .operations-lookup-panel')
     expect(toggle.attributes('aria-controls')).toBe(panel.attributes('id'))
@@ -539,7 +523,6 @@ describe('运营分析报表', () =>
     ])
     expect(panel.getComponent(OperationsDataTable).props('rows').map(row => row[2])).toEqual(['100%', '0%'])
     expect(panel.getComponent(AnalyticsUserIdentity).props('userId')).toBe(uid)
-    expect(ai.status).toHaveBeenCalledTimes(1)
 
     await uidField.trigger('keydown', { key: 'Escape' })
     expect(wrapper.find('.operations-lookup-panel').exists()).toBe(false)
@@ -719,137 +702,5 @@ describe('运营分析报表', () =>
     await wrapper.setProps({ report: empty })
     expect(rate!.get('.stat-value').text()).toBe('—')
     expect(count!.get('.stat-value').text()).toBe('0 / 0')
-  })
-})
-
-describe('AI 偏好任务', () =>
-{
-  it('运行中用单个圆环打开节点和取消操作，结束后仍可查看详情', async () =>
-  {
-    const stages = [
-      { id: 'Preparing', state: 'Completed', progress: 100, metrics: [] },
-      { id: 'Analyzing', state: 'Running', progress: 12.1, elapsedMs: 11000, metrics: [] },
-      { id: 'Summarizing', state: 'Pending', metrics: [] },
-      { id: 'Reporting', state: 'Pending', metrics: [] },
-    ]
-    ai.status.mockResolvedValue({ ...view, job: { ...aiJob('preferences', 'Running'), stages } })
-    ai.cancel.mockResolvedValue({ ...view, job: { ...aiJob('preferences', 'Cancelled'),
-      stages: stages.map(stage => stage.state === 'Running' ? { ...stage, state: 'Cancelled' } : stage) } })
-    const pinia = createPinia()
-    useAuthStore(pinia).user = { id: 'owner', email: 'owner@example.test', displayName: '运营', role: 'User',
-      status: 'Active', permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.viewOperationsAnalytics, PERMISSIONS.generateAnalytics] }
-    const wrapper = mount(OperationsPreferencesPanel, {
-      props: { report: report('preferences-report'), roomIdentity: id => ({ name: id }) },
-      global: { plugins: [i18n, pinia], stubs: preferencesStubs },
-    })
-    mounted.push(wrapper)
-    await flushPromises()
-    const trigger = wrapper.get('button[aria-label="分析详情"]')
-    expect(wrapper.findAll('v-progress-circular-stub')).toHaveLength(1)
-    expect(trigger.get('v-progress-circular-stub').attributes('indeterminate')).toBeDefined()
-    expect(wrapper.get('[role="status"]').classes()).toContain('d-sr-only')
-    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
-    expect(wrapper.find('[data-stage-id]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('取消分析')
-
-    await trigger.trigger('click')
-    const dialog = wrapper.get('[role="dialog"]')
-    expect(dialog.findAll('.stage-node-name').map(stage => stage.text())).toEqual(['准备证据', '分析', '组装结果', '发布'])
-    expect(dialog.get('[data-stage-id="Analyzing"]').attributes('aria-pressed')).toBe('true')
-    expect(dialog.text()).toContain('12.1%')
-    expect(dialog.text()).toContain('00:00:11')
-    await dialog.findAll('button').find(item => item.text() === '取消分析')!.trigger('click')
-    await flushPromises()
-    expect(ai.cancel).toHaveBeenCalledWith('preferences-report', 'preferences', expect.any(AbortSignal))
-    expect(dialog.get('[role="status"]').text()).toBe('已取消')
-    await dialog.findAll('button').find(item => item.text() === '关闭')!.trigger('click')
-    expect(trigger.find('v-progress-circular-stub').exists()).toBe(false)
-    expect(wrapper.find('[data-stage-id]').exists()).toBe(false)
-    await trigger.trigger('click')
-    expect(wrapper.get('[role="dialog"]').findAll('[data-stage-id]')).toHaveLength(4)
-  })
-
-  it('在弹窗查看中断节点的错误并切换节点', async () =>
-  {
-    ai.status.mockResolvedValue({ ...view, job: { ...aiJob('preferences', 'Interrupted'), error: '分析已中断', stages: [
-      { id: 'Preparing', state: 'Completed', progress: 100, metrics: [] },
-      { id: 'Analyzing', state: 'Interrupted', progress: 25, error: '模型请求超时', metrics: [] },
-      { id: 'Summarizing', state: 'Skipped', metrics: [] },
-      { id: 'Reporting', state: 'Skipped', metrics: [] },
-    ] } })
-    const wrapper = mount(OperationsPreferencesPanel, {
-      props: { report: report('preferences-report'), roomIdentity: id => ({ name: id }) },
-      global: { plugins: [i18n, createPinia()], stubs: preferencesStubs },
-    })
-    mounted.push(wrapper)
-    await flushPromises()
-    expect(wrapper.find('[data-stage-id]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('分析已中断')
-    expect(wrapper.text()).not.toContain('模型请求超时')
-    await wrapper.get('button[aria-label="分析详情"]').trigger('click')
-    const dialog = wrapper.get('[role="dialog"]')
-    expect(dialog.get('[data-stage-id="Analyzing"]').attributes('aria-pressed')).toBe('true')
-    expect(dialog.text()).toContain('模型请求超时')
-    await dialog.get('button[data-stage-id="Preparing"]').trigger('click')
-    expect(dialog.get('[data-stage-id="Preparing"]').attributes('aria-pressed')).toBe('true')
-    expect(dialog.text()).not.toContain('模型请求超时')
-  })
-
-  it('保留归档修订前的偏好结果并限制历史快照生成', async () =>
-  {
-    ai.status.mockResolvedValue({ ...view, job: aiJob('saved', 'Completed') })
-    const { state } = useMounted(() => useOperationsAi(ref('r'), ref(undefined), ref(undefined), vi.fn(), ref(true)),
-      [PERMISSIONS.viewRecordings, PERMISSIONS.viewOperationsAnalytics, PERMISSIONS.generateAnalytics])
-    await flushPromises()
-    expect(state.job.value?.id).toBe('saved')
-    expect(state.canGenerate.value).toBe(false)
-    await state.generate()
-    expect(ai.generate).not.toHaveBeenCalled()
-  })
-
-  it('查看权限独立于执行权限，生成使用确切 UID 并允许取消', async () =>
-  {
-    const uid = ref<string | undefined>('9007199254740995')
-    ai.status.mockResolvedValue(view)
-    ai.generate.mockResolvedValue({ ...view, job: aiJob('a', 'Queued') })
-    ai.cancel.mockResolvedValue({ ...view, job: aiJob('a', 'Cancelled') })
-    const { state, auth } = useMounted(() => useOperationsAi(ref('r'), uid, ref(undefined), vi.fn()))
-    await flushPromises()
-    await state.generate()
-    expect(ai.generate).not.toHaveBeenCalled()
-    auth.user!.permissions.push(PERMISSIONS.generateAnalytics)
-    await state.generate()
-    expect(ai.generate).toHaveBeenCalledWith('r', '9007199254740995', false, expect.any(AbortSignal))
-    expect(state.canCancel.value).toBe(true)
-    await state.cancel()
-    expect(ai.cancel).toHaveBeenCalledWith('r', 'a', expect.any(AbortSignal))
-    expect(state.job.value?.state).toBe('Cancelled')
-    expect(state.canGenerate.value).toBe(true)
-  })
-
-  it('群体与个人状态请求互斥，历史深链接不会串用最新的群体结果', async () =>
-  {
-    const group = deferred<OperationsAiStatus>()
-    const uid = ref<string | null>()
-    const link = ref<string>()
-    const statusFor = (id: string) => ({ ...view, job: aiJob(id, 'Completed') })
-    ai.status.mockReturnValueOnce(group.promise).mockResolvedValue(statusFor('person'))
-    ai.job.mockResolvedValue(statusFor('history'))
-    const { state } = useMounted(() => useOperationsAi(ref('r'), uid, link, vi.fn()))
-    uid.value = null
-    await flushPromises()
-    expect(ai.status.mock.calls[0]?.[2].aborted).toBe(true)
-    group.resolve(statusFor('group'))
-    await flushPromises()
-    expect(ai.status).toHaveBeenCalledTimes(1)
-    expect(state.job.value).toBeUndefined()
-    expect(state.loading.value).toBe(false)
-    uid.value = '12'
-    await flushPromises()
-    expect(state.job.value?.id).toBe('person')
-    link.value = 'history'
-    await flushPromises()
-    expect(ai.job).toHaveBeenCalledWith('r', 'history', expect.any(AbortSignal))
-    expect(state.job.value?.id).toBe('history')
   })
 })

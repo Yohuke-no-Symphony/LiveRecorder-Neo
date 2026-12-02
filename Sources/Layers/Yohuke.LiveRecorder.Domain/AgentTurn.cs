@@ -17,6 +17,8 @@ public sealed class AgentTurn : Entity
     public string ProviderId { get; set; } = "";
     public string ReasoningEffort { get; set; } = "Default";
     [JsonIgnore] public AiSettings? ModelSnapshot { get; set; }
+    [JsonIgnore] public string? SystemPromptSnapshot { get; set; }
+    [JsonIgnore] public string? PromptPresetId { get; set; }
     public string Model { get; set; } = "";
     public int CompactionCount { get; set; }
     public string Draft { get; set; } = "";

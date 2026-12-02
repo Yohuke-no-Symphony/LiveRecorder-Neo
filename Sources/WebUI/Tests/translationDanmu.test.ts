@@ -60,6 +60,24 @@ afterEach(() =>
 
 describe('同传列表和播放侧栏', () =>
 {
+  it('引用链接按来源序号和位移定位同一时刻的弹幕，录像版本变化时显示失效', async () => {
+    const sequence = 2_000_000_000_001
+    vi.spyOn(MediaAPI, 'eventSnapshot').mockResolvedValue(snapshot([
+      event(1_000_000_000_001, 1000, '另一个场次'), event(sequence, 1000.25, '链接引用的消息'),
+    ]))
+    const wrapper = mount(SessionPlaybackSidebar, {props:{
+      sessionId:'session-1', offsetMs:1000, durationMs:180000, hasDanmu:true, isLive:false, navigationRevision:0,
+      mediaRevision:3, eventTarget:{sequence, offsetMs:1000, revision:3},
+    }, global:{plugins:[i18n], stubs:{...stubs, VTabs:container, VTab:container, EventFeed:true,
+      SessionLiveMarkerPanel:true, SessionTranslationPanel:true, EventMessageRow:{props:['event'], template:'<span>{{event.text}}</span>'}}}})
+    mounted.push(wrapper)
+    await flushPromises()
+    expect(wrapper.get('.event-reference').text()).toContain('链接引用的消息')
+    expect(wrapper.get('.event-reference').text()).not.toContain('另一个场次')
+    await wrapper.setProps({mediaRevision:4})
+    expect(wrapper.get('.event-reference').text()).toContain('这条记录已不在当前录像中')
+  })
+
   it('同传匹配失败单独提示，点击刷新会完整重建索引', async () =>
   {
     const read = vi.spyOn(MediaAPI, 'eventSnapshot').mockResolvedValueOnce({ ...snapshot([event(1)]), translationSequences: [], translationError: '同传匹配超时' }).mockResolvedValue(snapshot([event(1)]))

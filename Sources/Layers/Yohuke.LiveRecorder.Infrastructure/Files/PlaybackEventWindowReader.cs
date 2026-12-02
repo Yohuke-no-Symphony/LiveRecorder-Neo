@@ -195,7 +195,7 @@ internal sealed class PlaybackEventWindowReader(EventArchiveReader reader)
                 }
                 archives.Add(directory, archive);
             }
-            var prefix = detail.Session.EventSources.Count == 0 ? 0 : (index + 1) * SessionEventReader.SOURCE_SEQUENCE_STRIDE;
+            var prefix = SessionEventReader.SequencePrefix(detail.Session, index);
             opened.Add(new(archive, source, prefix));
         }
         return opened;

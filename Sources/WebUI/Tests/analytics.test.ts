@@ -18,12 +18,12 @@ import { i18n } from '../src/plugins/i18n'
 const { sessions, streamers, analytics, sessionDetail, timeline } = vi.hoisted(() => ({ sessions: vi.fn(), streamers: vi.fn(), analytics: vi.fn(), sessionDetail: vi.fn(), timeline: vi.fn() }))
 vi.mock('../src/apis/MediaAPI', () => ({ MediaAPI: { sessions, streamers, analytics, session: sessionDetail, timeline } }))
 const { aiStatus } = vi.hoisted(() => ({ aiStatus: vi.fn() }))
-vi.mock('../src/apis/AiAnalysisAPI', () => ({ AiAnalysisAPI: { status: aiStatus } }))
+vi.mock('../src/apis/AiAnalysisAPI', () => ({ AiAnalysisAPI: { liveMarkerStatus: aiStatus } }))
 const card = defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) })
 const table = defineComponent({ setup: (_, { slots }) => () => h('table', slots.default?.()) })
 const select = defineComponent({ props: ['modelValue', 'items', 'label'], emits: ['update:modelValue'], setup: (props, { emit }) => () => h('select', { value: props.modelValue, 'aria-label': props.label, onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLSelectElement).value) }, props.items.map((item: { value: string; title: string }) => h('option', { value: item.value }, item.title))) })
 const button = defineComponent({ emits: ['click'], setup: (_, { slots, emit }) => () => h('button', { onClick: () => emit('click') }, slots.default?.()) })
-const stubs = { SessionPickerDialog: true, AnalyticsRangeOverview: true, AnalyticsContributions: true, VCombobox: true, EChartSurface: true, AiAnalysisPanel: true, AiAnalysisToolbar: true, AiAnalysisDetailsDialog: true, VCard: card, VTable: table, VSelect: select, VAlert: card, VProgressLinear: true, VMenu: true, VTooltip: true, VBtn: button, VBtnToggle: card, VDivider: true, VListItem: true, VProgressCircular: true, VIcon: true, VDialog: true, VTextField: true }
+const stubs = { SessionPickerDialog: true, AnalyticsRangeOverview: true, AnalyticsContributions: true, VCombobox: true, EChartSurface: true, AiLiveMarkerActions: true, AiLiveMarkerDetailsDialog: true, VCard: card, VTable: table, VSelect: select, VAlert: card, VProgressLinear: true, VMenu: true, VTooltip: true, VBtn: button, VBtnToggle: card, VDivider: true, VListItem: true, VProgressCircular: true, VIcon: true, VDialog: true, VTextField: true }
 const mounted: VueWrapper[] = []
 
 function source(id = 's1'): BroadcastSession
@@ -122,7 +122,8 @@ describe('分析流水与分类', () =>
     const { wrapper } = await mountView('/analytics?sessionId=early')
     expect(wrapper.get('.session-selector').text()).toContain('测试直播 early')
     expect(wrapper.get('.analytics-loading').find('.timeline-placeholder').exists()).toBe(true)
-    expect(wrapper.get('#analytics-ai ai-analysis-panel-stub').attributes('loading')).toBe('false')
+    expect(wrapper.find('#analytics-ai').exists()).toBe(false)
+    expect(aiStatus).not.toHaveBeenCalled()
     expect(wrapper.find('[data-stat]').exists()).toBe(false)
     metrics.resolve(report())
     await flushPromises()

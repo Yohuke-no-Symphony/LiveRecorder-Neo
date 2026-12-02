@@ -1,4 +1,5 @@
 using System.Globalization;
+using Yohuke.LiveRecorder.Transcoding.Contracts;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -27,6 +28,7 @@ internal static class AgentEndpoints
         api.MapGet("/legacy/{turnId}", (HttpContext h, string turnId, AgentConversationStore s, CancellationToken ct) => s.LookupAsync(Owner(h), turnId, ct));
         var conversations = api.MapGroup("/conversations");
         AgentSharingEndpoints.Map(authenticated.MapGroup("/share-links/{token}"), conversations);
+        AgentPromptEndpoints.MapPresets(api, conversations);
         conversations.MapGet("", (HttpContext h, string? before, AgentConversationStore s, CancellationToken ct) => s.ListAsync(Owner(h), before, ct));
         conversations.MapPost("", (HttpContext h, JsonObject body, AgentConversationStore s, CancellationToken ct) => s.CreateAsync(Owner(h), body, ct));
         conversations.MapGet("/{id}", (HttpContext h, string id, string? before, AgentConversationStore s, CancellationToken ct) => s.PageAsync(Owner(h), id, before, ct));
@@ -78,7 +80,7 @@ internal static class AgentEndpoints
         });
         var workers = app.MapGroup("/api/agent-worker").AllowAnonymous().WithMetadata(new WorkerApiEndpointMetadata());
         workers.MapPost("/poll", async (HttpContext h, AgentConversationStore s, CancellationToken ct) =>
-            await s.PollAsync(await AgentWorkerIdentity.RequireAsync(h, ct), ct) is { } claim ? Results.Ok(claim) : Results.NoContent());
+            await s.PollAsync(await AgentWorkerIdentity.RequireAsync(h, ct), ExecutionVersion(h), ct) is { } claim ? Results.Ok(claim) : Results.NoContent());
         var jobs = workers.MapGroup("/jobs/{id}").AddEndpointFilter(async (ctx, next) =>
         {
             ctx.HttpContext.Items["agentWorker"] = await AgentWorkerIdentity.RequireAsync(ctx.HttpContext, ctx.HttpContext.RequestAborted);
@@ -89,7 +91,7 @@ internal static class AgentEndpoints
         jobs.MapGet("/input", (HttpContext h, string id, AgentConversationStore s, CancellationToken ct) =>
         {
             h.Response.Headers.CacheControl = "private, no-store";
-            return s.InputAsync(Worker(h), id, Attempt(h), Lease(h), ct);
+            return s.InputAsync(Worker(h), id, Attempt(h), Lease(h), ExecutionVersion(h), ct);
         });
         jobs.MapPost("/progress", (HttpContext h, string id, JsonObject body, AgentConversationStore s, CancellationToken ct) =>
             s.ProgressAsync(Worker(h), id, Attempt(h), Lease(h), body, ct));
@@ -110,5 +112,6 @@ internal static class AgentEndpoints
     private static string Owner(HttpContext h) => h.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
     private static string Worker(HttpContext h) => (string)h.Items["agentWorker"]!;
     private static int Attempt(HttpContext h) => int.TryParse(h.Request.Headers["X-Worker-Attempt"], NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
+    private static int ExecutionVersion(HttpContext h) => int.TryParse(h.Request.Headers[AgentExecutionProtocol.VERSION_HEADER], NumberStyles.None, CultureInfo.InvariantCulture, out var version) ? version : 0;
     private static string Lease(HttpContext h) => h.Request.Headers["X-Worker-Lease"].ToString();
 }

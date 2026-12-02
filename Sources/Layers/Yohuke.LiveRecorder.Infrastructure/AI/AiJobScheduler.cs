@@ -25,7 +25,7 @@ public sealed class AiJobScheduler(IMongoContext context, ISettingsStore setting
         var worker = await workers.RequireAsync(workerId, cancellationToken);
         TranscodeWorkerService.RequireCredential(worker, authenticatedSecretHash);
         TranscodeWorkerService.RequireControlConnection(connectionIsCurrent);
-        if (worker.Kind != "Analytics")
+        if (worker.Kind != "Agent")
         {
             throw AiErrors.CreateException("AI_LEASE_LOST", 409);
         }
@@ -58,38 +58,21 @@ public sealed class AiJobScheduler(IMongoContext context, ISettingsStore setting
         }
         await execution.MaintainAsync(cancellationToken);
         if (heartbeat.ConfigurationError is not null || heartbeat.AppliedConfigurationRevision != worker.ConfigurationRevision
-            || worker.Capabilities.AiExecutionVersion < 1 || string.IsNullOrWhiteSpace(worker.Configuration.TempDirectory)
+            || worker.Capabilities.AiExecutionVersion < 1
             || heartbeat.Telemetry.FreeBytes < worker.Configuration.MinimumFreeBytes)
         {
             return state;
         }
         var settings = (await settingsStore.GetAsync(cancellationToken)).Ai;
         var now = DateTime.UtcNow;
-        var global = await Jobs.CountDocumentsAsync(value => value.State == "Running" && value.LeaseUntilUtc > now,
+        var global = await Jobs.CountDocumentsAsync(value => value.Purpose == AiJobPurposes.LIVE_MARKERS && value.State == "Running" && value.LeaseUntilUtc > now,
             cancellationToken: cancellationToken) + probes.RunningCount();
-        var localCount = await Jobs.CountDocumentsAsync(value => value.WorkerId == workerId && value.State == "Running"
+        var localCount = await Jobs.CountDocumentsAsync(value => value.Purpose == AiJobPurposes.LIVE_MARKERS && value.WorkerId == workerId && value.State == "Running"
             && value.LeaseUntilUtc > now, cancellationToken: cancellationToken) + probes.RunningCount(workerId);
-        localCount += await AnalyticsLoadAsync(workerId, now, cancellationToken);
+        localCount += Math.Max(0, heartbeat.Telemetry.RunningCpu - heartbeat.AiJobs.Count);
         var available = Math.Min(settings.MaxConcurrentJobs - global, worker.Configuration.MaxConcurrentEncodes - localCount);
-        var queue = Builders<AiAnalysisJob>.Filter.Where(value => value.State == "Queued" && !value.CancelRequested)
-            & Builders<AiAnalysisJob>.Filter.Ne(value => value.AudienceCoordinator, true);
-        if (worker.Capabilities.AiExecutionVersion < 2)
-        {
-            queue &= Builders<AiAnalysisJob>.Filter.Ne(value => value.Purpose, AiJobPurposes.AUDIENCE_PREFERENCES);
-        }
-        else if (worker.Capabilities.AiExecutionVersion < AiAudiencePreferencesInput.SECTION_EXECUTION_VERSION)
-        {
-            queue &= Builders<AiAnalysisJob>.Filter.Eq(value => value.AudienceParentId, null);
-        }
-        if (worker.Capabilities.AiExecutionVersion < AiAudiencePreferencesInput.ARCHIVE_EXECUTION_VERSION)
-        {
-            queue &= Builders<AiAnalysisJob>.Filter.Eq(value => value.AudienceInput!.ArchiveSources, null);
-        }
-        if (worker.Capabilities.AiExecutionVersion < AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION)
-        {
-            queue &= Builders<AiAnalysisJob>.Filter.Ne(value => value.InspectionEnabled, true);
-        }
-        queue &= Builders<AiAnalysisJob>.Filter.Ne(value => value.Purpose, AiJobPurposes.OPERATIONS_QUESTION);
+        var queue = Builders<AiAnalysisJob>.Filter.Where(value => value.State == "Queued" && !value.CancelRequested &&
+            value.Purpose == AiJobPurposes.LIVE_MARKERS);
         for (var index = 0; index < available; index++)
         {
             TranscodeWorkerService.RequireControlConnection(connectionIsCurrent);
@@ -131,16 +114,25 @@ public sealed class AiJobScheduler(IMongoContext context, ISettingsStore setting
         return state;
     }
 
-    internal async Task<long> ActiveCountAsync(string workerId, CancellationToken cancellationToken)
+    internal async Task<List<WorkerJobRecoveryStatus>> RecoverLegacyMarkersAsync(string workerId, WorkerHeartbeat heartbeat,
+        string? authenticatedSecretHash, Func<bool>? connectionIsCurrent, CancellationToken ct)
     {
-        var now = DateTime.UtcNow;
-        return await Jobs.CountDocumentsAsync(value => value.WorkerId == workerId && value.State == "Running" && value.LeaseUntilUtc > now,
-            cancellationToken: cancellationToken) + probes.RunningCount(workerId);
+        await using var identity = await WorkerIdentityLock.AcquireAsync(paths, workerId, ct);
+        var worker = await workers.RequireAsync(workerId, ct);
+        TranscodeWorkerService.RequireCredential(worker, authenticatedSecretHash);
+        TranscodeWorkerService.RequireControlConnection(connectionIsCurrent);
+        if (worker.Kind != "Analytics")
+        {
+            throw AiErrors.CreateException("AI_LEASE_LOST", 409);
+        }
+        var results = new List<WorkerJobRecoveryStatus>();
+        foreach (var request in heartbeat.RecoveryRequests.Take(64))
+        {
+            var checkpoint = heartbeat.AiRecoveries.FirstOrDefault(item => item.JobId == request.JobId && item.Attempt == request.Attempt);
+            results.Add(await execution.RecoverAsync(workerId, request, checkpoint, ct, legacy: true));
+        }
+        return results;
     }
-
-    private Task<long> AnalyticsLoadAsync(string workerId, DateTime now, CancellationToken cancellationToken) =>
-        context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION).CountDocumentsAsync(
-            value => value.WorkerId == workerId && value.State == "Running" && value.LeaseUntilUtc > now, cancellationToken: cancellationToken);
 
     /// <summary>交互式测试只在存在在线节点和可用容量时等待一次结果。</summary>
     public async Task<AiConnectionTestResult> TestConnectionAsync(AiSettings settings, string apiKey, CancellationToken cancellationToken)
@@ -151,22 +143,22 @@ public sealed class AiJobScheduler(IMongoContext context, ISettingsStore setting
             var current = (await settingsStore.GetAsync(cancellationToken)).Ai;
             var now = DateTime.UtcNow;
             var candidates = await context.Collection<TranscodeWorker>("transcodeWorkers")
-                .Find(value => value.Kind == "Analytics" && value.Enabled && value.LastSeenAtUtc > now.AddSeconds(-30)
+                .Find(value => value.Kind == "Agent" && value.Enabled && value.LastSeenAtUtc > now.AddSeconds(-30)
                     && value.Capabilities.AiExecutionVersion >= 1 && value.AppliedConfigurationRevision == value.ConfigurationRevision
                     && value.ConfigurationError == null).ToListAsync(cancellationToken);
             if (candidates.Count == 0)
             {
                 throw AiErrors.CreateException("AI_WORKER_UNAVAILABLE", 503);
             }
-            var active = await Jobs.CountDocumentsAsync(value => value.State == "Running" && value.LeaseUntilUtc > now,
+            var active = await Jobs.CountDocumentsAsync(value => value.Purpose == AiJobPurposes.LIVE_MARKERS && value.State == "Running" && value.LeaseUntilUtc > now,
                 cancellationToken: cancellationToken);
             var capacity = false;
             foreach (var candidate in candidates)
             {
-                var running = await Jobs.CountDocumentsAsync(value => value.WorkerId == candidate.Id && value.State == "Running"
+                var running = await Jobs.CountDocumentsAsync(value => value.Purpose == AiJobPurposes.LIVE_MARKERS && value.WorkerId == candidate.Id && value.State == "Running"
                     && value.LeaseUntilUtc > now, cancellationToken: cancellationToken);
-                running += await AnalyticsLoadAsync(candidate.Id, now, cancellationToken);
-                capacity |= running + probes.RunningCount(candidate.Id) < candidate.Configuration.MaxConcurrentEncodes;
+                running = Math.Max(running + probes.RunningCount(candidate.Id), candidate.Telemetry?.RunningCpu ?? 0);
+                capacity |= running < candidate.Configuration.MaxConcurrentEncodes;
             }
             if (!capacity || active + probes.ActiveCount >= current.MaxConcurrentJobs)
             {

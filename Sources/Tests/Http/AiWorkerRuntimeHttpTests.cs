@@ -18,26 +18,27 @@ public sealed class AiWorkerRuntimeHttpTests
 
     /// <summary>损坏检查点与不足预算使节点暂停派单，保留未知请求并在预算恢复后继续处理新任务。</summary>
     [MongoHttpFact]
-    public async Task UnreclaimableWorkspaceReportsConfigurationErrorAndResumesAfterBudgetIncrease()
+    public async Task UnreclaimableMarkerCachePausesOnlyMarkersAndResumesAfterBudgetIncrease()
     {
         await using var fixture = await AiWorkerRuntimeHttpFixture.CreateAsync();
         fixture.SeedBlockedCache();
         var blockedRevision = await fixture.SetCacheBudgetAsync(1024 * 1024);
         var queued = await fixture.QueueAnalysisAsync(withEvidence: false);
         fixture.StartWorker(truncateSource: false);
-        await fixture.WaitUntilAsync(async () => (await fixture.ReadWorkerAsync()).ConfigurationError is not null);
+        await fixture.WaitUntilAsync(async () => (await fixture.ReadWorkerAsync()).Capabilities.AgentExecutionVersion > 0);
         var blocked = await fixture.ReadWorkerAsync();
         Assert.Equal(blockedRevision, blocked.ConfigurationRevision);
-        Assert.NotEqual(blockedRevision, blocked.AppliedConfigurationRevision);
+        Assert.Equal(blockedRevision, blocked.AppliedConfigurationRevision);
         Assert.Equal(0, blocked.Capabilities.AiExecutionVersion);
         Assert.NotNull(blocked.LastSeenAtUtc);
         var firstSeen = blocked.LastSeenAtUtc.Value;
         await fixture.WaitUntilAsync(async () => (await fixture.ReadWorkerAsync()).LastSeenAtUtc is { } seen && seen > firstSeen);
         var second = await fixture.ReadWorkerAsync();
-        Assert.NotNull(second.ConfigurationError);
+        Assert.Null(second.ConfigurationError);
+        Assert.Equal(0, second.Capabilities.AiExecutionVersion);
         var secondSeen = second.LastSeenAtUtc!.Value;
         await fixture.WaitUntilAsync(async () => (await fixture.ReadWorkerAsync()).LastSeenAtUtc is { } seen && seen > secondSeen);
-        Assert.NotNull((await fixture.ReadWorkerAsync()).ConfigurationError);
+        Assert.Equal(0, (await fixture.ReadWorkerAsync()).Capabilities.AiExecutionVersion);
         var waiting = await fixture.ReadJobAsync(queued.Id);
         Assert.Equal("Queued", waiting.State);
         Assert.Equal(0, waiting.Attempt);
@@ -59,7 +60,7 @@ public sealed class AiWorkerRuntimeHttpTests
             var worker = await fixture.ReadWorkerAsync();
             return worker.ConfigurationError is null && worker.AppliedConfigurationRevision == restoredRevision;
         });
-        Assert.Equal(AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION, (await fixture.ReadWorkerAsync()).Capabilities.AiExecutionVersion);
+        Assert.Equal(1, (await fixture.ReadWorkerAsync()).Capabilities.AiExecutionVersion);
         await fixture.WaitUntilAsync(async () => (await fixture.ReadJobAsync(queued.Id)).State == "Partial");
         var completed = await fixture.ReadJobAsync(queued.Id);
         Assert.Equal("AI_NO_EVIDENCE", completed.ErrorCode);
@@ -73,6 +74,24 @@ public sealed class AiWorkerRuntimeHttpTests
         Assert.Equal(HttpStatusCode.OK, completion.StatusCode);
         Assert.Equal("Partial", completion.Result.Execution.State);
         Assert.Empty(fixture.ProviderRequests);
+    }
+
+    /// <summary>Agent 使用固定证据完成标记写入，并为 Agent 模型设置执行远端探测。</summary>
+    [MongoHttpFact]
+    public async Task AgentNodePublishesLiveMarkersAndProbesTheAgentProvider()
+    {
+        await using var fixture = await AiWorkerRuntimeHttpFixture.CreateAsync();
+        var queued = await fixture.QueueAnalysisAsync();
+        fixture.StartWorker(truncateSource: false);
+        await fixture.WaitUntilAsync(() => Task.FromResult(fixture.Completions.Any(item => item.Result.Execution.JobId == queued.Id)));
+        var job = await fixture.ReadJobAsync(queued.Id);
+        Assert.Equal("Completed", job.State);
+        Assert.Equal(AiJobPurposes.LIVE_MARKERS, job.Purpose);
+        Assert.NotNull(job.LiveMarkerFileId);
+        Assert.Equal("观众参与开场讨论", Assert.Single(job.Result.LiveMarkers).Message);
+        Assert.Equal((12L, 8L, 1), (job.PromptTokens, job.CompletionTokens, job.ModelRequests));
+        Assert.True((await fixture.TestConnectionAsync("agent")).Success);
+        Assert.Equal(2, fixture.ProviderRequests.Count);
     }
 
     private static async Task RunAsync(bool hasMemory)

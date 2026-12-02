@@ -103,6 +103,19 @@ public sealed class AiLiveMarkerRunnerTests
         Assert.False(job.Result.IsComplete);
     }
 
+    [Fact]
+    public async Task UnknownChargedMarkerRequestStopsWithoutRetrying()
+    {
+        var job = Job();
+        var client = new AiTestChatClient((_, _) => throw new AiProviderException("AI_RESPONSE_INTERRUPTED", true, retryable: true));
+        await new AiAnalysisRunner(client, new AiTestEvidenceReader()).RunAsync(job, "", new AiTestCheckpoint(), default);
+        Assert.Equal("Interrupted", job.State);
+        Assert.Equal("AI_RESPONSE_INTERRUPTED", job.ErrorCode);
+        Assert.Equal(1, client.Calls);
+        Assert.Equal((1, 0), (job.ModelRequests, job.RequestRetries));
+        Assert.True(job.EstimatedTokens > 0);
+    }
+
     private static AiAnalysisJob Job() => new()
     {
         Purpose = AiJobPurposes.LIVE_MARKERS, State = "Running", TokenBudget = 20000,

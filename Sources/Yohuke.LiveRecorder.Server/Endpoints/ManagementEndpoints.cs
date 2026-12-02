@@ -29,6 +29,7 @@ public static class ManagementEndpoints
     {
         var admin = endpoints.MapGroup("/api/settings").RequireAuthorization(policy => policy.RequireRole("Admin"));
         admin.MapModelProviders();
+        AgentPromptEndpoints.MapSettings(admin);
         admin.MapGet("",
             async (ISettingsStore settingsStore, CancellationToken ct) =>
                 Results.Ok(Redact(await settingsStore.GetAsync(ct))));
@@ -66,6 +67,7 @@ public static class ManagementEndpoints
                         request.OperationsAnalyticsDefaults = previous.OperationsAnalyticsDefaults;
                     }
                     request.DefaultBilibiliAccountId = previous.DefaultBilibiliAccountId;
+                    request.AgentSystemPrompt = previous.AgentSystemPrompt;
                     request.ModelProviders = previous.ModelProviders;
                     request.Agent = body.EnumerateObject().Any(property => property.Name.Equals(nameof(ServerSettings.Agent), StringComparison.OrdinalIgnoreCase))
                         ? AiSettingsSecrets.Protect(request.Agent, previous.Agent, protector) : previous.Agent;
@@ -101,8 +103,8 @@ public static class ManagementEndpoints
             }, ct);
             return Results.Ok(AiSettingsSecrets.Redact(saved.Agent));
         });
-        admin.MapPost("/agent/test", async (AiSettings request, ISettingsStore store, ISecretProtector protector, Yohuke.LiveRecorder.AI.OpenAiCompatibleChatClient client, CancellationToken ct) =>
-            await TestAiAsync(request, (await store.GetAsync(ct)).Agent, protector, new Yohuke.LiveRecorder.AI.AiConnectionTester(client), ct));
+        admin.MapPost("/agent/test", async (AiSettings request, ISettingsStore store, ISecretProtector protector, IAiConnectionTester tester, CancellationToken ct) =>
+            await TestAiAsync(request, (await store.GetAsync(ct)).Agent, protector, tester, ct));
         admin.MapPost("/ai/test", async (AiSettings request, ISettingsStore settingsStore, ISecretProtector protector, IAiConnectionTester tester, CancellationToken ct) =>
             await TestAiAsync(request, (await settingsStore.GetAsync(ct)).Ai, protector, tester, ct));
         return endpoints;

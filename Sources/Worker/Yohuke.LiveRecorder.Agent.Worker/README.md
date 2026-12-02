@@ -1,6 +1,6 @@
 # Agent Worker
 
-Agent 节点从主站领取会话任务，通过当前租约访问数据、执行离线工具并上传文件。节点需要访问主站和配置的模型服务。每个节点使用独立的登记凭据。
+Agent 节点从主站领取会话任务，通过当前租约访问数据、执行离线工具并上传文件。节点也执行 AI 直播记录和模型连接测试，需要访问主站和配置的模型服务。对话中可按权限查询单场分析、生成运营报表，并引用回放时间或具体弹幕。每个节点使用独立的登记凭据。
 
 ## 运行
 
@@ -14,6 +14,8 @@ Agent 节点从主站领取会话任务，通过当前租约访问数据、执�
 Windows 使用 `ylr-agent-worker.exe`。注册或使用 `config` 设置主站地址、TCP 控制端口、最大并发数、预留磁盘空间以及 Python 工作目录。TCP 默认端口为 4790。可以通过 `--config <path>` 指定配置文件。
 
 仅更新工作目录可直接执行 `ylr-agent-worker config --python-work-directory <绝对路径>`。已登记节点会把此设置同步到主站。
+
+`Configuration.MaxCacheBytes` 控制直播标记检查点的缓存上限，默认 20 GiB。达到上限时，节点暂停领取新的直播标记任务，对话和 Python 工作区仍可使用。
 
 独立 Worker 和桌面安装包均附带目标平台的 CPython、pandas、NumPy 和 Matplotlib。将整个 `agent/` 目录部署在节点上，`PythonExecutable` 留空即可使用随包解释器。Linux 的隔离执行还需安装 bubblewrap。通过注册向导、主站节点配置或 `Configuration.PythonWorkDirectory` 指定可持久保存的绝对路径。更换工作目录时应在任务结束后迁移原目录的内容。
 

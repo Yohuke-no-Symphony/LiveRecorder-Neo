@@ -3,6 +3,7 @@
   <v-alert v-if="error || saveError" type="error" class="mb-6">{{ error || saveError }}</v-alert>
   <div class="account-settings">
     <AccountProfileCard/>
+    <AgentPresetControls v-if="auth.canUseAgent" :key="auth.user?.id"/>
     <ContentCard :title="t('shell.account.security')">
       <ContentLoadError v-if="settingsError" :message="settingsError" @retry="loadSettings"/>
       <ContentLoading v-else-if="!settings" :label="t('shell.account.security')">
@@ -95,6 +96,7 @@ import type {PendingEmailChange} from '@/models/auth'
 import PageHeader from '@/components/common/PageHeader.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LanguageSelect from '@/components/common/LanguageSelect.vue'
+import AgentPresetControls from '@/components/agent/AgentPresetControls.vue'
 import AccountProfileCard from '@/components/account/AccountProfileCard.vue'
 import AccountPasswordDialog from '@/components/account/AccountPasswordDialog.vue'
 import AccountEmailDialog from '@/components/account/AccountEmailDialog.vue'

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Yohuke.LiveRecorder.Transcoding.Contracts;
 using Yohuke.LiveRecorder.Transcoding.Worker.Configuration;
 using Yohuke.LiveRecorder.Transcoding.Worker.Transport;
 
@@ -36,6 +37,7 @@ internal sealed class AgentWorkerHttpClient(Uri scope, WorkerConnectionOptions o
             throw new InvalidOperationException("The Agent transport can only reach its assigned server endpoint.");
         }
         request.Headers.Add("X-Worker-Id", options.WorkerId);
+        request.Headers.Add(AgentExecutionProtocol.VERSION_HEADER, AgentExecutionProtocol.FROZEN_PROMPTS_VERSION.ToString(CultureInfo.InvariantCulture));
         request.Headers.Add("X-Worker-Secret", options.Secret);
         if (assignment is not null)
         {

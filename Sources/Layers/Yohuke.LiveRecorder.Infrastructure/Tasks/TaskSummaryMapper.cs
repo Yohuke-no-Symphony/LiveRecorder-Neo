@@ -29,10 +29,8 @@ internal static class TaskSummaryMapper
         var mayOperate = viewer.IsAdmin || Text(row, "InitiatorUserId") == viewer.UserId;
         var permission = kind switch
         {
-            "ai" when type == AiJobPurposes.AUDIENCE_PREFERENCES => false,
-            "ai" => viewer.Has(PermissionIds.VIEW_RECORDINGS) && (type == AiJobPurposes.LIVE_MARKERS
-                ? viewer.Has(PermissionIds.GENERATE_LIVE_MARKERS)
-                : viewer.Has(PermissionIds.VIEW_ANALYTICS) && viewer.Has(PermissionIds.GENERATE_ANALYTICS)),
+            "ai" => type == AiJobPurposes.LIVE_MARKERS && viewer.Has(PermissionIds.VIEW_RECORDINGS)
+                && viewer.Has(PermissionIds.GENERATE_LIVE_MARKERS),
             "media" => type == "Clip" ? viewer.Has(PermissionIds.CREATE_CLIPS) : viewer.IsAdmin,
             "transcode" => viewer.IsAdmin,
             _ => false
@@ -84,8 +82,7 @@ internal static class TaskSummaryMapper
             CanViewResults = kind switch
             {
                 "recording" => Bool(data, "Playable") && viewer.Has(PermissionIds.VIEW_RECORDINGS),
-                "ai" when type == AiJobPurposes.AUDIENCE_PREFERENCES => viewer.Has(PermissionIds.VIEW_RECORDINGS)
-                    && viewer.Has(PermissionIds.VIEW_OPERATIONS_ANALYTICS) && Text(row, "InitiatorUserId") == viewer.UserId,
+                "ai" => type == AiJobPurposes.LIVE_MARKERS && viewer.Has(PermissionIds.VIEW_RECORDINGS),
                 "analytics" => viewer.Has(PermissionIds.VIEW_RECORDINGS) && viewer.Has(PermissionIds.VIEW_OPERATIONS_ANALYTICS)
                     && Text(row, "InitiatorUserId") == viewer.UserId,
                 _ => viewer.Has(PermissionIds.VIEW_RECORDINGS)

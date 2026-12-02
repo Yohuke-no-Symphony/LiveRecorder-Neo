@@ -73,15 +73,14 @@ internal static class AnalyticsApplication
         await RunBoundAsync(settings, log, cancellationToken);
     }
 
-    internal static async Task RunBoundAsync(WorkerSettingsStore settings, Action<string> log, CancellationToken cancellationToken,
-        Func<HttpMessageHandler>? providerHandlerFactory = null, Func<HttpMessageHandler>? apiHandlerFactory = null)
+    internal static async Task RunBoundAsync(WorkerSettingsStore settings, Action<string> log, CancellationToken cancellationToken)
     {
         var options = settings.Current.Worker;
         var logs = new WorkerLogBuffer();
         using var workspace = new AnalyticsWorkspace(WorkerContentFingerprint.Create(new { options.ApiBaseUrl, options.WorkerId }), log);
         using var transport = new AnalyticsExecutionTransport(options);
         var analytics = new AnalyticsWorkerRuntime(log, logs, workspace, transport);
-        await new AnalyticsNodeRuntime(options, settings, analytics, logs, log, apiHandlerFactory, providerHandlerFactory).RunAsync(cancellationToken);
+        await new AnalyticsNodeRuntime(options, settings, analytics, workspace, logs, log).RunAsync(cancellationToken);
     }
 
     private static async Task SynchronizeAsync(WorkerSettingsStore settings, WorkerWelcome welcome, CancellationToken cancellationToken)

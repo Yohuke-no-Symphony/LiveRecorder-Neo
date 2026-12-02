@@ -20,19 +20,11 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
     private readonly SemaphoreSlim creationGate = new(1, 1);
     private IMongoCollection<AiAnalysisJob> Jobs => context.Collection<AiAnalysisJob>("ai_analysis_jobs");
 
-    /// <summary>读取可见录像的共享 AI 后台任务，仅投影公开进度字段。</summary>
-    public Task<IReadOnlyList<AiAnalysisJobSummary>> ListAsync(CancellationToken cancellationToken) => ListAsync(true, cancellationToken);
-
     /// <summary>按用途筛选可见任务，直播记录不要求统计查看权限。</summary>
-    public async Task<IReadOnlyList<AiAnalysisJobSummary>> ListAsync(bool canViewAnalytics, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<AiAnalysisJobSummary>> ListAsync(CancellationToken cancellationToken)
     {
         var sessions = context.Collection<BroadcastSession>("sessions").AsQueryable();
-        var jobs = Jobs.AsQueryable().Where(job => job.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES &&
-            job.Purpose != AiJobPurposes.OPERATIONS_QUESTION);
-        if (!canViewAnalytics)
-        {
-            jobs = jobs.Where(job => job.Purpose == AiJobPurposes.LIVE_MARKERS);
-        }
+        var jobs = Jobs.AsQueryable().Where(job => job.Purpose == AiJobPurposes.LIVE_MARKERS);
         var query = from job in jobs
             join session in sessions on job.SessionId equals session.Id
             where !session.IsTrashed && !session.IsHidden && session.ProjectionReady
@@ -51,10 +43,6 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
         return (await query.Take(200).ToListAsync(cancellationToken)).Select(AiAnalysisJobSummary.From).ToArray();
     }
 
-    /// <summary>读取最新完整报告和增量报告；读取不会触发模型请求。</summary>
-    public Task<AiAnalysisStatus> GetAsync(string sessionId, bool canGenerate, CancellationToken cancellationToken) =>
-        GetAsync(sessionId, AiJobPurposes.ANALYSIS, canGenerate, cancellationToken);
-
     /// <summary>读取指定用途的共享结果，不混用统计分析与记录生成任务。</summary>
     public async Task<AiAnalysisStatus> GetAsync(string sessionId, string purpose, bool canGenerate, CancellationToken cancellationToken)
     {
@@ -69,7 +57,7 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
         var partial = jobs.FirstOrDefault(item => item.State != "Completed" && HasContent(item) &&
             (completed is null || item.CreatedAtUtc > completed.CreatedAtUtc));
         var latest = jobs.FirstOrDefault();
-        var identity = AiArchiveDataSource.Identity(data.Fingerprint(detail, settings), settings.Ai, CurrentIdentityPurpose(purpose));
+        var identity = AiArchiveDataSource.Identity(data.Fingerprint(detail, settings), settings.Ai, purpose);
         var missingFile = completed is not null && purpose == AiJobPurposes.LIVE_MARKERS &&
                           !await MarkerPublisher.ExistsAsync(sessionId, completed.LiveMarkerFileId, cancellationToken);
         if (missingFile)
@@ -93,10 +81,6 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
             Stale = missingFile || (completed ?? partial) is { } report && report.Identity != identity
         };
     }
-
-    /// <summary>同场在途作业去重，已完成快照仅在显式重分析时重新创建。</summary>
-    public Task<AiAnalysisJobSummary> CreateAsync(string sessionId, string ownerId, bool force, CancellationToken cancellationToken) =>
-        CreateAsync(sessionId, ownerId, "", AiJobPurposes.ANALYSIS, force, cancellationToken);
 
     /// <summary>为指定用途创建独立任务并固定发起者姓名；强制重生成使用新的文件身份。</summary>
     public async Task<AiAnalysisJobSummary> CreateAsync(string sessionId, string ownerId, string ownerName, string purpose, bool force,
@@ -140,7 +124,7 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
                     return AiAnalysisJobSummary.From(consumed);
                 }
             }
-            var activeKey = purpose == AiJobPurposes.ANALYSIS ? sessionId : purpose + ":" + sessionId;
+            var activeKey = purpose + ":" + sessionId;
             var purposeFilter = ForPurpose(purpose);
             var active = await Jobs.Find(purposeFilter & Builders<AiAnalysisJob>.Filter.Eq(item => item.ActiveKey, activeKey)).FirstOrDefaultAsync(cancellationToken);
             if (active is not null)
@@ -152,7 +136,7 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
                 return AiAnalysisJobSummary.From(await ClaimAutomaticAsync(active, automaticKey, cancellationToken));
             }
             var fingerprint = data.Fingerprint(detail, settings);
-            var identity = AiArchiveDataSource.Identity(fingerprint, settings.Ai, CurrentIdentityPurpose(purpose));
+            var identity = AiArchiveDataSource.Identity(fingerprint, settings.Ai, purpose);
             if (!force && await Jobs.Find(purposeFilter & Builders<AiAnalysisJob>.Filter.Where(item => item.SessionId == sessionId && item.Identity == identity && item.State == "Completed"))
                     .SortByDescending(item => item.CreatedAtUtc).FirstOrDefaultAsync(cancellationToken) is { } existing)
             {
@@ -168,7 +152,7 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
                 SessionId = sessionId, Title = input.Title, StartedAtUtc = input.StartedAtUtc, DurationMs = input.DurationMs,
                 RecordedDurationMs = input.RecordedDurationMs, TranslationPattern = input.TranslationPattern, SourceFingerprint = input.Fingerprint
             };
-            identity = AiArchiveDataSource.Identity(input.Fingerprint, settings.Ai, CurrentIdentityPurpose(purpose));
+            identity = AiArchiveDataSource.Identity(input.Fingerprint, settings.Ai, purpose);
             var configuration = JsonSerializer.Deserialize<AiSettings>(JsonSerializer.Serialize(settings.Ai, JsonFiles.Options), JsonFiles.Options)!;
             configuration.ApiKey = "";
             configuration.HasApiKey = false;
@@ -176,7 +160,6 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
             var job = new AiAnalysisJob
             {
                 SessionId = sessionId, OwnerId = ownerId, OwnerName = ownerName, Purpose = purpose, ActiveKey = activeKey, Identity = identity,
-                InspectionEnabled = purpose == AiJobPurposes.ANALYSIS,
                 Provenance = automaticKey is null ? TaskProvenance.User(ownerId, ownerName) : TaskProvenance.Automatic(),
                 AutomaticKey = automaticKey, Input = input, SourcePaths = sourcePaths,
                 ProtectedProviderKey = settings.Ai.ApiKey, CredentialFingerprint = AiSettingsSecrets.Fingerprint(settings.Ai),
@@ -239,16 +222,15 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
     }
 
     /// <summary>取消排队任务或通知后台执行器取消当前请求。</summary>
-    public Task CancelAsync(string id, CancellationToken cancellationToken) => CancelAsync(id, true, true, cancellationToken);
+    public Task CancelAsync(string id, CancellationToken cancellationToken) => CancelAsync(id, true, cancellationToken);
 
     /// <summary>按真实任务用途校验取消权限，发布提交开始后拒绝取消。</summary>
-    public async Task CancelAsync(string id, bool canCancelAnalysis, bool canCancelLiveMarkers, CancellationToken cancellationToken)
+    public async Task CancelAsync(string id, bool canCancelLiveMarkers, CancellationToken cancellationToken)
     {
-        var job = await Jobs.Find(item => item.Id == id && item.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES &&
-                item.Purpose != AiJobPurposes.OPERATIONS_QUESTION).FirstOrDefaultAsync(cancellationToken)
+        var job = await Jobs.Find(item => item.Id == id && item.Purpose == AiJobPurposes.LIVE_MARKERS).FirstOrDefaultAsync(cancellationToken)
                   ?? throw AiErrors.CreateException("AI_JOB_NOT_FOUND", 404);
         RequireVisible((await library.GetAsync(job.SessionId, cancellationToken)).Session);
-        if (job.Purpose == AiJobPurposes.LIVE_MARKERS ? !canCancelLiveMarkers : !canCancelAnalysis)
+        if (!canCancelLiveMarkers)
         {
             throw new InfrastructureException(MessageCode.LIBRARY_ACCESS_DENIED, 403);
         }
@@ -266,20 +248,15 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
 
     private AiLiveMarkerPublisher MarkerPublisher => liveMarkers;
 
-    private static bool HasContent(AiAnalysisJob job) => job.Purpose == AiJobPurposes.LIVE_MARKERS ? job.Result.LiveMarkers.Count > 0 : job.Result.Topics.Count > 0;
+    private static bool HasContent(AiAnalysisJob job) => job.Result.LiveMarkers.Count > 0;
 
-    private static string CurrentIdentityPurpose(string purpose) =>
-        purpose == AiJobPurposes.ANALYSIS ? purpose + ":SessionInspection" : purpose;
-
-    private static FilterDefinition<AiAnalysisJob> ForPurpose(string purpose) => purpose == AiJobPurposes.LIVE_MARKERS
-        ? Builders<AiAnalysisJob>.Filter.Eq(item => item.Purpose, purpose)
-        : Builders<AiAnalysisJob>.Filter.Eq(item => item.Purpose, AiJobPurposes.ANALYSIS) | Builders<AiAnalysisJob>.Filter.Exists("Purpose", false);
+    private static FilterDefinition<AiAnalysisJob> ForPurpose(string purpose) => Builders<AiAnalysisJob>.Filter.Eq(item => item.Purpose, purpose);
 
     private static void RequirePurpose(string purpose)
     {
-        if (purpose is not (AiJobPurposes.ANALYSIS or AiJobPurposes.LIVE_MARKERS))
+        if (purpose != AiJobPurposes.LIVE_MARKERS)
         {
-            throw AiErrors.CreateException("AI_SETTINGS_INVALID");
+            throw AiErrors.CreateException("AI_JOB_NOT_FOUND", 404);
         }
     }
 

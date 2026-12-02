@@ -61,7 +61,7 @@ internal sealed class AiProviderRequests(IAiChatClient client, TimeProvider time
                 }
                 await checkpoint.SaveMemoryAsync(job, memory, cancellationToken);
                 var recordedRetries = retriesBeforeRecovery + retries;
-                if (singleRequestScope && error.UnknownOutcome || !error.Retryable || recordedRetries >= job.Settings.MaxRequestRetries)
+                if ((singleRequestScope || job.Purpose == AiJobPurposes.LIVE_MARKERS) && error.UnknownOutcome || !error.Retryable || recordedRetries >= job.Settings.MaxRequestRetries)
                 {
                     throw;
                 }

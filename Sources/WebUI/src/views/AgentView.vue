@@ -54,11 +54,16 @@
               v-model:provider-id="draft.providerId" v-model:reasoning-effort="draft.reasoningEffort"
               :providers="providers" :default-provider-id="active?.providerId || defaultProviderId"
               :default-reasoning-effort="active?.reasoningEffort || defaultReasoningEffort"
-              :can-mention-recordings="auth.canViewRecordings" :can-mention-users="auth.canViewOperationsAnalytics"
+              :can-mention-recordings="auth.canViewRecordings" :can-mention-operations="auth.canViewOperationsAnalytics"
               :mention-scope="owner + JSON.stringify(auth.user?.permissions)" :models="models" :default-model="active?.model || defaultModel"
               :label="t(active ? 'agentChat.steer' : 'agentChat.message')" :send-label="t(active ? 'agentChat.steer' : 'agentChat.send')"
-              :can-compose="!id || !!conversation" :can-cancel="!!active" :action="busy ? 'send' : undefined"
-              @submit="submit" @cancel="active && command(active, 'stop')"/>
+              :can-compose="!id || !!conversation" :can-cancel="!!active" :action="busy || presetBusy ? 'send' : undefined"
+              @submit="submit" @cancel="active && command(active, 'stop')">
+              <template #preset>
+                <AgentPresetControls v-if="owner" :key="owner" compact :conversation="conversation" :disabled="busy"
+                                    @busy="presetBusy = $event" @account="newPresetId = $event" @conversation="updatePreset"/>
+              </template>
+            </AgentComposer>
           </div>
         </template>
       </div>
@@ -104,6 +109,7 @@ import ContentLoading from '@/components/common/ContentLoading.vue'
 import AgentShareDialog from '@/components/agent/AgentShareDialog.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
 import type {AgentModelProvider,AgentModelSelection} from '@/models/agentChat'
+import AgentPresetControls from '@/components/agent/AgentPresetControls.vue'
 import AgentComposer from '@/components/agent/AgentComposer.vue'
 import AgentQuestion from '@/components/agent/AgentQuestion.vue'
 import AgentTurnView from '@/components/agent/AgentTurn.vue'
@@ -126,6 +132,10 @@ const titleInput = ref('')
 const renameOpen = computed({get: () => !!renameTarget.value, set: open => { if (!open) { renameTarget.value = undefined } }})
 const actionError = ref('')
 const actionBusy = ref(false)
+const presetBusy = ref(false), newPresetId = ref<string | null>()
+function updatePreset(value: AgentConversation): void {
+  if (conversation.value?.id === value.id) { conversation.value = value; remember(value) }
+}
 const firstSend = shallowRef<{text: string; mentions: AgentMention[]; draft: Draft; origin: string; destination?: string}>()
 const busy = computed(() => actionBusy.value || !!firstSend.value)
 const deleteTarget = ref<AgentConversation>()
@@ -218,6 +228,8 @@ watch([owner, () => route.query.legacy, legacyRevision], async ([account, legacy
 watch(owner, () =>
 {
   accountRevision++
+  newPresetId.value = undefined
+  presetBusy.value = false
   shareDialog.value = shareBusy.value = false
   renameTarget.value = deleteTarget.value = undefined
   drafts.clear()
@@ -349,7 +361,8 @@ async function sendFirst(value: Draft, clientId: string, mentions: AgentMention[
   {
     if (!key)
     {
-      const created = await AgentAPI.create(text.trim().slice(0, 80), value.creationId)
+      const title = text.trim().slice(0, 80)
+      const created = newPresetId.value === undefined ? await AgentAPI.create(title,value.creationId) : await AgentAPI.create(title,value.creationId,newPresetId.value)
       if (!sameAccount()) { return }
       key = created.id
       drafts.set(key, value)
@@ -383,7 +396,7 @@ async function sendFirst(value: Draft, clientId: string, mentions: AgentMention[
 }
 async function submit(): Promise<void>
 {
-  if (!owner.value || busy.value || !draft.value.text.trim()) { return }
+  if (!owner.value || busy.value || presetBusy.value || !draft.value.text.trim()) { return }
   const source = id.value
   const value = draft.value
   const text = value.text

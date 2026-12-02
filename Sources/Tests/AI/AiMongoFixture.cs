@@ -65,14 +65,14 @@ internal sealed class AiMongoFixture : IAsyncDisposable
 
     internal async Task<TranscodeWorker> RegisterNodeAsync(CancellationToken cancellationToken = default)
     {
-        var created = await Workers.CreateAsync("AI test node", "Analytics", cancellationToken);
+        var created = await Workers.CreateAsync("AI test node", "Agent", cancellationToken);
         await Workers.ConnectAsync(new()
         {
-            WorkerId = created.Worker.Id, Secret = created.Secret, Kind = "Analytics",
+            WorkerId = created.Worker.Id, Secret = created.Secret, Kind = "Agent",
             ExpectedConfigurationRevision = created.Worker.ConfigurationRevision,
             InitialConfiguration = new()
             {
-                TempDirectory = Workspace.Paths.DataDirectory, MinimumFreeBytes = 0, MaxConcurrentEncodes = 1
+                PythonWorkDirectory = Workspace.Paths.DataDirectory, TempDirectory = Workspace.Paths.DataDirectory, MinimumFreeBytes = 0, MaxConcurrentEncodes = 1
             },
             Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION }
         }, cancellationToken);

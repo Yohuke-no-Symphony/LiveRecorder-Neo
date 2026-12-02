@@ -113,7 +113,7 @@ describe('Worker管理', () =>
   it('Agent 配置校验独立并发并保存工作目录、解释器和磁盘预留，语言切换保留草稿', async () =>
   {
     const agent: AgentWorker = {...worker,kind:'Agent',configuration:defaultWorkerConfiguration('Agent')}
-    Object.assign(agent.configuration,{ffmpegPath:'unused',maxCacheBytes:123})
+    Object.assign(agent.configuration,{ffmpegPath:'unused'})
     vi.mocked(TranscodingAPI.workers).mockResolvedValue([agent])
     const wrapper = await open('Agent')
     await button(wrapper,'编辑 Worker').trigger('click')
@@ -133,12 +133,13 @@ describe('Worker管理', () =>
       expect(field('agentConcurrency').element).toHaveProperty('value','0')
     }
     await field('agentConcurrency').setValue('3')
+    await field('markerCacheGiB').setValue('5')
     await field('pythonExecutable').setValue('/opt/python/bin/python3')
     await field('freeGiB').setValue('3')
     await dialog.get('form').trigger('submit')
     await flushPromises()
     expect(TranscodingAPI.updateWorker).toHaveBeenCalledWith('node-1',expect.objectContaining({
-      configuration:{maxConcurrentJobs:3, minimumFreeBytes:3 * 1024 ** 3,
+      configuration:{maxConcurrentJobs:3, maxCacheBytes:5 * 1024 ** 3, minimumFreeBytes:3 * 1024 ** 3,
         pythonExecutable:'/opt/python/bin/python3', pythonWorkDirectory:'/srv/agent/python'},
     }))
   })

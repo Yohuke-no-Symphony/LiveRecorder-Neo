@@ -23,6 +23,7 @@ internal static class AgentSetup
                 .DefaultValue(string.IsNullOrEmpty(current.PythonWorkDirectory) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Yohuke.LiveRecorder", "agent", "python-work") : current.PythonWorkDirectory)).Trim()),
             MaxConcurrentJobs = AnsiConsole.Prompt(new TextPrompt<int>("Concurrent agent jobs")
                 .DefaultValue(current.MaxConcurrentJobs).Validate(input => input is >= 1 and <= 64)),
+            MaxCacheBytes = Bytes("Live marker cache limit (GiB)", current.MaxCacheBytes, 1024d * 1024 * 1024, 1d / 1024),
             MinimumFreeBytes = Bytes("Minimum free disk space (GiB)", current.MinimumFreeBytes, 1024d * 1024 * 1024, 0),
         });
         WorkerConfigurationValidation.Validate(result, "Agent");

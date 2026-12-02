@@ -1,5 +1,4 @@
 using System.Security.Claims;
-using System.Globalization;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Application.Auth;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
@@ -72,26 +71,6 @@ public static class OperationsAnalyticsEndpoints
         api.MapPost("/reports/{id}/multi-room-shares", async (string id, OperationsAnalyticsMultiRoomSharesQuery query, bool? snapshot,
             HttpContext http, OperationsAnalyticsRankingService rankings, CancellationToken ct) =>
             Results.Ok(await rankings.ReadMultiRoomSharesAsync(id, UserId(http), query, ct, snapshot ?? false)));
-        var ai = api.MapGroup("/reports/{id}/ai");
-        ai.MapPost("", async (string id, OperationsAudiencePreferencesRequest request, HttpContext http,
-            OperationsAudiencePreferencesService preferences, CancellationToken ct) =>
-        {
-            var result = await preferences.CreateAsync(id, UserId(http), http.User.Identity?.Name ?? "", request.Uid,
-                CultureInfo.CurrentUICulture.Name, request.Force, ct);
-            return Results.Accepted($"/api/operations-analytics/reports/{id}/ai/{result.Job!.Id}", result);
-        }).RequireAuthorization(UserPermissionNames.GENERATE_ANALYTICS);
-        ai.MapPost("/status", async (string id, OperationsAudiencePreferencesRequest request, bool? snapshot, HttpContext http,
-            OperationsAudiencePreferencesService preferences, CancellationToken ct) =>
-            Results.Ok(await preferences.LatestAsync(id, UserId(http), request.Uid, ct, snapshot ?? false)));
-        ai.MapGet("/{jobId}", async (string id, string jobId, bool? snapshot, HttpContext http,
-            OperationsAudiencePreferencesService preferences, CancellationToken ct) =>
-            Results.Ok(await preferences.ReadAsync(id, UserId(http), jobId, ct, snapshot ?? false)));
-        ai.MapPost("/{jobId}/cancel", async (string id, string jobId, HttpContext http,
-            OperationsAudiencePreferencesService preferences, CancellationToken ct) =>
-        {
-            await preferences.CancelAsync(id, UserId(http), jobId, ct);
-            return Results.NoContent();
-        }).RequireAuthorization(UserPermissionNames.GENERATE_ANALYTICS);
         return endpoints;
     }
 

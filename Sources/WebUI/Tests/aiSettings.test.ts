@@ -89,7 +89,7 @@ describe('AI 可配置执行额度', () =>
     await flushPromises()
     expect(test.mock.calls[0]?.[0].availableModels).toEqual(['model-a','model-b'])
     expect(ordinary).not.toHaveBeenCalled()
-    expect(wrapper.find('input[aria-label="启用 AI 复盘"]').exists()).toBe(false)
+    expect(wrapper.find('input[aria-label="启用 AI 直播记录生成"]').exists()).toBe(false)
   })
 
   it('支持百万 token 参考值与输出配置，调用次数可设为零不限', async () =>

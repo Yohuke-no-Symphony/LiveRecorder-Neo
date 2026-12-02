@@ -60,9 +60,8 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
         };
     }
 
-    private async Task<AiSettings> SelectModelAsync(JsonObject body, CancellationToken ct)
+    private static AiSettings SelectModel(JsonObject body, ServerSettings configuration)
     {
-        var configuration = await settings.GetAsync(ct);
         if (!configuration.Agent.Enabled)
         {
             throw new InfrastructureException(MessageCode.AI_DISABLED, 409);
@@ -127,20 +126,21 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
     /// <summary>创建空会话，第一次提问时按问题命名。</summary>
     public async Task<AgentConversation> CreateAsync(string owner, JsonObject body, CancellationToken ct)
     {
+        await using var guard = await LockAsync(ct);
         var conversation = new AgentConversation { OwnerId = owner, TitleState = "Pending", Title = Title(body["title"]?.ToString() ?? "") };
         if (body.ContainsKey("clientId"))
         {
             conversation.Id = Hash(JsonSerializer.Serialize(new[] { "create", owner, Required(body, "clientId", 128) }));
+            if (await Conversations.Find(c => c.Id == conversation.Id).AnyAsync(ct))
+            {
+                return await OwnedAsync(conversation.Id, owner, ct);
+            }
         }
-        try
-        {
-            await Conversations.InsertOneAsync(conversation, cancellationToken: ct);
-            return conversation;
-        }
-        catch (MongoWriteException error) when (body.ContainsKey("clientId") && error.WriteError.Category == ServerErrorCategory.DuplicateKey)
-        {
-            return await OwnedAsync(conversation.Id, owner, ct);
-        }
+        var preferences = await ReadPreferencesAsync(owner, ct);
+        conversation.PresetId = body.ContainsKey("presetId") ? ResolvePreset(preferences, RequestedPreset(body))?.Id : preferences.LastPresetId;
+        await Conversations.InsertOneAsync(conversation, cancellationToken: ct);
+        await RememberPresetAsync(preferences, null, conversation.PresetId, ct);
+        return conversation;
     }
 
     /// <summary>通过旧回合解析独立会话地址。</summary>
@@ -172,13 +172,14 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
             if (item is not JsonObject entry || entry["start"] is not JsonValue startValue || !startValue.TryGetValue<int>(out var start) ||
                 entry["length"] is not JsonValue lengthValue || !lengthValue.TryGetValue<int>(out var length) ||
                 start < end || length < 2 || start > text.Length - length || text[start] != '@' ||
-                entry["kind"]?.ToString() is not ("room" or "user" or "session"))
+                entry["kind"]?.ToString() is not ("room" or "user" or "session" or "report"))
             {
                 throw Invalid();
             }
             var kind = entry["kind"]!.ToString();
-            var id = Required(entry, "id", kind == "session" ? 2048 : 24);
-            if (kind != "session" && !id.All(char.IsAsciiDigit))
+            var person = kind is "room" or "user";
+            var id = Required(entry, "id", person ? 24 : 2048);
+            if (person && !id.All(char.IsAsciiDigit))
             {
                 throw Invalid();
             }
@@ -218,6 +219,7 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
         if (turn is not null)
         {
             return turn.ModelQuestion == question.Text && (requestedModel == null || requestedModel == turn.Model) &&
+                (!body.ContainsKey("presetId") || RequestedPreset(body) == turn.PromptPresetId) &&
                 (body["providerId"] is null || body["providerId"]!.ToString() == turn.ProviderId) &&
                 (body["reasoningEffort"] is null || body["reasoningEffort"]!.ToString() == turn.ReasoningEffort) ? turn : throw Conflict();
         }
@@ -233,7 +235,15 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
             SourceSessionIds = question.SessionIds,
             Mentions = body["mentions"]?.Deserialize<OperationsQuestionMention[]>(JsonFiles.Options) ?? []
         };
-        snapshot ??= await SelectModelAsync(body, ct);
+        var configuration = await settings.GetAsync(ct);
+        snapshot ??= SelectModel(body, configuration);
+        var changesSelection = body.ContainsKey("presetId");
+        var idToUse = changesSelection ? RequestedPreset(body) : conversation.PresetId;
+        var preferences = changesSelection || idToUse is not null ? await ReadPreferencesAsync(conversation.OwnerId, ct) : null;
+        var preset = preferences is null ? null : ResolvePreset(preferences, idToUse);
+        var global = string.IsNullOrWhiteSpace(configuration.AgentSystemPrompt) ? AgentSystemPrompt.DEFAULT : configuration.AgentSystemPrompt;
+        turn.SystemPromptSnapshot = preset is null ? global : global + "\n\n" + preset.Text;
+        turn.PromptPresetId = preset?.Id;
         turn.ProviderId = snapshot.ProviderId;
         turn.Model = snapshot.Model;
         turn.ReasoningEffort = snapshot.ReasoningEffort;
@@ -244,6 +254,10 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
         if (turn.CreatedAtUtc < previous.AddMilliseconds(1))
         {
             turn.CreatedAtUtc = previous.AddMilliseconds(1);
+        }
+        if (changesSelection)
+        {
+            await RememberPresetAsync(preferences!, conversation, idToUse, ct);
         }
         await Turns.InsertOneAsync(turn, cancellationToken: ct);
         await Conversations.UpdateOneAsync(c => c.Id == conversation.Id, Builders<AgentConversation>.Update
@@ -289,6 +303,10 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
         {
             key = Hash(JsonSerializer.Serialize(new { key, providerId = next["providerId"]?.ToString(), effort = next["reasoningEffort"]?.ToString() }));
         }
+        if (body.ContainsKey("presetId"))
+        {
+            key = Hash(JsonSerializer.Serialize(new { key, presetId = RequestedPreset(body) }));
+        }
         var targetId = Hash(id + ":fork:" + Required(body, "clientId", 128));
         var branch = await Conversations.Find(c => c.Id == targetId).FirstOrDefaultAsync(ct);
         if (branch is not null && (branch.Deleted || branch.ForkKey != key))
@@ -313,14 +331,16 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
         {
             if (question is not null)
             {
-                snapshot = await SelectModelAsync(next, ct);
+                snapshot = SelectModel(next, await settings.GetAsync(ct));
             }
+            var selected = body.ContainsKey("presetId") ? ResolvePreset(await ReadPreferencesAsync(owner, ct), RequestedPreset(body))?.Id : parent.PresetId;
             branch = new()
             {
                 Id = targetId,
                 OwnerId = owner,
                 Title = parent.Title,
                 ParentId = id,
+                PresetId = selected,
                 BaseTurnId = last?.SourceTurnId ?? last?.Id,
                 BaseWorkspaceId = last?.SourceWorkspaceId ?? last?.ConversationId,
                 SourceWorkspaceIds = prefix.Where(t => t.State == "Completed" && !t.SharedCopy && (t.LegacyJson is null || t.ResumeCount > 0))
@@ -354,6 +374,10 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
         if (question is not null)
         {
             await EnqueueAsync(branch, next, question, ct, snapshot);
+        }
+        else if (body.ContainsKey("presetId"))
+        {
+            await RememberPresetAsync(await ReadPreferencesAsync(owner, ct), null, branch.PresetId, ct);
         }
         branch.Initializing = false;
         await Conversations.UpdateOneAsync(c => c.Id == targetId, Builders<AgentConversation>.Update.Set(c => c.Initializing, false), cancellationToken: ct);

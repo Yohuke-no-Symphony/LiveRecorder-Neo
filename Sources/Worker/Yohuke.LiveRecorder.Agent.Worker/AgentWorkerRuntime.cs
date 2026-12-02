@@ -11,7 +11,8 @@ using Yohuke.LiveRecorder.Transcoding.Worker.Transport;
 
 namespace Yohuke.LiveRecorder.Agent.Worker;
 
-internal sealed class AgentWorkerRuntime(WorkerSettingsStore settings, Action<string> log)
+internal sealed class AgentWorkerRuntime(WorkerSettingsStore settings, Action<string> log,
+    Func<HttpMessageHandler>? providerHandlerFactory = null, Func<HttpMessageHandler>? apiHandlerFactory = null)
 {
     private readonly WorkerLogBuffer logs = new();
     private readonly Dictionary<string, Task> active = new(StringComparer.Ordinal);
@@ -24,6 +25,7 @@ internal sealed class AgentWorkerRuntime(WorkerSettingsStore settings, Action<st
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var options = settings.Current.Worker;
+        using var markers = new AgentLiveMarkerTasks(settings, logs, log, apiHandlerFactory, providerHandlerFactory);
         using var poller = AgentWorkerHttpClient.Create(options);
         try
         {
@@ -34,7 +36,7 @@ internal sealed class AgentWorkerRuntime(WorkerSettingsStore settings, Action<st
                     await using var control = await WorkerControlClient.ConnectAsync(options, lifetime.Token);
                     var welcome = await control.ExchangeAsync<WorkerHello, WorkerWelcome>("Hello", "Welcome",
                         new() { Kind = "Agent", WorkerId = options.WorkerId, Secret = options.Secret }, lifetime.Token);
-                    await ConfigureAsync(welcome.Configuration, welcome.ConfigurationRevision, lifetime.Token);
+                    await ConfigureAsync(welcome.Configuration, welcome.ConfigurationRevision, markers, lifetime.Token);
                     while (!lifetime.IsCancellationRequested)
                     {
                         foreach (var id in active.Where(pair => pair.Value.IsCompleted).Select(pair => pair.Key).ToArray())
@@ -42,22 +44,26 @@ internal sealed class AgentWorkerRuntime(WorkerSettingsStore settings, Action<st
                             active.Remove(id);
                         }
                         var free = workspace is null ? 0 : new DriveInfo(workspace.Root).AvailableFreeSpace;
-                        var state = await control.ExchangeAsync<WorkerHeartbeat, WorkerState>("Heartbeat", "State", new()
+                        var heartbeat = new WorkerHeartbeat()
                         {
                             Capabilities = new()
                             {
                                 OperatingSystem = RuntimeInformation.OSDescription, Architecture = RuntimeInformation.ProcessArchitecture.ToString(),
-                                AgentExecutionVersion = workspace is null || waitingForConfiguration ? 0 : 1
+                                AiExecutionVersion = workspace is null || waitingForConfiguration || !markers.Ready ? 0 : 1,
+                                AgentExecutionVersion = workspace is null || waitingForConfiguration ? 0 : AgentExecutionProtocol.FROZEN_PROMPTS_VERSION
                             },
                             AppliedConfigurationRevision = applied, ConfigurationError = configurationError,
-                            Telemetry = new() { RunningCpu = active.Count, FreeBytes = free },
+                            Telemetry = new() { RunningCpu = active.Count + markers.Count, FreeBytes = free },
                             LogBatch = welcome.LogProtocolVersion > 0 ? logs.GetBatch() : null
-                        }, lifetime.Token);
+                        };
+                        var state = await control.ExchangeAsync<WorkerHeartbeat, WorkerState>("Heartbeat", "State",
+                            markers.Heartbeat(heartbeat, welcome.RecoveryProtocolVersion > 0, active.Count), lifetime.Token);
                         logs.Acknowledge(state.LogAcknowledgement);
-                        await ConfigureAsync(state.Configuration, state.ConfigurationRevision, lifetime.Token);
+                        await ConfigureAsync(state.Configuration, state.ConfigurationRevision, markers, lifetime.Token);
+                        await markers.ApplyAsync(state, active.Count, lifetime.Token);
                         if (workspace is not null && !waitingForConfiguration && free >= settings.Current.Configuration.MinimumFreeBytes)
                         {
-                            await PollAsync(poller, options, workspace, lifetime.Token);
+                            await PollAsync(poller, options, workspace, markers.Count, lifetime.Token);
                         }
                         await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(welcome.HeartbeatSeconds, 1, 5)), lifetime.Token);
                     }
@@ -69,6 +75,7 @@ internal sealed class AgentWorkerRuntime(WorkerSettingsStore settings, Action<st
                 catch (Exception error) when (!lifetime.IsCancellationRequested && error is IOException or SocketException or
                     HttpRequestException or AuthenticationException or OperationCanceledException)
                 {
+                    markers.Disconnect();
                     WriteLog("Agent control connection interrupted (" + error.GetType().Name + ").", "Warning");
                     await Task.Delay(TimeSpan.FromSeconds(3), lifetime.Token);
                 }
@@ -77,17 +84,22 @@ internal sealed class AgentWorkerRuntime(WorkerSettingsStore settings, Action<st
         finally
         {
             await lifetime.CancelAsync();
+            await markers.StopAsync();
             await Task.WhenAll(active.Values);
         }
     }
 
-    private async Task ConfigureAsync(WorkerConfiguration value, int revision, CancellationToken cancellationToken)
+    private async Task ConfigureAsync(WorkerConfiguration value, int revision, AgentLiveMarkerTasks markers, CancellationToken cancellationToken)
     {
         if (applied == revision && workspace is not null)
         {
+            if (!markers.Ready)
+            {
+                markers.Configure(value, workspace.WorkDirectory);
+            }
             return;
         }
-        waitingForConfiguration = active.Count > 0;
+        waitingForConfiguration = active.Count + markers.Count > 0;
         if (waitingForConfiguration)
         {
             return;
@@ -97,6 +109,7 @@ internal sealed class AgentWorkerRuntime(WorkerSettingsStore settings, Action<st
         {
             WorkerConfigurationValidation.Validate(value, "Agent");
             workspace = new(value, settings.Current.Worker);
+            markers.Configure(value, workspace.WorkDirectory);
             Environment.SetEnvironmentVariable("YLR_AGENT_PYTHON", workspace.PythonExecutable);
             Environment.SetEnvironmentVariable("YLR_AGENT_PYTHON_WORK_DIRECTORY", workspace.WorkDirectory);
             configurationError = null;
@@ -109,9 +122,9 @@ internal sealed class AgentWorkerRuntime(WorkerSettingsStore settings, Action<st
         }
     }
 
-    private async Task PollAsync(HttpClient poller, WorkerConnectionOptions options, AgentWorkerWorkspace current, CancellationToken cancellationToken)
+    private async Task PollAsync(HttpClient poller, WorkerConnectionOptions options, AgentWorkerWorkspace current, int markerCount, CancellationToken cancellationToken)
     {
-        while (active.Count < settings.Current.Configuration.MaxConcurrentEncodes)
+        while (active.Count + markerCount < settings.Current.Configuration.MaxConcurrentEncodes)
         {
             using var response = await poller.PostAsync("poll", null, cancellationToken);
             if (response.StatusCode == HttpStatusCode.NoContent)

@@ -11,6 +11,7 @@
     "PythonExecutable": "",
     "PythonWorkDirectory": "",
     "MaxConcurrentJobs": 1,
+    "MaxCacheBytes": 21474836480,
     "MinimumFreeBytes": 2147483648
   }
 }
