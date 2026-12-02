@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+using Yohuke.LiveRecorder.Infrastructure.AI;
 using System.Text.Json;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Localization;
@@ -50,8 +52,14 @@ public sealed class StartupConfigurationStore
     /// <summary>从唯一配置快照读取全局参数，不包含另一份设置文件或主机绝对路径。</summary>
     public ServerSettings ReadSettings()
     {
-        return JsonSerializer.Deserialize<ServerSettings>(JsonSerializer.Serialize(Volatile.Read(ref configuration), JsonFiles.Options), JsonFiles.Options)
-               ?? throw new InvalidDataException("全局设置无效。");
+        var settings = JsonSerializer.Deserialize<ServerSettings>(JsonSerializer.Serialize(Volatile.Read(ref configuration), JsonFiles.Options), JsonFiles.Options)
+                       ?? throw new InvalidDataException("全局设置无效。");
+        if (settings.ModelProviders is not null)
+        {
+            settings.Ai = AiProviderCatalogs.Effective(settings, false);
+            settings.Agent = AiProviderCatalogs.Effective(settings, true);
+        }
+        return settings;
     }
 
     /// <summary>以配置文件所在目录为基准解析数据目录。</summary>
@@ -129,7 +137,18 @@ public sealed class StartupConfigurationStore
             ValidatePaths(snapshot.DataDirectory, snapshot.RecordsDirectory);
             if (settings is not null)
             {
-                foreach (var property in JsonSerializer.SerializeToElement(settings, JsonFiles.Options).EnumerateObject())
+                var properties = JsonSerializer.SerializeToNode(settings, JsonFiles.Options)!.AsObject();
+                if (settings.ModelProviders is not null)
+                {
+                    foreach (var role in new[] { properties["ai"]!.AsObject(), properties["agent"]!.AsObject() })
+                    {
+                        foreach (var field in new[] { "providerId", "provider", "baseUrl", "apiKey", "hasApiKey", "clearApiKey", "model", "availableModels", "reasoningEffort" })
+                        {
+                            role.Remove(field);
+                        }
+                    }
+                }
+                foreach (var property in JsonSerializer.SerializeToElement(properties).EnumerateObject())
                 {
                     snapshot.AdditionalProperties[property.Name] = property.Value.Clone();
                 }

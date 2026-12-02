@@ -48,6 +48,7 @@ public sealed class OpenAiCompatibleChatClientTests
     [InlineData("Enabled", "Max", "auto", "enabled", "max")]
     [InlineData("Default", "Low", "auto", null, "low")]
     [InlineData("Disabled", "High", "required", "disabled", null)]
+    [InlineData("Disabled", "None", "required", "disabled", null)]
     public async Task DeepSeekThinkingUsesCompatibleToolChoice(string mode, string effort, string choice, string? thinking, string? sentEffort)
     {
         using var http = new HttpClient(new AiTestHttpHandler(async request =>
@@ -68,22 +69,23 @@ public sealed class OpenAiCompatibleChatClientTests
         Assert.Equal("next-reasoning", result.Message["reasoning_content"]!.GetValue<string>());
     }
 
-    /// <summary>其他兼容服务不接收 DeepSeek 专属思考参数。</summary>
+    /// <summary>兼容服务收到显式选择的强度，默认强度遵循供应商。</summary>
     [Theory]
-    [InlineData("OpenAI")]
-    [InlineData("Custom")]
-    public async Task OtherProvidersDoNotReceiveDeepSeekParameters(string provider)
+    [InlineData("OpenAI", "XHigh", "xhigh")]
+    [InlineData("Custom", "Max", "max")]
+    [InlineData("OpenAI", "Default", null)]
+    public async Task OtherProvidersReceiveSelectedReasoningEffort(string provider, string effort, string? wireEffort)
     {
         using var http = new HttpClient(new AiTestHttpHandler(async request =>
         {
             var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync())!;
             Assert.Null(body["thinking"]);
-            Assert.Null(body["reasoning_effort"]);
+            Assert.Equal(wireEffort, body["reasoning_effort"]?.ToString());
             return Response("""{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c","function":{"name":"connection_test","arguments":"{}"}}]}}]}""");
         }));
         await new OpenAiCompatibleChatClient(http).CompleteAsync(new()
         {
-            Provider = provider, BaseUrl = "http://localhost/v1", ThinkingMode = "Enabled", ReasoningEffort = "Max"
+            Provider = provider, BaseUrl = "http://localhost/v1", ThinkingMode = "Enabled", ReasoningEffort = effort
         }, "", new(), new(), 1024, CancellationToken.None);
     }
 

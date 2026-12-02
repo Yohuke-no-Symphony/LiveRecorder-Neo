@@ -6,8 +6,8 @@ using System.Text.Json.Nodes;
 using MongoDB.Driver;
 using Xunit;
 using Yohuke.LiveRecorder.AI.Contracts;
-using Yohuke.LiveRecorder.AI.Worker;
-using Yohuke.LiveRecorder.AI.Worker.Storage;
+using Yohuke.LiveRecorder.Analytics.Worker;
+using Yohuke.LiveRecorder.Analytics.Worker.Storage;
 using Yohuke.LiveRecorder.Application.AI;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Files;
@@ -74,7 +74,7 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
             Assert.Equal(HttpStatusCode.OK, configured.StatusCode);
         }
         using var created = await Server.Admin.SendAsync(HttpMethod.Post, "/api/transcoding/workers",
-            new { name = "AI preparation regression", kind = "AI" });
+            new { name = "AI preparation regression", kind = "Analytics" });
         Assert.Equal(HttpStatusCode.OK, created.StatusCode);
         var registration = (await created.Content.ReadFromJsonAsync<JsonObject>(lifetime.Token))!;
         Options = new()
@@ -94,7 +94,7 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
         {
             Assert.Equal(HttpStatusCode.OK, configured.StatusCode);
         }
-        settings = new(Path.Combine(Server.DirectoryPath, "ai-node-settings.json"), "AI");
+        settings = new(Path.Combine(Server.DirectoryPath, "ai-node-settings.json"), "Analytics");
         await settings.SaveAsync(new() { Worker = Options, Configuration = configuration }, lifetime.Token);
     }
 
@@ -141,7 +141,7 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
     internal void SeedBlockedCache()
     {
         var workspace = new AiWorkspace(settings!.Path, WorkerId, logs.Enqueue);
-        var configuration = WorkerConfigurationProjection.ToAi(settings.Current.Configuration);
+        var configuration = WorkerConfigurationProjection.ToAnalytics(settings.Current.Configuration);
         var root = workspace.RegisterRoot(NodeDirectory);
         var corruptDirectory = Path.Combine(root, "jobs", "corrupt");
         Directory.CreateDirectory(corruptDirectory);
@@ -195,9 +195,8 @@ internal sealed class AiWorkerRuntimeHttpFixture : IAsyncDisposable
     internal void StartWorker(bool truncateSource = true)
     {
         truncateFirstSource = truncateSource;
-        running = new AiWorkerRuntime(Options, settings!, logs.Enqueue,
-            () => new AiWorkerTestHttpHandler(observe: ObserveApiAsync),
-            () => new AiWorkerTestHttpHandler(respond: RespondProviderAsync)).RunAsync(lifetime.Token);
+        running = Yohuke.LiveRecorder.Analytics.Worker.Hosting.AnalyticsApplication.RunBoundAsync(settings!, logs.Enqueue, lifetime.Token,
+            () => new AiWorkerTestHttpHandler(respond: RespondProviderAsync), () => new AiWorkerTestHttpHandler(observe: ObserveApiAsync));
     }
 
     internal Task<AiAnalysisJob> ReadJobAsync(string jobId) => Server.Context.Collection<AiAnalysisJob>("ai_analysis_jobs")

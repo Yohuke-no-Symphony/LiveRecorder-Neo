@@ -9,7 +9,7 @@ internal static class WorkerCatalogs
         {
             return;
         }
-        foreach (var kind in BundledPrograms.Workers.Keys)
+        foreach (var kind in BundledPrograms.Workers.Keys.Append("ai"))
         {
             var directory = Path.Combine(workers, kind);
             StandaloneFiles.RejectLink(directory);

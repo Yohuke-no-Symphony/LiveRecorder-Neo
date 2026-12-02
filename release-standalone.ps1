@@ -34,7 +34,7 @@ $windowsVersion = $components -join '.'
 $bundleVersion = $components[0..2] -join '.'
 $tools = Join-Path $PSScriptRoot 'scripts/standalone'
 $manifest = Get-Content (Join-Path $tools 'dependencies.json') -Raw | ConvertFrom-Json -AsHashtable
-$cache = Join-Path $PSScriptRoot '.denpendcy'
+$cache = Join-Path $PSScriptRoot '.dependency'
 $frameworkVersion = '10.0.13'
 $output = Join-Path $PSScriptRoot 'Artifacts/standalone' $Version
 [IO.Directory]::CreateDirectory($output) | Out-Null
@@ -75,6 +75,7 @@ foreach ($target in $runtimes) {
             Invoke-StandaloneTool 'dotnet' (@('publish', $project) + $publishArguments + @('-p:PublishSingleFile=true', '--output', $destination))
         }
 
+        & (Join-Path $tools 'Publish-AgentPython.ps1') -Runtime $target -Destination (Join-Path $payload 'workers/agent/python')
         $webPayload = Join-Path $server 'webui'
         [IO.Directory]::CreateDirectory($webPayload) | Out-Null
         Get-ChildItem -LiteralPath (Join-Path $web 'dist') -Force | Copy-Item -Destination $webPayload -Recurse -Force

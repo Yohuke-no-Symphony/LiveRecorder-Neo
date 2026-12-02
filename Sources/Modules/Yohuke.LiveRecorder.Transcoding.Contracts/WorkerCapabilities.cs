@@ -11,6 +11,7 @@ public sealed record WorkerCapabilities
     public int RecordingVersion { get; set; }
     public int RecordingUploadAbandonmentVersion { get; set; }
     public int AiExecutionVersion { get; set; }
+    public int AgentExecutionVersion { get; set; }
     public int AnalyticsExecutionVersion { get; set; }
     public List<EncoderCapability> Encoders { get; set; } = [];
 }

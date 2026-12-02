@@ -114,6 +114,8 @@ internal sealed class StandaloneWebServer : IAsyncDisposable
     /// <summary>读取此安装中五种节点的实时控制连接和任务状态。</summary>
     public Task<StandaloneWorker[]> GetWorkersAsync(CancellationToken cancellationToken) => workers.GetAsync(cancellationToken);
 
+    internal Task<string> PythonWorkDirectoryAsync(string? directory, CancellationToken token) => workers.PythonWorkDirectoryAsync(directory, token);
+
     internal Task PrepareWorkerAsync(string kind, string root, int webPort, int controlPort, CancellationToken token) =>
         workers.PrepareAsync(root, webPort, controlPort, token, kind);
 

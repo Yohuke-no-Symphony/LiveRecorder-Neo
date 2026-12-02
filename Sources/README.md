@@ -28,12 +28,13 @@ pnpm dev
 启动本机 Debug Server 并完成安装后，在仓库根目录用 PowerShell 7.4 或更高版本启动 Worker。
 
 ```powershell
-pwsh ./scripts/start-debug-workers.ps1 -Kind AI
+pwsh ./scripts/start-debug-workers.ps1 -Kind Agent
+pwsh ./scripts/start-debug-workers.ps1 -Kind Agent -PythonWorkDirectory /absolute/path/agent-work
 pwsh ./scripts/start-debug-workers.ps1 -All
 pwsh ./scripts/start-debug-workers.ps1 -All -ServerUrl http://127.0.0.1:9091 -ControlPort 4791
 ```
 
-`-Kind` 接受 `Transcoding`、`Clipping`、`Recording`、`AI` 或 `Analytics`，`-All` 同时启动五种。HTTP 地址默认是 `http://127.0.0.1:9089`，可用 `-ServerUrl` 指定其他本机地址。控制通道连接 `127.0.0.1`，默认端口为 `4790`，可通过 `-ControlPort` 指定与服务端 `TranscodingControl:Port` 一致的端口。TCP 不启用 TLS。
+`-Kind` 接受 `Transcoding`、`Clipping`、`Recording`、`Analytics` 或 `Agent`，`-All` 同时启动五种。HTTP 地址默认是 `http://127.0.0.1:9089`，可用 `-ServerUrl` 指定其他本机地址。控制通道连接 `127.0.0.1`，默认端口为 `4790`，可通过 `-ControlPort` 指定与服务端 `TranscodingControl:Port` 一致的端口。TCP 不启用 TLS。
 
 首次启动时输入管理员邮箱和密码。脚本按主站地址将邮箱和登录会话保存到 Git 忽略的 `.worker/` 下。后续启动自动复用有效会话，会话失效时会带上已保存的邮箱重新提示登录。
 
@@ -55,7 +56,7 @@ pwsh ./release.ps1 --all --version 1.2.3
 
 产物目录为 `Artifacts/server/<version>/<runtime>/`，压缩包为 `Artifacts/server/<version>/server-<version>-<runtime>.zip`，解压后直接得到运行文件。程序自带 .NET 运行时；保留同目录的 `webui/` 和 `appsettings*.json`，FFmpeg 与 ffprobe 另行安装。
 
-独立 Worker 使用 `pwsh ./release-worker.ps1 -Runtime win-x64 --version 1.2.3` 发布，支持同样的平台和 `--all` 参数。每个平台生成一个 `Artifacts/workers/<version>/workers-<version>-<runtime>.zip`，包内 `transcoding/`、`clip/`、`recording/`、`ai/` 和 `analytics/` 分别提供转码、切片、录像、AI 和[运营分析 Worker](Worker/Yohuke.LiveRecorder.Analytics.Worker/README.md) 的程序及部署说明。
+独立 Worker 使用 `pwsh ./release-worker.ps1 -Runtime win-x64 --version 1.2.3` 发布，支持同样的平台和 `--all` 参数。每个平台生成一个 `Artifacts/workers/<version>/workers-<version>-<runtime>.zip`，包内 `transcoding/`、`clip/`、`recording/`、`analytics/` 和 `agent/` 分别提供转码、切片、录像、[运营和 AI 分析](Worker/Yohuke.LiveRecorder.Analytics.Worker/README.md)及[Agent Worker](Worker/Yohuke.LiveRecorder.Agent.Worker/README.md) 的程序及部署说明。
 
 ## 部署与配置
 
@@ -120,7 +121,9 @@ pwsh ./scripts/debug-clear-standalone-install.ps1
 
 命令将当前用户的 `Yohuke.LiveRecorder/Standalone.Debug/active.json` 原样改名为同目录的 `active.json.<唯一标识>.bak`，包含上次选择的目录和已有的迁移回执指针。加上 `-WhatIf` 可以预览。需要恢复时，退出调试版，将输出所指的备份改回 `active.json`。
 
-脚本复用发布清单及下载缓存，准备本机 MongoDB、数据库工具、FFmpeg 和 WebUI。Windows 缺少 WebView2 时会使用已校验的离线安装器补装。之后每次构建桌面项目，MSBuild 会同步 ServerHost、五种 Worker、调试符号和已生成的网页资源。在 Rider 的「附加到进程」中选择 `Yohuke.LiveRecorder.Standalone.ServerHost` 或相应的 `ylr-*-worker` 即可调试子进程。
+首次联网时可以从仓库根目录运行 `pwsh ./install-dependency.ps1`，单独准备当前平台的发布依赖。用 `-Runtime win-x64` 预下载其他平台，或用 `-Component Python`、`-Component MongoDB` 单独准备一个组件。下载文件按 SHA-256 校验并保存在 `.dependency/`，后续调试和发布命中缓存即可离线复用这些文件。
+
+调试脚本复用发布清单及下载缓存，准备本机 MongoDB、数据库工具、FFmpeg、Python 和 WebUI。Windows 缺少 WebView2 时会使用已校验的离线安装器补装。之后每次构建桌面项目，MSBuild 会同步 ServerHost、五种 Worker、调试符号和已生成的网页资源。在 Rider 的「附加到进程」中选择 `Yohuke.LiveRecorder.Standalone.ServerHost` 或相应的 `ylr-*-worker` 即可调试子进程。
 
 ## 独立桌面版发布
 
@@ -135,7 +138,17 @@ pwsh ./release-standalone.ps1 -RuntimeIdentifier osx-arm64 -Version 1.2.3
 
 `-Runtime` 是 `-RuntimeIdentifier` 的兼容别名。Windows x64 安装程序可在 macOS 或 Windows 构建，脚本自动查找 NSIS，也可以通过 `-NsisPath` 指定编译器。安装程序按当前用户安装，检测到系统缺少 WebView2 时调用包内离线安装程序。macOS arm64 磁盘映像需在 macOS 构建，默认使用临时签名。传入 `-MacCodeSignIdentity` 可使用本机 Developer ID Application 证书。当前 MongoDB 版本面向 Windows 11 x64 与 macOS 15 及以上的 Apple Silicon 设备。
 
-产物位于 `Artifacts/standalone/<版本>/`，文件名为 `standalone-<版本>-win-x64-setup.exe` 和 `standalone-<版本>-osx-arm64.dmg`。发布脚本按清单下载并校验依赖，之后可复用本地缓存。MongoDB 缓存位于 `.denpendcy/mongodb/<版本>/<RID>/`。分发时，请在安装包下载位置提供第三方许可与对应源码的链接。[依赖清单](../scripts/standalone/dependencies.json) · [第三方许可与对应源码](../scripts/standalone/THIRD-PARTY.md)
+产物位于 `Artifacts/standalone/<版本>/`，文件名为 `standalone-<版本>-win-x64-setup.exe` 和 `standalone-<版本>-osx-arm64.dmg`。发布脚本按清单下载并校验依赖，之后可复用本地缓存。MongoDB 缓存位于 `.dependency/mongodb/<版本>/<RID>/`。分发时，请在安装包下载位置提供第三方许可与对应源码的链接。[依赖清单](../scripts/standalone/dependencies.json) · [第三方许可与对应源码](../scripts/standalone/THIRD-PARTY.md)
+
+## Agent 对话
+
+管理员在「设置 → AI 设置」添加供应商，配置密钥、可用模型及每个模型的思考强度。分析使用管理员指定的全局模型与强度，Agent 可启用多个供应商。管理员给使用者授予 `agent.use` 后即可开始对话。运营报表和 AI 复盘由 Analytics Worker 执行，对话由 Agent Worker 执行。[Agent Worker 部署](Worker/Yohuke.LiveRecorder.Agent.Worker/README.md)
+
+从主导航打开 Agent，可以输入时间范围、用 `@` 选择主播或观众，再从输入框的模型弹层选择本轮模型与思考强度。已有会话也可以切换。已提交的回合沿用提交时的选择。工具按账号已有权限读取录播、直播中已落盘的事件和报表。产生的图表和数据文件随会话保存。创建切片、报表、AI 分析或直播标记时，操作参数会显示在对话中，确认后才会创建相应业务任务。
+
+左栏可以新建、打开、改名或删除会话。首次成功回答后会自动生成短标题。所有者可选择已结束的回合，将截至该回合的问答和已发布附件分享给指定账号。接收者在「分享给我」查看快照，也可以分支到自己的会话继续提问。撤销分享后，已经创建的分支仍可使用。
+
+编辑历史问题、重新生成和分支都会保留原对话。每个会话固定到领取它的 Agent Worker，文件工作区的位置可在节点配置中指定。
 
 ## 分布式转码
 

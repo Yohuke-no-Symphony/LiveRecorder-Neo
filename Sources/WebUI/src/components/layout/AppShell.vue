@@ -1,15 +1,15 @@
 <template>
   <v-navigation-drawer v-model="drawer" :permanent="!mobile" width="240" color="background">
-    <router-link to="/" class="shell-brand">
+    <router-link to="/" class="shell-brand" :aria-label="t('core.brand.name')">
       <AppBrand/>
     </router-link>
     <v-list class="px-3" nav density="comfortable">
-      <v-list-item v-for="link in links" :key="link.to" :to="link.to" :prepend-icon="link.icon" :title="link.title"
-                   color="primary" rounded="lg" class="mb-1" :exact="link.to === '/'"/>
+      <v-list-item v-for="link in links" :key="link.to" :to="link.to" :prepend-icon="link.icon" :title="link.title" :aria-label="link.title"
+                   v-bind="link.to === '/agent' ? agentNavigation : {}" color="primary" rounded="lg" class="mb-1" :exact="link.to === '/'"/>
       <template v-if="adminLinks.length">
         <div class="nav-group">{{ t('shell.nav.management') }}</div>
         <v-list-item v-for="link in adminLinks" :key="link.to" :to="link.to" :prepend-icon="link.icon"
-                     :title="link.title" color="primary" rounded="lg" class="mb-1"/>
+                     :title="link.title" :aria-label="link.title" color="primary" rounded="lg" class="mb-1"/>
       </template>
     </v-list>
     <template #append>
@@ -44,7 +44,7 @@
     </div>
   </v-app-bar>
   <v-main>
-    <main class="page-container" :class="{ 'page-container-fill': route.meta.fillViewport }">
+    <main class="page-container" :class="{ 'page-container-fill': route.meta.fillViewport, 'agent-shell-page':route.name === 'agent-chat' }">
       <slot/>
     </main>
   </v-main>
@@ -73,6 +73,10 @@ const router = useRouter()
 const theme = useTheme()
 const {mobile} = useDisplay()
 const drawer = ref(!mobile.value)
+const agentNavigation = computed(() => ({
+  active: route.name === 'agent-chat',
+  'aria-current': route.name === 'agent-chat' ? 'page' as const : undefined,
+}))
 const volumes = ref<StorageVolume[]>([])
 const recordingVolume = computed(() => volumes.value.find(volume => volume.id === 'recordings'))
 const error = ref('')
@@ -91,6 +95,7 @@ const links = computed(() => [
     title: t('shell.nav.operationsAnalytics'),
     icon: 'mdi-chart-box-outline'
   }] : []),
+  ...(auth.canUseAgent ? [{to: '/agent', title: t('shell.nav.agent'), icon: 'mdi-chat-outline'}] : []),
   {to: '/trash', title: t('shell.nav.trash'), icon: 'mdi-delete-outline'},
 ])
 const adminLinks = computed(() => [
@@ -190,4 +195,8 @@ async function logout(): Promise<void> {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+</style>
+
+<style scoped>
+.page-container.agent-shell-page { padding: 0; max-width: none; }
 </style>

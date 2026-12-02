@@ -1,5 +1,5 @@
 export const transcodingZh = {
-  aiTitle: 'AI', aiWorkers: 'AI Worker', aiConcurrency: 'AI 并发任务数', invalidAiWorker: '请填写名称，并检查 AI 并发、缓存空间和传输上限。',
+  agentTitle: 'Agent', agentWorkers: 'Agent Worker', agentConcurrency: '并发任务数', invalidAgentWorker: '请检查 Agent 节点名称、目录和资源设置。', pythonExecutable: 'Python 解释器路径（留空使用内置解释器）', pythonWorkDirectory: 'Python 工作目录',
   analyticsTitle: '运营分析', analyticsWorkers: '运营分析 Worker', analyticsConcurrency: '并发分析任务数', invalidAnalyticsWorker: '请填写名称，并检查分析并发、缓存空间和传输上限。',
   viewAssignments: '分配情况', workerAssignments: '分配情况 · {name}', assignmentsLoading: '正在读取分配情况', assignmentsEmpty: '暂无分配的直播间', assignmentsLoadFailed: '分配情况读取失败',
   recordingTitle: '录像', recordingWorkers: '录像 Worker', recordingSpoolDirectory: '录制缓存目录', recordingSpoolGiB: '录制缓存上限（GiB）', recordingConcurrency: '同时录制房间数',
@@ -26,7 +26,7 @@ export const transcodingZh = {
 }
 
 export const transcodingEn: Record<keyof typeof transcodingZh, string> = {
-  aiTitle: 'AI', aiWorkers: 'AI workers', aiConcurrency: 'Concurrent AI jobs', invalidAiWorker: 'Enter a name and check AI concurrency, cache space and transfer limits.',
+  agentTitle: 'Agent', agentWorkers: 'Agent workers', agentConcurrency: 'Concurrent jobs', invalidAgentWorker: 'Check the agent name, paths and resource limits.', pythonExecutable: 'Python executable (leave empty for bundled Python)', pythonWorkDirectory: 'Python working directory',
   analyticsTitle: 'Analytics', analyticsWorkers: 'Analytics workers', analyticsConcurrency: 'Concurrent analytics jobs', invalidAnalyticsWorker: 'Enter a name and check analytics concurrency, cache space and transfer limits.',
   viewAssignments: 'Assignments', workerAssignments: 'Assignments · {name}', assignmentsLoading: 'Loading assignments', assignmentsEmpty: 'No rooms assigned', assignmentsLoadFailed: 'Unable to load assignments',
   recordingTitle: 'Recording', recordingWorkers: 'Recording workers', recordingSpoolDirectory: 'Recording cache directory', recordingSpoolGiB: 'Recording cache limit (GiB)', recordingConcurrency: 'Concurrent recording rooms',
@@ -53,7 +53,7 @@ export const transcodingEn: Record<keyof typeof transcodingZh, string> = {
 }
 
 export const transcodingJa: Record<keyof typeof transcodingZh, string> = {
-  aiTitle: 'AI', aiWorkers: 'AI Worker', aiConcurrency: 'AI 同時実行数', invalidAiWorker: '名前を入力し、AI 同時実行数、キャッシュ容量、転送上限を確認してください。',
+  agentTitle: 'Agent', agentWorkers: 'Agent Worker', agentConcurrency: '同時実行数', invalidAgentWorker: 'Agent の名前、ディレクトリ、リソース設定を確認してください。', pythonExecutable: 'Python 実行ファイル（空欄で同梱版を使用）', pythonWorkDirectory: 'Python の作業ディレクトリ',
   analyticsTitle: '運営分析', analyticsWorkers: '運営分析 Worker', analyticsConcurrency: '分析の同時実行数', invalidAnalyticsWorker: '名前を入力し、分析の同時実行数、キャッシュ容量、転送上限を確認してください。',
   viewAssignments: '割り当て状況', workerAssignments: '割り当て状況 · {name}', assignmentsLoading: '割り当て状況を読み込み中', assignmentsEmpty: '割り当てられたルームはありません', assignmentsLoadFailed: '割り当て状況を読み込めませんでした',
   recordingTitle: '録画', recordingWorkers: '録画 Worker', recordingSpoolDirectory: '録画キャッシュディレクトリ', recordingSpoolGiB: '録画キャッシュ上限（GiB）', recordingConcurrency: '同時録画ルーム数',

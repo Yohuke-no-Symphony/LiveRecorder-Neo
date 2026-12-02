@@ -9,7 +9,7 @@ import { VBtn } from 'vuetify/components/VBtn'
 import { MediaAPI } from '../src/apis/MediaAPI'
 import { TranscodingAPI } from '../src/apis/TranscodingAPI'
 import { TaskHistoryAPI } from '../src/apis/TaskHistoryAPI'
-import { defaultWorkerConfiguration, type AiWorker, type AnalyticsWorker, type ClippingWorker, type RecordingWorker, type TranscodingWorker, type Worker } from '../src/models/transcoding'
+import { defaultWorkerConfiguration, type AgentWorker, type AnalyticsWorker, type ClippingWorker, type RecordingWorker, type TranscodingWorker, type Worker } from '../src/models/transcoding'
 import { i18n } from '../src/plugins/i18n'
 import WorkersView from '../src/views/WorkersView.vue'
 
@@ -30,7 +30,7 @@ const mounted: VueWrapper[] = []
 let transcoding: TranscodingWorker
 let clipping: ClippingWorker
 let recording: RecordingWorker
-let ai: AiWorker
+let agent: AgentWorker
 let analytics: AnalyticsWorker
 let pinia: Pinia
 
@@ -64,9 +64,9 @@ beforeEach(() =>
   transcoding = { id: 'transcoding-1', kind: 'Transcoding', name: '转码节点甲', enabled: true, configuration: defaultWorkerConfiguration(), configurationRevision: 1, appliedConfigurationRevision: 1, lastSeenAtUtc: null, configurationError: null }
   clipping = { ...transcoding, id: 'clipping-1', kind: 'Clipping', name: '切片节点乙', configuration: defaultWorkerConfiguration('Clipping') }
   recording = { ...transcoding, id: 'recording-1', kind: 'Recording', name: '录像节点丙', configuration: defaultWorkerConfiguration('Recording') }
-  ai = { ...transcoding, id: 'ai-1', kind: 'AI', name: 'AI节点丁', configuration: defaultWorkerConfiguration('AI') }
+  agent = { ...transcoding, id: 'agent-1', kind: 'Agent', name: 'Agent节点丁', configuration: defaultWorkerConfiguration('Agent') }
   analytics = { ...transcoding, id: 'analytics-1', kind: 'Analytics', name: '分析节点戊', configuration: defaultWorkerConfiguration('Analytics') }
-  vi.mocked(TranscodingAPI.workers).mockResolvedValue([transcoding, clipping, recording, ai, analytics])
+  vi.mocked(TranscodingAPI.workers).mockResolvedValue([transcoding, clipping, recording, agent, analytics])
   vi.mocked(TaskHistoryAPI.active).mockResolvedValue({})
 })
 
@@ -86,7 +86,7 @@ describe('独立Worker管理页', () =>
   {
     const wrapper = await open()
     expect(wrapper.get('h1').text()).toBe('Worker')
-    expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['转码', '切片', '录像', '运营分析', 'AI'])
+    expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['转码', '切片', '录像', '运营分析', 'Agent'])
     expect(wrapper.text()).toContain('转码节点甲')
     expect(wrapper.text()).not.toContain('切片节点乙')
     expect(TranscodingAPI.workers).toHaveBeenCalledTimes(1)
@@ -144,9 +144,9 @@ describe('独立Worker管理页', () =>
   {
     const wrapper = await open()
     for (const [language, title, tabs] of [
-      ['zh-CN', 'Worker', ['转码', '切片', '录像', '运营分析', 'AI']],
-      ['en-US', 'Workers', ['Transcoding', 'Clipping', 'Recording', 'Analytics', 'AI']],
-      ['ja-JP', 'Worker', ['トランスコード', '切り抜き', '録画', '運営分析', 'AI']],
+      ['zh-CN', 'Worker', ['转码', '切片', '录像', '运营分析', 'Agent']],
+      ['en-US', 'Workers', ['Transcoding', 'Clipping', 'Recording', 'Analytics', 'Agent']],
+      ['ja-JP', 'Worker', ['トランスコード', '切り抜き', '録画', '運営分析', 'Agent']],
     ] as const)
     {
       i18n.global.locale.value = language
@@ -157,13 +157,13 @@ describe('独立Worker管理页', () =>
     }
   })
 
-  it('AI分类仅显示AI节点并取消前一类型的在途请求', async () =>
+  it('Agent分类仅显示Agent节点并取消前一类型的在途请求', async () =>
   {
     const wrapper = await open()
     const request = vi.mocked(TranscodingAPI.workers).mock.calls.at(-1)![0]!
-    await selectTab(wrapper, 'AI')
+    await selectTab(wrapper, 'Agent')
     expect(request.aborted).toBe(true)
-    expect(wrapper.text()).toContain('AI节点丁')
+    expect(wrapper.text()).toContain('Agent节点丁')
     expect(wrapper.text()).not.toContain('转码节点甲')
     expect(wrapper.text()).not.toContain('切片节点乙')
     expect(wrapper.text()).not.toContain('录像节点丙')

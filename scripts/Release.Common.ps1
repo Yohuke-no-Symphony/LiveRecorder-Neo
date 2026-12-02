@@ -41,12 +41,33 @@ function Compress-ReleaseArtifact
 
     try
     {
-        [System.IO.Compression.ZipFile]::CreateFromDirectory(
-            $OutputDirectory,
-            $temporaryArchivePath,
-            [System.IO.Compression.CompressionLevel]::Optimal,
-            $false
-        )
+        if ($Component -eq 'workers' -and -not $Runtime.StartsWith('win-'))
+        {
+            if ($IsLinux)
+            {
+                Push-Location $OutputDirectory
+                try
+                {
+                    & zip -q -r -y $temporaryArchivePath .
+                    if ($LASTEXITCODE -ne 0) { throw "Failed to preserve Worker package permissions and symbolic links." }
+                }
+                finally { Pop-Location }
+            }
+            else
+            {
+                & tar --format zip -cf $temporaryArchivePath -C $OutputDirectory .
+                if ($LASTEXITCODE -ne 0) { throw "Failed to preserve Worker package permissions and symbolic links." }
+            }
+        }
+        else
+        {
+            [System.IO.Compression.ZipFile]::CreateFromDirectory(
+                $OutputDirectory,
+                $temporaryArchivePath,
+                [System.IO.Compression.CompressionLevel]::Optimal,
+                $false
+            )
+        }
         [System.IO.File]::Move($temporaryArchivePath, $archivePath, $true)
     }
     finally

@@ -17,6 +17,7 @@ public sealed record WorkerState
     public List<AiAssignment> AiAssignments { get; set; } = [];
     public List<OperationsAnalyticsAssignment> AnalyticsAssignments { get; set; } = [];
     public List<WorkerLeaseStatus> Leases { get; set; } = [];
+    public List<WorkerLeaseStatus> AiLeases { get; set; } = [];
     public List<WorkerJobRecoveryStatus> RecoveryResults { get; set; } = [];
     public WorkerLogAcknowledgement? LogAcknowledgement { get; set; }
 }

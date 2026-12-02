@@ -26,7 +26,4 @@ public sealed class AiAnalysisMemory
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AiAudienceSectionMemory? AudienceSection { get; set; }
-
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public OperationsQuestionMemory? OperationsQuestion { get; set; }
 }

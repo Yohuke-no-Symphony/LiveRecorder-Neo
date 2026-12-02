@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using Xunit;
@@ -223,6 +224,7 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         await File.AppendAllTextAsync(archivePath, "\n");
         var stale = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsRankingPage>(changed + "/users?snapshot=true"))!;
         Assert.Null(Assert.Single(stale.Items).UserName);
+
     }
 
     private static OperationsAnalyticsJob Job(string ownerId, OperationsAnalyticsQuery query, string state, DateTime created) =>

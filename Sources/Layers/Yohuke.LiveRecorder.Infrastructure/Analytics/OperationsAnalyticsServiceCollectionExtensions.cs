@@ -1,4 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
+using Yohuke.LiveRecorder.Infrastructure.Agent;
+using Yohuke.LiveRecorder.Infrastructure.Library;
+using Yohuke.LiveRecorder.Infrastructure.Jobs;
+using Yohuke.LiveRecorder.Infrastructure.AI;
 using Microsoft.Extensions.Logging;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
@@ -45,11 +49,16 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<OperationsAnalyticsReportService>(),
             provider.GetRequiredService<OperationsAnalyticsIndexStore>(),
             provider.GetRequiredService<ILogger<OperationsAnalyticsRankingService>>()));
-        services.AddSingleton(provider => new OperationsQuestionService(
-            provider.GetRequiredService<IMongoContext>(), provider.GetRequiredService<IAppPaths>(),
-            provider.GetRequiredService<ISettingsStore>(), provider.GetRequiredService<OperationsAnalyticsReportService>(),
-            provider.GetRequiredService<OperationsAudienceArchiveReader>(), provider.GetRequiredService<OperationsAnalyticsRankingService>(),
-            provider.GetRequiredService<TimeProvider>()));
+        services.AddSingleton<AgentArchiveStore>();
+        services.AddSingleton<AgentAudienceDirectory>();
+        services.AddSingleton<AgentIdentityChanges>();
+        services.AddSingleton<AgentIdentityIndex>();
+        services.AddSingleton<AgentIdentityIndexer>();
+        services.AddHostedService<AgentIdentityBackfill>();
+        services.AddSingleton(provider => new AgentDataTools(provider.GetRequiredService<IMongoContext>(), provider.GetRequiredService<AgentArchiveStore>(),
+            provider.GetRequiredService<AgentAudienceDirectory>(), provider.GetRequiredService<OperationsAnalyticsReportService>(),
+            provider.GetRequiredService<OperationsAnalyticsHistoryService>(), provider.GetRequiredService<AiAnalysisService>(),
+            provider.GetRequiredService<MediaJobService>(), provider.GetRequiredService<AgentIdentityIndex>()));
         services.AddSingleton(provider => new OperationsAudiencePreferencesService(
             provider.GetRequiredService<IMongoContext>(),
             provider.GetRequiredService<IAppPaths>(),

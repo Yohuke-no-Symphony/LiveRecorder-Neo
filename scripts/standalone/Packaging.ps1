@@ -96,9 +96,12 @@ function New-StandaloneMacImage {
         $signing += @('--options', 'runtime', '--timestamp')
         $managedSigning = @('--entitlements', (Join-Path $PSScriptRoot 'Managed.entitlements'))
     }
-    foreach ($library in Get-ChildItem -LiteralPath $Payload -Filter '*.dylib' -File -Recurse) {
+    foreach ($library in Get-ChildItem -LiteralPath $Payload -File -Recurse | Where-Object { !$_.LinkTarget -and $_.Extension -in @('.dylib', '.so') }) {
         Invoke-StandaloneTool 'codesign' ($signing + $library.FullName)
     }
+    $python = (Get-Item (Join-Path $Payload 'workers/agent/python/bin/python3')).ResolveLinkTarget($true)
+    if (!$python) { $python = Get-Item (Join-Path $Payload 'workers/agent/python/bin/python3') }
+    Invoke-StandaloneTool 'codesign' ($signing + $python.FullName)
     foreach ($program in $programs) {
         if ([IO.Path]::GetDirectoryName($program) -eq $Payload) { continue }
         $managed = $program.Contains('/server/') -or $program.Contains('/workers/')
@@ -108,6 +111,9 @@ function New-StandaloneMacImage {
             if ($LASTEXITCODE -ne 0) { Invoke-StandaloneTool 'codesign' ($signing + $program) }
         }
     }
+    $workerPython = Join-Path $Payload 'workers/agent/python'
+    [IO.Directory]::Move($workerPython, (Join-Path $resources 'agent-python'))
+    Invoke-StandaloneTool 'ln' @('-s', '../../../Resources/agent-python', $workerPython)
     Invoke-StandaloneTool 'codesign' ($signing + @('--deep') + $managedSigning + $app)
     Invoke-StandaloneTool 'codesign' @('--verify', '--deep', '--strict', $app)
     Invoke-StandaloneTool 'ln' @('-s', '/Applications', (Join-Path $ImageRoot 'Applications'))

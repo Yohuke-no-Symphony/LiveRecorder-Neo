@@ -87,6 +87,8 @@ x86/
 # .NET build artifacts
 /Artifacts/
 /.denpendcy/
+/.dependency/
+/.pnpm-store/
 
 # Publish output
 publish/

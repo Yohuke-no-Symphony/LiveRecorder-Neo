@@ -219,6 +219,15 @@ public sealed class EventArchiveReader : IDisposable
         {
             yield break;
         }
+        await foreach (var item in EnumerateAsync(stream, maximumLength, cancellationToken))
+        {
+            yield return item;
+        }
+    }
+
+    internal static async IAsyncEnumerable<RecordedEventEnvelope> EnumerateAsync(FileStream stream, long maximumLength,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         var length = CommittedLength(stream, maximumLength);
         var guardPurchases = new ArchivedGuardPurchases();
         await foreach (var line in CompleteLinesAsync(stream, 0, length, cancellationToken))

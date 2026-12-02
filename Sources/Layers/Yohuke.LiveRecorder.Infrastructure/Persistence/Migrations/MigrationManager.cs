@@ -1,4 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
+using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Application;
 using Microsoft.Extensions.Logging;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
@@ -33,7 +35,8 @@ public sealed class MigrationManager
     }
 
     /// <summary>在指定的数据库和实例目录上执行所有待迁移区间。</summary>
-    public async Task RunAsync(IMongoDatabase database, IAppPaths paths, CancellationToken cancellationToken = default)
+    public async Task RunAsync(IMongoDatabase database, IAppPaths paths, CancellationToken cancellationToken = default,
+        ServerSettings? installingSettings = null, ISecretProtector? installingProtector = null)
     {
         var store = new MigrationStateStore(database);
         var leaseId = Guid.NewGuid().ToString("N");
@@ -52,7 +55,7 @@ public sealed class MigrationManager
             var acquired = await store.AcquireAsync(state.Version, leaseId, cancellationToken);
             if (acquired is not null)
             {
-                await RunUnderLeaseAsync(store, acquired, database, paths, leaseId, cancellationToken);
+                await RunUnderLeaseAsync(store, acquired, database, paths, leaseId, cancellationToken, installingSettings, installingProtector);
                 return;
             }
             await Task.Delay(TimeSpan.FromMilliseconds(250), clock, cancellationToken);
@@ -60,7 +63,7 @@ public sealed class MigrationManager
     }
 
     private async Task RunUnderLeaseAsync(MigrationStateStore store, MigrationState state, IMongoDatabase database,
-        IAppPaths paths, string leaseId, CancellationToken cancellationToken)
+        IAppPaths paths, string leaseId, CancellationToken cancellationToken, ServerSettings? installingSettings, ISecretProtector? installingProtector)
     {
         using var leaseLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var renewal = RenewLeaseAsync(store, leaseId, leaseLifetime);
@@ -72,7 +75,7 @@ public sealed class MigrationManager
                 {
                     await store.BeginAsync(step, leaseId, leaseLifetime.Token);
                 }
-                await RunStepAsync(step, store, state.Checkpoint, database, paths, leaseId, leaseLifetime.Token);
+                await RunStepAsync(step, store, state.Checkpoint, database, paths, leaseId, leaseLifetime.Token, installingSettings, installingProtector);
                 state.Version = step.To;
                 state.PendingTarget = null;
                 state.Checkpoint = null;
@@ -93,7 +96,7 @@ public sealed class MigrationManager
     }
 
     private async Task RunStepAsync(MigrationStep step, MigrationStateStore store, string? checkpoint,
-        IMongoDatabase database, IAppPaths paths, string leaseId, CancellationToken cancellationToken)
+        IMongoDatabase database, IAppPaths paths, string leaseId, CancellationToken cancellationToken, ServerSettings? installingSettings, ISecretProtector? installingProtector)
     {
         var started = clock.GetTimestamp();
         var phase = nameof(IMigration.PrepareAsync);
@@ -104,7 +107,7 @@ public sealed class MigrationManager
             {
                 var migration = (IMigration)scope.ServiceProvider.GetRequiredService(step.Implementation);
                 var context = new MigrationContext(database, paths, checkpoint,
-                    (cursor, token) => store.SaveCheckpointAsync(step, leaseId, cursor, token), cancellationToken);
+                    (cursor, token) => store.SaveCheckpointAsync(step, leaseId, cursor, token), cancellationToken, installingSettings, installingProtector);
                 await migration.PrepareAsync(context, cancellationToken);
                 phase = nameof(IMigration.MigrateAsync);
                 await migration.MigrateAsync(context, cancellationToken);

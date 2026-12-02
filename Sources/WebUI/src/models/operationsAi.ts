@@ -6,6 +6,13 @@ export interface OperationsAiRoomAlias
   roomId: string
 }
 
+export interface OperationsAiUserAlias
+{
+  alias: string
+  uid: string
+  name: string
+}
+
 export interface OperationsAiEvidence
 {
   id: string
@@ -81,20 +88,10 @@ export interface OperationsAiTurn
   evidence: OperationsAiEvidence[]
   activities: OperationsAiActivity[]
   roomAliases?: OperationsAiRoomAlias[] | null
+  displayNames?: Record<string, string>
+  userAliases?: OperationsAiUserAlias[] | null
   createdAtUtc: string
   finishedAtUtc?: string | null
   errorCode?: string | null
   cancelRequested: boolean
 }
-
-export interface OperationsAiTurnHistory
-{
-  enabled: boolean
-  workerAvailable: boolean
-  turns: OperationsAiTurn[]
-  roomAliases: OperationsAiRoomAlias[]
-  nextBefore?: string | null
-}
-
-export type OperationsAiTurnEvent =
-  { kind: 'turn'; turn: OperationsAiTurn } | { kind: 'draft'; draft: string; revision: number }

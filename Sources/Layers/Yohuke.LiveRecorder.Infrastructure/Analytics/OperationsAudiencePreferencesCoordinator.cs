@@ -214,8 +214,8 @@ internal sealed class OperationsAudiencePreferencesCoordinator(IMongoContext con
         {
             return "AI_DISABLED";
         }
-        return AiConnectionTestCoordinator.ConfigurationFingerprint(settings) != AiConnectionTestCoordinator.ConfigurationFingerprint(root.Settings)
-            || AiSettingsSecrets.Fingerprint(settings) != root.CredentialFingerprint ? "AI_CONFIGURATION_CHANGED" : null;
+        return root.ProtectedProviderKey is null && (AiConnectionTestCoordinator.ConfigurationFingerprint(settings) != AiConnectionTestCoordinator.ConfigurationFingerprint(root.Settings)
+            || AiSettingsSecrets.Fingerprint(settings) != root.CredentialFingerprint) ? "AI_CONFIGURATION_CHANGED" : null;
     }
 
     private async Task<bool> EnsurePartsAsync(AiAnalysisJob root, IReadOnlyList<AiAnalysisJob> existing,
@@ -238,7 +238,7 @@ internal sealed class OperationsAudiencePreferencesCoordinator(IMongoContext con
                 Id = PartId(root.Id, index), OwnerId = root.OwnerId, OwnerName = root.OwnerName, Provenance = root.Provenance,
                 Purpose = root.Purpose, OperationsReportId = root.OperationsReportId, AudienceUid = root.AudienceUid,
                 AudienceParentId = root.Id, AudiencePartIndex = index, AudienceReportArtifactSha256 = root.AudienceReportArtifactSha256,
-                AudienceInput = input, Identity = root.Identity, Settings = root.Settings, CredentialFingerprint = root.CredentialFingerprint,
+                AudienceInput = input, Identity = root.Identity, Settings = root.Settings, ProtectedProviderKey = root.ProtectedProviderKey, CredentialFingerprint = root.CredentialFingerprint,
                 InspectionEnabled = input.InspectionEnabled,
                 TokenBudget = root.TokenBudget, Input = root.Input, CreatedAtUtc = root.CreatedAtUtc,
                 Snapshot = new() { Title = root.Snapshot.Title, SourceFingerprint = root.Snapshot.SourceFingerprint, EvidenceCount = input.Evidence.Count }

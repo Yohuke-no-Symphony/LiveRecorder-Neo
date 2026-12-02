@@ -31,6 +31,7 @@ internal sealed class EndpointMappingStartupFlow(IReadOnlyCollection<string> dev
         app.MapTranscodingEndpoints();
         app.MapClippingEndpoints();
         app.MapRecordingWorkerEndpoints();
+        app.MapAgentEndpoints();
         app.MapAiEndpoints();
         app.MapAiWorkerEndpoints();
         app.MapOperationsAnalyticsWorkerEndpoints();

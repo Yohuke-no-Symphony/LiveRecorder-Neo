@@ -3,6 +3,7 @@ namespace Yohuke.LiveRecorder.Domain;
 /// <summary>持久化权限的稳定标识。</summary>
 public static class PermissionIds
 {
+    public const string AGENT_USE = "agent.use";
     public const string VIEW_RECORDINGS = "recordings.view";
     public const string DOWNLOAD_RECORDINGS = "recordings.download";
     public const string CREATE_CLIPS = "clips.create";

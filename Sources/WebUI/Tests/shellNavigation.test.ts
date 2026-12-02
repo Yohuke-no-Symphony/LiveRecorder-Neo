@@ -109,6 +109,30 @@ describe('页面导航与面包屑', () =>
     expect(wrapper.findAll('.v-breadcrumbs a')).toHaveLength(0)
   })
 
+  it('Agent 使用独立权限，旧报表深链接转入 Agent 工作台', async () =>
+  {
+    const auth = useAuthStore()
+    vi.spyOn(auth, 'bootstrap').mockResolvedValue()
+    vi.spyOn(window,'scrollTo').mockImplementation(() => {})
+    const wrapper = await openShell('/')
+    expect(wrapper.find('.nav-item[data-to="/agent"]').exists()).toBe(false)
+    await applicationRouter.replace('/agent/example')
+    expect(applicationRouter.currentRoute.value.path).toBe('/')
+    auth.user!.permissions = [PERMISSIONS.useAgent]
+    await nextTick()
+    expect(wrapper.get('.nav-item[data-to="/agent"]').text()).toBe('Agent')
+    await router.push('/agent/example')
+    const entry = wrapper.get('.nav-item[data-to="/agent"]')
+    expect(entry.attributes('aria-current')).toBe('page')
+    expect(entry.attributes('active')).toBe('true')
+    await router.push('/account')
+    expect(entry.attributes('aria-current')).toBeUndefined()
+
+    await applicationRouter.replace('/operations-analytics?report=old&aiTurn=turn-2')
+    expect(applicationRouter.currentRoute.value.name).toBe('agent-chat')
+    expect(applicationRouter.currentRoute.value.query).toEqual({legacy:'turn-2'})
+  })
+
   it('没有观看权限时不生成录播库父级链接或侧栏入口', async () =>
   {
     useAuthStore().user!.permissions = []

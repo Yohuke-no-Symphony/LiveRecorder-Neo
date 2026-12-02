@@ -26,6 +26,7 @@ public static class PermissionCatalog
             "shell.permissions.manageLiveMarkersDescription", "mdi-file-document-edit-outline", true, false),
         new(PermissionIds.GENERATE_LIVE_MARKERS, "liveMarkers", "shell.permissions.generateLiveMarkers",
             "shell.permissions.generateLiveMarkersDescription", "mdi-creation-outline", false, false),
+        new(PermissionIds.AGENT_USE, "analytics", "shell.permissions.useAgent", null, "mdi-robot-outline", false, false),
         new(PermissionIds.VIEW_ANALYTICS, "analytics", "shell.permissions.viewAnalytics", null,
             "mdi-chart-timeline-variant", false, false),
         new(PermissionIds.VIEW_OPERATIONS_ANALYTICS, "analytics", "shell.permissions.viewOperationsAnalytics", "shell.permissions.viewOperationsAnalyticsDescription",

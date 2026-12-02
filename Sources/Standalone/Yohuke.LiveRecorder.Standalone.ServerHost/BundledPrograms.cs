@@ -6,11 +6,15 @@ internal sealed class BundledPrograms
     internal static readonly IReadOnlyDictionary<string, string> Workers = new Dictionary<string, string>
     {
         ["recording"] = "ylr-rec-worker", ["transcoding"] = "ylr-tc-worker", ["clip"] = "ylr-clip-worker",
-        ["analytics"] = "ylr-analytics-worker", ["ai"] = "ylr-ai-worker"
+        ["analytics"] = "ylr-analytics-worker", ["agent"] = "ylr-agent-worker"
     };
 
     internal string Mongo(string name) => Require(Path.Combine(root, "mongodb", name));
-    internal string Worker(string kind) => Require(Path.Combine(root, "workers", kind, Workers[kind]));
+    internal string Worker(string kind)
+    {
+        var package = kind == "ai" ? "analytics" : kind;
+        return Require(Path.Combine(root, "workers", package, Workers[package]));
+    }
 
     internal void ConfigureMedia()
     {

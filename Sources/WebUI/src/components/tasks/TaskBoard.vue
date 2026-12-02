@@ -86,7 +86,7 @@ const stateFromQuery = (value: unknown) => typeof value === 'string' && ['all', 
 const taskTypes = computed(() => ['Clip', 'Analysis', 'LiveMarkers',
   ...(auth.isAdmin ? ['Transcode', 'Repair', 'Merge'] : []),
   ...(administration.value ? ['Recording', 'IndexSession'] : []),
-  ...(administration.value || auth.canViewOperationsAnalytics ? ['BuildReport', 'AudiencePreferences', 'OperationsQuestionAnswer'] : [])])
+  ...(administration.value || auth.canViewOperationsAnalytics ? ['BuildReport', 'AudiencePreferences'] : [])])
 const typeFromQuery = (value: unknown) => typeof value === 'string' && taskTypes.value.includes(value) ? value : 'all'
 const searchFromQuery = (value: unknown) => typeof value === 'string' ? value.trim() : ''
 const state = ref(stateFromQuery(route.query.state))

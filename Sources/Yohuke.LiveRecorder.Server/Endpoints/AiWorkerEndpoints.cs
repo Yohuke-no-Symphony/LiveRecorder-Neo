@@ -56,18 +56,6 @@ public static class AiWorkerEndpoints
             http.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(await service.ReadSessionInspectionAsync(WorkerId(http), jobId, Attempt(http), Token(http), query, ct));
         });
-        worker.MapPost("/operations-statistics", async (string jobId, OperationsQuestionAnalyticsQuery query, HttpContext http,
-            AiJobExecutionService service, CancellationToken ct) =>
-        {
-            http.Response.Headers.CacheControl = "private, no-store";
-            return Results.Ok(await service.ReadOperationsStatisticsAsync(WorkerId(http), jobId, Attempt(http), Token(http), query, ct));
-        });
-        worker.MapPost("/operations-activity", async (string jobId, OperationsQuestionActivity activity, HttpContext http,
-            AiJobExecutionService service, CancellationToken ct) =>
-            Results.Ok(await service.SaveOperationsActivityAsync(WorkerId(http), jobId, Attempt(http), Token(http), activity, ct)));
-        worker.MapPost("/answer-delta", async (string jobId, OperationsQuestionDelta delta, HttpContext http,
-            AiJobExecutionService service, CancellationToken ct) =>
-            Results.Ok(await service.AppendOperationsAnswerAsync(WorkerId(http), jobId, Attempt(http), Token(http), delta, ct)));
         worker.MapPost("/complete", async (string jobId, AiExecutionResult result, HttpContext http,
             AiJobExecutionService service, CancellationToken ct) =>
             Results.Ok(await service.CompleteAsync(WorkerId(http), jobId, Attempt(http), Token(http), result, ct)));

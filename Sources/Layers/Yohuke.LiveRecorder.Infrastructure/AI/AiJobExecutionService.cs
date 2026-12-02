@@ -20,10 +20,10 @@ using Yohuke.LiveRecorder.Transcoding.Contracts;
 namespace Yohuke.LiveRecorder.Infrastructure.AI;
 
 /// <summary>以持久执行身份保存 AI 检查点，模型调用始终由独立节点承担。</summary>
-public sealed partial class AiJobExecutionService(IMongoContext context, ISettingsStore settingsStore, IAppPaths paths,
+public sealed class AiJobExecutionService(IMongoContext context, ISettingsStore settingsStore, IAppPaths paths,
     TranscodeWorkerService workers, LibraryService library, ISecretProtector protector, IStatusPublisher publisher,
     AiLiveMarkerPublisher liveMarkers, AiInputManifestFactory manifests, AiConnectionTestCoordinator probes,
-    OperationsAudiencePreferencesService? audience = null, TaskEventLogStore? events = null, OperationsQuestionService? questions = null)
+    OperationsAudiencePreferencesService? audience = null, TaskEventLogStore? events = null)
 {
     private const int LEGACY_MAX_ARCHIVE_PAGES = 24;
     private AiAudienceToolReceiptStore ToolReceipts { get; } = new(context);
@@ -32,7 +32,6 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
     private IMongoCollection<AiAnalysisJob> CurrentJobs => Jobs.WithReadPreference(ReadPreference.Primary);
     private static FilterDefinitionBuilder<AiAnalysisJob> Filters => Builders<AiAnalysisJob>.Filter;
     private static UpdateDefinitionBuilder<AiAnalysisJob> Updates => Builders<AiAnalysisJob>.Update;
-    private OperationsQuestionService? Questions => questions;
     private OperationsAudiencePreferencesService? Audience => audience;
 
     /// <summary>在有效租约下领取不含主站文件路径的模型执行参数。</summary>
@@ -82,10 +81,8 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
         {
             Execution = AiExecutionMapper.ToExecution(job), Input = job.Input ?? throw AiErrors.CreateException("AI_SOURCE_UNAVAILABLE", 410),
             Memory = memory, CheckpointSequence = job.CheckpointSequence,
-            AudienceInput = job.Purpose is AiJobPurposes.AUDIENCE_PREFERENCES or AiJobPurposes.OPERATIONS_QUESTION ? job.AudienceInput : null,
-            OperationsQuestion = job.Purpose == AiJobPurposes.OPERATIONS_QUESTION
-                ? await Questions!.WorkerInputAsync(job, cancellationToken) : null,
-            ApiKey = string.IsNullOrEmpty(settings.ApiKey) ? "" : protector.Unprotect(settings.ApiKey)
+            AudienceInput = job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES ? job.AudienceInput : null,
+            ApiKey = string.IsNullOrEmpty(job.ProtectedProviderKey ?? settings.ApiKey) ? "" : protector.Unprotect(job.ProtectedProviderKey ?? settings.ApiKey)
         };
     }
 
@@ -212,10 +209,6 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
         {
             return new() { Error = "REQUEST_INVALID" };
         }
-        if (metrics && job.Purpose == AiJobPurposes.OPERATIONS_QUESTION && job.AudienceUid is not null)
-        {
-            return new() { Error = AiSessionInspectionPage.METRICS_FORBIDDEN };
-        }
         var source = sources.FirstOrDefault(item => item.Id == query.SourceId);
         if (query.SourceId is not null && source is null ||
             hasRange && (source is null || query.FromMs is not { } from || query.ToMs is not { } to ||
@@ -248,7 +241,7 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
         }
     }
 
-    private static bool AllowsReportTools(AiAnalysisJob job) => job.Purpose == AiJobPurposes.OPERATIONS_QUESTION ||
+    private static bool AllowsReportTools(AiAnalysisJob job) =>
         job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES && job.AudienceParentId is not null;
 
     /// <summary>严格按序幂等确认进度，只有持有当前执行代次的节点可以推进检查点。</summary>
@@ -275,14 +268,6 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
             return new() { Sequence = job.CheckpointSequence, State = job.ReportOnlyRecovery ? "ReportOnly" : job.State };
         }
         await ValidateAsync(job, checkpoint.Execution, checkpoint.Sequence, checkpoint.Memory, cancellationToken);
-        if (job.Purpose == AiJobPurposes.OPERATIONS_QUESTION)
-        {
-            ValidateAudienceRound(job, checkpoint.Execution, checkpoint.Memory);
-            if (job.ReportOnlyRecovery && !checkpoint.Execution.RequestInFlight && (job.RequestInFlight || job.UnsettledModelRequest))
-            {
-                job.ReportOnlyRecovery = false;
-            }
-        }
         if (parent is not null)
         {
             ValidateAudienceRound(job, checkpoint.Execution, checkpoint.Memory);
@@ -337,17 +322,7 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
                 throw AiErrors.CreateException("AI_JOB_CONFLICT", 409);
             }
         }
-        var question = job.Purpose == AiJobPurposes.OPERATIONS_QUESTION;
-        var awaitingReply = question && result.Execution.State == "AwaitingReply";
-        if (question && (result.Execution.RequestInFlight || awaitingReply && result.Memory is null))
-        {
-            throw AiErrors.CreateException("AI_JOB_CONFLICT", 409);
-        }
-        if (question)
-        {
-            ValidateAudienceRound(job, result.Execution, result.Memory);
-        }
-        if (!awaitingReply && result.Execution.State is not ("Completed" or "Partial" or "Failed" or "Interrupted" or "Cancelled"))
+        if (result.Execution.State is not ("Completed" or "Partial" or "Failed" or "Interrupted" or "Cancelled"))
         {
             throw AiErrors.CreateException("AI_JOB_CONFLICT", 409);
         }
@@ -384,7 +359,6 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
         {
             throw AiErrors.CreateException(job.Purpose switch
             {
-                AiJobPurposes.OPERATIONS_QUESTION => "AI_RESPONSE_INVALID",
                 AiJobPurposes.AUDIENCE_PREFERENCES => "AI_AUDIENCE_RESULT_INVALID",
                 _ => "AI_LIVE_MARKER_RESULT_INVALID"
             }, 409);
@@ -394,11 +368,7 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
             job.Result.IsComplete = false;
             job.Result.CompletedAtUtc = null;
         }
-        if (awaitingReply)
-        {
-            PauseQuestionTurn(job);
-        }
-        else if (job.State == "Completed" && job.Purpose == AiJobPurposes.LIVE_MARKERS)
+        if (job.State == "Completed" && job.Purpose == AiJobPurposes.LIVE_MARKERS)
         {
             job.PublicationStarted = true;
             job.Context.Phase = "Publishing";
@@ -416,7 +386,7 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
     }
 
     private Task CleanCompletedToolReceiptsAsync(AiAnalysisJob job, CancellationToken cancellationToken) =>
-        job.State == "Completed" && (job.InspectionEnabled && job.AudienceParentId is not null || job.Purpose == AiJobPurposes.OPERATIONS_QUESTION)
+        job.State == "Completed" && job.InspectionEnabled && job.AudienceParentId is not null
             ? ToolReceipts.DeleteAsync(job.Id, cancellationToken) : Task.CompletedTask;
 
     /// <summary>只续租匹配执行身份且仍允许执行的任务。</summary>
@@ -474,6 +444,10 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
             {
                 break;
             }
+            if (job.Purpose == AiJobPurposes.OPERATIONS_QUESTION)
+            {
+                return rejected;
+            }
             verified = job;
             if (StoppedRecovery(job, rejected) is { } stopped)
             {
@@ -486,22 +460,6 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
                 await AudienceRecoveryErrorAsync(workerId, job, cancellationToken) is { } errorCode)
             {
                 return await RejectRecoveryAsync(job, rejected, errorCode, cancellationToken);
-            }
-            if (job.Purpose == AiJobPurposes.OPERATIONS_QUESTION)
-            {
-                if (Questions is null || (await RequireWorkerAsync(workerId, cancellationToken)).Capabilities.AiExecutionVersion < OperationsQuestionInput.EXECUTION_VERSION ||
-                    await Questions.HasLaterTurnAsync(job, cancellationToken))
-                {
-                    return rejected;
-                }
-                try
-                {
-                    await RequireQuestionExecutionAsync(job, cancellationToken);
-                }
-                catch (InfrastructureException error) when (error.StatusCode is 409 or 410)
-                {
-                    return rejected;
-                }
             }
             if (job.Purpose == AiJobPurposes.ANALYSIS && job.InspectionEnabled &&
                 (await RequireWorkerAsync(workerId, cancellationToken)).Capabilities.AiExecutionVersion < AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION)
@@ -534,7 +492,6 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
             {
                 AiJobPurposes.ANALYSIS => job.SessionId,
                 AiJobPurposes.AUDIENCE_PREFERENCES => OperationsAudiencePreferencesService.ActiveKey(job),
-                AiJobPurposes.OPERATIONS_QUESTION => OperationsQuestionService.ActiveKey(job),
                 _ => job.Purpose + ":" + job.SessionId
             };
             if (await CurrentJobs.Find(value => value.Id != job.Id && value.ActiveKey == activeKey).AnyAsync(cancellationToken))
@@ -581,7 +538,7 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
 
     private static WorkerJobRecoveryStatus? StoppedRecovery(AiAnalysisJob job, WorkerJobRecoveryStatus rejected)
     {
-        if (job.State is "Completed" or "Failed" or "Cancelled" or "Partial" or "AwaitingReply" ||
+        if (job.State is "Completed" or "Failed" or "Cancelled" or "Partial" ||
             job is { AudienceParentId: not null, State: "Interrupted", RequestInFlight: false, UnsettledModelRequest: false })
         {
             return rejected with { Disposition = "Completed", State = job.State };
@@ -647,7 +604,8 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
     /// <summary>恢复发布并停止过期或撤销的任务；未知请求从不重新排队。</summary>
     public async Task MaintainAsync(CancellationToken cancellationToken)
     {
-        var pending = await CurrentJobs.Find(Filters.Ne(value => value.AudienceCoordinator, true) & Filters.Eq(value => value.State, "Running")
+        var pending = await CurrentJobs.Find(Filters.Ne(value => value.Purpose, AiJobPurposes.OPERATIONS_QUESTION) &
+            Filters.Ne(value => value.AudienceCoordinator, true) & Filters.Eq(value => value.State, "Running")
             & (Filters.Eq(value => value.PublicationStarted, true) | Filters.Eq(value => value.CancelRequested, true) | AiJobStateUpdates.Expired(DateTime.UtcNow)))
             .Limit(100).ToListAsync(cancellationToken);
         foreach (var candidate in pending)
@@ -680,35 +638,13 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
                 continue;
             }
             expected &= AiJobStateUpdates.Expired(cutoff);
-            if (CanPauseQuestionTurn(job))
-            {
-                try
-                {
-                    await RequireQuestionExecutionAsync(job, cancellationToken);
-                }
-                catch (InfrastructureException error) when (error.StatusCode is 409 or 410)
-                {
-                    continue;
-                }
-                PauseQuestionTurn(job);
-                await UpdateStatusAsync(job, expected, EndLease(Updates.Set(value => value.State, job.State)
-                    .Set(value => value.ReportOnlyRecovery, false), job), cancellationToken);
-                continue;
-            }
             if (!job.RequestInFlight && job.Context.Phase is "Completed" or "Publishing" && HasCompleteResult(job))
             {
-                if (job.Purpose is AiJobPurposes.AUDIENCE_PREFERENCES or AiJobPurposes.OPERATIONS_QUESTION)
+                if (job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES)
                 {
                     try
                     {
-                        if (job.Purpose == AiJobPurposes.OPERATIONS_QUESTION)
-                        {
-                            await RequireQuestionExecutionAsync(job, cancellationToken);
-                        }
-                        else
-                        {
-                            await RequireAudienceExecutionAsync(job, cancellationToken);
-                        }
+                        await RequireAudienceExecutionAsync(job, cancellationToken);
                     }
                     catch (InfrastructureException error) when (error.StatusCode is 409 or 410)
                     {
@@ -731,7 +667,7 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
                 }
                 continue;
             }
-            if ((job.ModelRequests == 0 || job.AudienceParentId is not null || job.Purpose == AiJobPurposes.OPERATIONS_QUESTION) &&
+            if ((job.ModelRequests == 0 || job.AudienceParentId is not null) &&
                 !job.RequestInFlight && !job.UnsettledModelRequest && job.WorkerId is not null)
             {
                 await UpdateStatusAsync(job, expected, Updates.Set(value => value.State, "Queued").Set(value => value.WorkerId, null)
@@ -746,7 +682,7 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
     }
 
     internal async Task<AiAnalysisJob> RequireAsync(string workerId, string jobId, int attempt, string token,
-        CancellationToken cancellationToken, bool verifyQuestionArchiveScope = true)
+        CancellationToken cancellationToken)
     {
         var worker = await RequireWorkerAsync(workerId, cancellationToken);
         var job = await ReadJobAsync(jobId, cancellationToken);
@@ -759,8 +695,8 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
         var configuration = await settingsStore.GetAsync(cancellationToken);
         var settings = configuration.Ai;
         var code = !settings.Enabled ? "AI_DISABLED"
-            : AiConnectionTestCoordinator.ConfigurationFingerprint(settings) != AiConnectionTestCoordinator.ConfigurationFingerprint(job.Settings)
-                || AiSettingsSecrets.Fingerprint(settings) != job.CredentialFingerprint ? "AI_CONFIGURATION_CHANGED" : null;
+            : job.ProtectedProviderKey is null && (AiConnectionTestCoordinator.ConfigurationFingerprint(settings) != AiConnectionTestCoordinator.ConfigurationFingerprint(job.Settings)
+                || AiSettingsSecrets.Fingerprint(settings) != job.CredentialFingerprint) ? "AI_CONFIGURATION_CHANGED" : null;
         if (code is not null && !job.PublicationStarted)
         {
             await InterruptAsync(job, code, cancellationToken);
@@ -777,15 +713,6 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
                 throw AiErrors.CreateException("AI_LEASE_LOST", 409);
             }
             await RequireAudienceExecutionAsync(job, cancellationToken);
-            return job;
-        }
-        if (job.Purpose == AiJobPurposes.OPERATIONS_QUESTION)
-        {
-            if (worker.Capabilities.AiExecutionVersion < OperationsQuestionInput.EXECUTION_VERSION)
-            {
-                throw AiErrors.CreateException("AI_LEASE_LOST", 409);
-            }
-            await RequireQuestionExecutionAsync(job, cancellationToken, verifyQuestionArchiveScope);
             return job;
         }
         SessionDetail detail;
@@ -814,7 +741,7 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
     private async Task<TranscodeWorker> RequireWorkerAsync(string workerId, CancellationToken cancellationToken)
     {
         var worker = await workers.RequireAsync(workerId, cancellationToken);
-        if (worker.Kind != "AI")
+        if (worker.Kind != "Analytics")
         {
             throw AiErrors.CreateException("AI_LEASE_LOST", 409);
         }
@@ -887,8 +814,6 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
 
     private static bool HasCompleteResult(AiAnalysisJob job) => job.Result.IsComplete && (job.Purpose switch
     {
-        AiJobPurposes.OPERATIONS_QUESTION => job.Result.OperationsAnswer is { Text.Length: > 0, Clarification: null } answer &&
-            answer.Text == job.OperationsQuestionDraft,
         AiJobPurposes.AUDIENCE_PREFERENCES => job.AudienceInput is { } input &&
             AiAudiencePreferencesValidation.IsValid(job.Result.AudiencePreferences, WithArchiveResultEvidence(job, input)),
         _ => job.Context.Segments.Count > 0 && job.Context.Segments.All(value => value.State is "Completed" or "ReviewedNoTopics" or "Empty")
@@ -896,7 +821,7 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
 
     private static void RequireIdentity(AiAnalysisJob job, string workerId, int attempt, string token)
     {
-        if (job.WorkerId != workerId || job.Attempt != attempt || string.IsNullOrEmpty(token)
+        if (job.Purpose == AiJobPurposes.OPERATIONS_QUESTION || job.WorkerId != workerId || job.Attempt != attempt || string.IsNullOrEmpty(token)
             || job.LeaseTokenHash != TranscodeWorkerService.SecretHash(token))
         {
             throw AiErrors.CreateException("AI_LEASE_LOST", 409);
@@ -934,11 +859,6 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
             || job.ReportOnlyRecovery && (execution.RequestInFlight || execution.ModelRequests > job.ModelRequests))
         {
             throw AiErrors.CreateException("AI_JOB_CONFLICT", 409);
-        }
-        if (job.Purpose == AiJobPurposes.OPERATIONS_QUESTION)
-        {
-            await ValidateQuestionResultAsync(job, execution, cancellationToken);
-            return;
         }
         if (job.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES)
         {
@@ -1231,7 +1151,7 @@ public sealed partial class AiJobExecutionService(IMongoContext context, ISettin
 
     private async Task PublishStatusAsync(AiAnalysisJob job, CancellationToken cancellationToken)
     {
-        if (job.Purpose is not (AiJobPurposes.AUDIENCE_PREFERENCES or AiJobPurposes.OPERATIONS_QUESTION))
+        if (job.Purpose != AiJobPurposes.AUDIENCE_PREFERENCES)
         {
             await publisher.PublishAsync("ai-analysis", job.SessionId, cancellationToken: cancellationToken);
         }

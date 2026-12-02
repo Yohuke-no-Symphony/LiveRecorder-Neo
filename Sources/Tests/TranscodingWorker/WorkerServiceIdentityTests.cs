@@ -8,6 +8,40 @@ namespace Yohuke.LiveRecorder.Transcoding.Worker.Tests;
 /// <summary>Verifies that different Worker executables share infrastructure without sharing system service state.</summary>
 public sealed class WorkerServiceIdentityTests
 {
+    /// <summary>验证 Agent 服务账号能使用已有配置与指定的新工作目录。</summary>
+    [Fact]
+    public async Task AgentServiceUsesRegisteredNonRootSettingsOwner()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            return;
+        }
+        var directory = Directory.CreateTempSubdirectory("ylr-agent-service-test").FullName;
+        try
+        {
+            var config = Path.Combine(directory, "settings.json");
+            var workspace = Path.Combine(directory, "private workspace");
+            using (var store = new WorkerSettingsStore(config, "Agent"))
+            {
+                await store.SaveAsync(store.Current with
+                {
+                    Worker = store.Current.Worker with { WorkerId = Guid.NewGuid().ToString("N") },
+                    Configuration = store.Current.Configuration with { PythonWorkDirectory = workspace }
+                }, CancellationToken.None);
+            }
+            var invocation = WorkerServiceInvocation.Create(Environment.ProcessPath!, null, config);
+            var user = await AgentServiceAccount.PrepareUnixAsync(invocation, CancellationToken.None);
+            Assert.Equal(Environment.UserName, user);
+            Assert.Single(Directory.GetDirectories(workspace));
+            Assert.Contains("User=" + user, new LinuxWorkerService(WorkerServiceIdentity.Agent).CreateUnit(invocation, user));
+            Assert.Contains("<string>" + user + "</string>", new MacWorkerService(WorkerServiceIdentity.Agent).CreatePlist(invocation, user));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
     /// <summary>Each service definition keeps its own executable, owner, logs and native service identity.</summary>
     [Fact]
     public void DifferentWorkersProduceIndependentSystemServiceDefinitions()

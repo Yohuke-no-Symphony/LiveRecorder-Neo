@@ -80,8 +80,6 @@
         </div>
       </v-footer>
     </div>
-    <OperationsReportChat v-if="report" :key="report.reportId" :report="report" :room-identity="roomIdentity"
-                          :selected-turn-id="linkedAiTurn" :read-only-snapshot="status?.status === 'Stale'" @stale="refresh"/>
   </div>
 </template>
 
@@ -102,7 +100,6 @@ import OperationsArchiveCoverage from '@/components/operationsAnalytics/Operatio
 import OperationsGenerationDialog from '@/components/operationsAnalytics/OperationsGenerationDialog.vue'
 import OperationsHistoryList from '@/components/operationsAnalytics/OperationsHistoryList.vue'
 import OperationsPreferencesPanel from '@/components/operationsAnalytics/OperationsPreferencesPanel.vue'
-import OperationsReportChat from '@/components/operationsAnalytics/OperationsReportChat.vue'
 import OperationsReportProgressDialog from '@/components/operationsAnalytics/OperationsReportProgressDialog.vue'
 import OperationsRoomReport from '@/components/operationsAnalytics/OperationsRoomReport.vue'
 import OperationsUserLookup from '@/components/operationsAnalytics/OperationsUserLookup.vue'
@@ -160,8 +157,6 @@ const displayCatalog = computed(() => catalog.value && {
 })
 const linkedAiJob = computed(() => typeof route.query.aiJob === 'string' && requestedReport.value === report.value?.reportId
   ? route.query.aiJob : undefined)
-const linkedAiTurn = computed(() => typeof route.query.aiTurn === 'string' && requestedReport.value === report.value?.reportId
-  ? route.query.aiTurn : undefined)
 const sections = computed<AnalyticsSection[]>(() => [
   { id: 'operations-overview', title: t('operationsAnalytics.sections.overview') },
   ...(!reportUid.value && (report.value?.query.roomIds.length ?? 0) > 1

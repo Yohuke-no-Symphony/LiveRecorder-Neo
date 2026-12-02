@@ -33,9 +33,9 @@ $workerProjects = @(
         ExecutableName = 'ylr-rec-worker'
     },
     @{
-        ProjectName = 'Yohuke.LiveRecorder.AI.Worker'
-        DirectoryName = 'ai'
-        ExecutableName = 'ylr-ai-worker'
+        ProjectName = 'Yohuke.LiveRecorder.Agent.Worker'
+        DirectoryName = 'agent'
+        ExecutableName = 'ylr-agent-worker'
     },
     @{
         ProjectName = 'Yohuke.LiveRecorder.Analytics.Worker'
@@ -48,7 +48,7 @@ $workerRuntimes = @($Runtime)
 
 if ($All)
 {
-    $workerRuntimes = @('linux-x64', 'win-x64', 'osx-arm64')
+    $workerRuntimes = @('linux-x64', 'linux-arm64', 'win-x64', 'osx-x64', 'osx-arm64')
 }
 
 foreach ($workerRuntime in $workerRuntimes)
@@ -91,17 +91,28 @@ foreach ($workerRuntime in $workerRuntimes)
             {
                 throw "Worker publish did not produce $workerExecutableName for $workerRuntime."
             }
+            if ($workerProject.DirectoryName -eq 'agent')
+            {
+                & (Join-Path $PSScriptRoot 'scripts/standalone/Publish-AgentPython.ps1') -Runtime $workerRuntime -Destination (Join-Path $workerOutputDirectory 'python')
+            }
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $workerOutputDirectory
             Copy-Item -LiteralPath (Join-Path $workerProjectDirectory 'README.md') -Destination $workerOutputDirectory
             Copy-Item -LiteralPath (Join-Path $workerProjectDirectory 'settings.example.json') -Destination $workerOutputDirectory
         }
         Compress-ReleaseArtifact -OutputDirectory $workerStagingDirectory -Component 'workers' -Version $workerVersion -Runtime $workerRuntime
         $workerRuntimeDirectory = Join-Path $workerVersionDirectory $workerRuntime
-        New-Item -ItemType Directory -Path $workerRuntimeDirectory -Force | Out-Null
-        foreach ($workerProject in $workerProjects)
+        $previousDirectory = $workerStagingDirectory + '.previous'
+        if ([IO.Directory]::Exists($workerRuntimeDirectory))
         {
-            Copy-Item -LiteralPath (Join-Path $workerStagingDirectory $workerProject.DirectoryName) -Destination $workerRuntimeDirectory -Recurse -Force
+            [IO.Directory]::Move($workerRuntimeDirectory, $previousDirectory)
         }
+        try { [IO.Directory]::Move($workerStagingDirectory, $workerRuntimeDirectory) }
+        catch
+        {
+            if ([IO.Directory]::Exists($previousDirectory)) { [IO.Directory]::Move($previousDirectory, $workerRuntimeDirectory) }
+            throw
+        }
+        if ([IO.Directory]::Exists($previousDirectory)) { [IO.Directory]::Delete($previousDirectory, $true) }
         Write-Host "Published worker files to $workerRuntimeDirectory"
     }
     finally

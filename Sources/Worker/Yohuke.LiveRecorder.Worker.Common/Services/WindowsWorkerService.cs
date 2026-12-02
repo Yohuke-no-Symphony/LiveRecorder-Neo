@@ -44,6 +44,7 @@ internal sealed class WindowsWorkerService(WorkerServiceIdentity identity)
     private async Task InstallAsync(string configurationPath, CancellationToken cancellationToken)
     {
         var imagePath = WorkerServiceInvocation.Current(configurationPath).WindowsCommandLine();
+        var account = identity == WorkerServiceIdentity.Agent ? @"NT SERVICE\" + identity.ServiceName : "LocalSystem";
         var existing = ReadRegistration();
         if (existing is { } registration)
         {
@@ -71,6 +72,12 @@ internal sealed class WindowsWorkerService(WorkerServiceIdentity identity)
             {
                 await SetDescriptionAsync(cancellationToken);
             }
+            if (identity == WorkerServiceIdentity.Agent)
+            {
+                await WorkerServiceProcess.ExecuteAsync(ServiceControllerPath, ["config", identity.ServiceName, "obj=", account],
+                    "bind the Agent service to its virtual account", cancellationToken);
+                await AgentServiceAccount.GrantWindowsAsync(Path.GetFullPath(configurationPath), account, cancellationToken);
+            }
             await ApplyRecoveryAsync(cancellationToken);
             return;
         }
@@ -82,11 +89,15 @@ internal sealed class WindowsWorkerService(WorkerServiceIdentity identity)
             creationInProgress = true;
             var result = await WorkerServiceProcess.RunAsync(ServiceControllerPath,
                 ["create", identity.ServiceName, "binPath=", imagePath, "type=", "own", "start=", "demand",
-                    "obj=", "LocalSystem", "DisplayName=", identity.DisplayName], cancellationToken);
+                    "obj=", account, "DisplayName=", identity.DisplayName], cancellationToken);
             creationInProgress = false;
             WorkerServiceProcess.RequireSuccess(result, "install the worker service");
             created = true;
             await SetDescriptionAsync(cancellationToken);
+            if (identity == WorkerServiceIdentity.Agent)
+            {
+                await AgentServiceAccount.GrantWindowsAsync(Path.GetFullPath(configurationPath), account, cancellationToken);
+            }
             await ApplyRecoveryAsync(cancellationToken);
         }
         catch (Exception exception)

@@ -41,7 +41,7 @@ public sealed class TranscodeWorkerService(IMongoContext context, IAppPaths path
         {
             throw new ArgumentException("Worker 的标识或随机凭据无效。");
         }
-        if (kind is not ("Transcoding" or "Clipping" or "Recording" or "AI" or "Analytics"))
+        if (kind is not ("Transcoding" or "Clipping" or "Recording" or "Analytics" or "Agent"))
         {
             throw new InfrastructureException("Worker 类型无效。");
         }
@@ -102,6 +102,24 @@ public sealed class TranscodeWorkerService(IMongoContext context, IAppPaths path
         }
         await Workers.DeleteOneAsync(x => x.Id == id, cancellationToken);
         await ReleaseJobsAsync(id, cancellationToken);
+    }
+
+    internal async Task<WorkerState> AgentHeartbeatAsync(string id, WorkerHeartbeat heartbeat, CancellationToken cancellationToken,
+        string? expectedHash, Func<bool>? connectionIsCurrent)
+    {
+        await using var identity = await WorkerIdentityLock.AcquireAsync(paths, id, cancellationToken);
+        var worker = await RequireAsync(id, cancellationToken);
+        RequireCredential(worker, expectedHash);
+        RequireControlConnection(connectionIsCurrent);
+        if (worker.Kind != "Agent")
+        {
+            throw new InfrastructureException("Worker kind mismatch.", 403);
+        }
+        await Workers.UpdateOneAsync(value => value.Id == id, Builders<TranscodeWorker>.Update.Set(value => value.LastSeenAtUtc, DateTime.UtcNow)
+            .Set(value => value.Telemetry, heartbeat.Telemetry).Set(value => value.Capabilities, heartbeat.Capabilities ?? worker.Capabilities)
+            .Set(value => value.AppliedConfigurationRevision, heartbeat.AppliedConfigurationRevision)
+            .Set(value => value.ConfigurationError, heartbeat.ConfigurationError), cancellationToken: cancellationToken);
+        return new() { ConfigurationRevision = worker.ConfigurationRevision, Configuration = worker.Configuration };
     }
 
     /// <summary>使用恒定时间比较验证随机 Worker 凭据。</summary>

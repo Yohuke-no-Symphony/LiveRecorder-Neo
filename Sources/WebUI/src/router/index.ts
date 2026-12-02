@@ -23,6 +23,7 @@ const applicationRoutes: RouteRecordRaw[] = [
   { path: '/trash', component: routePage(() => import('@/views/TrashView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.trash' }] } },
   { path: '/analytics', component: routePage(() => import('@/views/AnalyticsView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.viewAnalytics], breadcrumbs: [{ titleKey: 'shell.nav.analytics' }] } },
   { path: '/operations-analytics', component: routePage(() => import('@/views/OperationsAnalyticsView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.viewOperationsAnalytics], breadcrumbs: [{ titleKey: 'shell.nav.operationsAnalytics' }] } },
+  { path: '/agent/:conversationId?', name: 'agent-chat', component: routePage(() => import('@/views/AgentView.vue')), meta: { permissions: [PERMISSIONS.useAgent], fillViewport: true, breadcrumbs: [{ titleKey: 'shell.nav.agent' }] } },
   { path: '/account', component: routePage(() => import('@/views/AccountView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.account' }] } },
   { path: '/admin/targets', component: routePage(() => import('@/views/TargetsView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.targets' }] } },
   { path: '/admin/accounts', component: routePage(() => import('@/views/AccountsView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.accounts' }] } },
@@ -43,6 +44,10 @@ export function createAppRouter(history: RouterHistory = createWebHistory(), rou
 
   router.beforeEach(async to =>
   {
+    if (to.path === '/operations-analytics' && typeof to.query.aiTurn === 'string' && to.query.aiTurn)
+    {
+      return { name: 'agent-chat', query: { legacy: to.query.aiTurn }, replace: true }
+    }
     if (to.name === 'shared-clip' && 'pwd' in to.query)
     {
       const { pwd, ...query } = to.query

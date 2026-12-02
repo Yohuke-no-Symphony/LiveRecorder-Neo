@@ -1,0 +1,266 @@
+// @vitest-environment jsdom
+import {afterEach, describe, expect, it, vi} from 'vitest'
+import {flushPromises, mount} from '@vue/test-utils'
+import {createPinia} from 'pinia'
+import {createMemoryHistory, createRouter, RouterView} from 'vue-router'
+import {defineComponent, h} from 'vue'
+import {AgentAPI} from '../src/apis/AgentAPI'
+import {useAuthStore} from '../src/stores/auth'
+import {i18n} from '../src/plugins/i18n'
+import AgentView from '../src/views/AgentView.vue'
+import AgentTurnView from '../src/components/agent/AgentTurn.vue'
+import AgentComposer from '../src/components/agent/AgentComposer.vue'
+import AgentMarkdown from '../src/components/agent/AgentMarkdown.vue'
+import type {AgentConversation, AgentConversationSnapshot, AgentTurn} from '../src/models/agentChat'
+
+function chat(id: string): AgentConversation
+{
+  return {id, title:id, createdAtUtc:'2026-12-01', updatedAtUtc:'2026-12-02'}
+}
+function turn(state: string): AgentTurn
+{
+  return {id:'t1', question:'@同名用户 的统计', draft:'这是结果', state, activities:[], guidance:[],
+    mentions:[{kind:'user', id:'9007199254740998', start:0, length:5}], createdAtUtc:'2026-12-01', updatedAtUtc:'2026-12-02'}
+}
+const button = defineComponent({props:{type:String, icon:String, disabled:Boolean, prependIcon:String}, setup:(props,{slots}) =>
+  () => h('button',{type:props.type ?? 'button', disabled:props.disabled},slots.default?.())})
+const composer = defineComponent({
+  props: {modelValue:String, label:String, sendLabel:String, canCancel:Boolean},
+  emits:['update:modelValue','submit','cancel'],
+  setup:(props,{emit}) => () => h('form',{onSubmit:(event: Event) => {event.preventDefault(); emit('submit')}},[
+    h('textarea',{value:props.modelValue,'aria-label':props.label,onInput:(e: Event) => emit('update:modelValue',(e.target as HTMLTextAreaElement).value)}),
+    h('button',{type:'submit','aria-label':props.sendLabel}),
+    props.canCancel && h('button',{type:'button',onClick:() => emit('cancel')},'stop'),
+  ]),
+})
+const mounted: (() => void)[] = []
+function mockEditorGeometry(): void
+{
+  const createRange = document.createRange.bind(document)
+  vi.spyOn(document, 'createRange').mockImplementation(() => Object.assign(createRange(), {
+    getClientRects:() => [], getBoundingClientRect:() => new DOMRect(),
+  }))
+}
+async function setup(phase = 'Completed', initial = '/agent/a')
+{
+  const threads = [chat('a'), chat('b')]
+  vi.spyOn(AgentAPI, 'models').mockResolvedValue({defaultModel:'model-a',models:['model-a','model-b']})
+  const state = turn(phase)
+  const events: ((page: AgentConversationSnapshot) => void)[] = []
+  const read = vi.spyOn(AgentAPI,'read').mockImplementation(async id => ({conversation:chat(id), turns:id === 'a' ? [state] : [], artifacts:[]}))
+  vi.spyOn(AgentAPI,'list').mockResolvedValue({items:threads})
+  vi.spyOn(AgentAPI,'watch').mockImplementation((_,signal,apply) => new Promise(resolve =>
+  {
+    events.push(apply)
+    signal.addEventListener('abort',() => resolve(),{once:true})
+  }))
+  const router = createRouter({history:createMemoryHistory(), routes:[{path:'/agent/:conversationId?', name:'agent-chat', component:AgentView}]})
+  await router.push(initial)
+  const pinia = createPinia()
+  const auth = useAuthStore(pinia)
+  auth.user = {id:'owner',email:'owner@test',displayName:'User',role:'User',status:'Active',permissions:['agent.use']}
+  const wrapper = mount(RouterView,{global:{plugins:[router,pinia,i18n],stubs:{VBtn:button,VIcon:true,VDialog:true,ConfirmDialog:true,AgentComposer:composer}}})
+  mounted.push(() => wrapper.unmount())
+  await flushPromises()
+  return {wrapper,state,events,router,auth,read}
+}
+afterEach(() => { mounted.splice(0).forEach(cleanup => cleanup()); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
+
+describe('独立 Agent 对话工作台',() =>
+{
+  it('已选 @ 对象随编辑分支提交，源对话保留，切换时拒绝迟到的 SSE 快照',async () =>
+  {
+    const branch = vi.spyOn(AgentAPI,'branch').mockResolvedValue(chat('fork'))
+    const {wrapper,state,events,router} = await setup()
+    await wrapper.get('button[aria-label="编辑并重新发送"]').trigger('click')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe(state.question)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(branch).toHaveBeenCalledWith('a','t1','edit',expect.any(String),state.question,state.mentions,undefined)
+    expect(router.currentRoute.value.path).toBe('/agent/fork')
+    events[0]!({conversation:chat('a'),turns:[{...state,draft:'迟到的快照'}],artifacts:[]})
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('迟到的快照')
+  })
+
+  it('运行时发送引导并明确确认一次写入',async () =>
+  {
+    const steer = vi.spyOn(AgentAPI,'control').mockResolvedValue(undefined)
+    const approve = vi.spyOn(AgentAPI,'approve').mockResolvedValue(undefined)
+    const {wrapper,events,state} = await setup('Running')
+    await wrapper.get('textarea').setValue('只统计上午')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(steer).toHaveBeenCalledWith('a','t1','steer','只统计上午',[])
+    events.at(-1)!({conversation:chat('a'),turns:[{...state,state:'AwaitingApproval',activities:[
+      {id:'tool1',name:'write_file',arguments:'{"path":"report.csv"}',state:'AwaitingApproval'}
+    ]}],artifacts:[]})
+    await flushPromises()
+    expect(wrapper.text()).toContain('report.csv')
+    const allowed = wrapper.findAll('button').find(node => node.text() === '允许本次操作')!
+    await allowed.trigger('click')
+    await flushPromises()
+    expect(approve).toHaveBeenCalledWith('a','t1','tool1',true)
+  })
+
+  it('新对话提交失败保存草稿和请求标识，再次提交沿用同一会话',async () =>
+  {
+    const create = vi.spyOn(AgentAPI,'create').mockResolvedValue(chat('new'))
+    const send = vi.spyOn(AgentAPI,'send').mockRejectedValueOnce(new Error('服务离线')).mockResolvedValue(undefined)
+    const {wrapper,router} = await setup('Completed','/agent')
+    await wrapper.get('textarea').setValue('分析这场直播')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/agent/new')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('分析这场直播')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[0]).toEqual(send.mock.calls[1])
+  })
+
+  it('按 Markdown 节点呈现输出，仅已发布文件可打开工作台预览',async () =>
+  {
+    const file = {id:'f',name:'图表.png',turnId:'t',size:16,contentType:'image/png'}
+    const view = mount(AgentMarkdown,{props:{text:'## 报告\n\n**摘要** [图](sandbox:/图表.png)\n\n<img src=x onerror=alert(1)>',files:[file]}})
+    expect(view.get('h3').text()).toBe('报告')
+    expect(view.get('strong').text()).toBe('摘要')
+    expect(view.find('img').exists()).toBe(false)
+    await view.get('button').trigger('click')
+    expect(view.emitted('file')).toEqual([[file]])
+    view.unmount()
+  })
+  it('保留跨 UTF-8 分片的 SSE 快照，并忽略保活事件', async () =>
+  {
+    const snapshots = [{conversation:chat('a'), turns:[turn('Running')], artifacts:[]}]
+    const wire = new TextEncoder().encode(': ping\r\n\r\nevent: snapshot\r\ndata: ' + JSON.stringify(snapshots[0]) + '\r\n\r\n')
+    const bytes = new ReadableStream({ start(controller) {
+      for (let i = 0; i < wire.length; i += 2) { controller.enqueue(wire.slice(i, i + 2)) }
+      controller.close()
+    } })
+    const fetcher = vi.fn().mockResolvedValue(new Response(bytes))
+    vi.stubGlobal('fetch', fetcher)
+    const received: AgentConversationSnapshot[] = []
+    await AgentAPI.watch('a', new AbortController().signal, value => received.push(value))
+    expect(received).toEqual(snapshots)
+    expect(fetcher.mock.calls[0]?.[0]).toContain('/api/agent/conversations/a/events')
+  })
+
+  it('迁移回合沿用存档的主播名称和状态，继续后展示新输出并可展开原文', async () =>
+  {
+    const saved = {id:'t1', question:'比较 [[room:1]]', draft:'旧正文', state:'Running', replies:[], evidence:[], activities:[],
+      roomAliases:[{alias:'[[room:1]]', roomId:'29'}], displayNames:{'[[room:1]]':'海边电台'}}
+    const initial = {...turn('Interrupted'), legacyJson:JSON.stringify(saved), resumeCount:0}
+    const wrapper = mount(AgentTurnView, {props:{turn:initial,conversationId:'a',files:[],active:false,busy:false,canContinue:true},
+      global:{plugins:[i18n], stubs:{VBtn:button}}})
+    mounted.push(() => wrapper.unmount())
+    expect(wrapper.text()).toContain('比较 海边电台')
+    expect(wrapper.text()).toContain('已中断')
+    expect(wrapper.find('.agent-shimmer').exists()).toBe(false)
+    await wrapper.setProps({turn:{...initial,state:'Running',draft:'新正文',resumeCount:1},active:true})
+    expect(wrapper.get('.agent-shimmer').text()).toBe('思考中')
+    expect(wrapper.text()).toContain('新正文')
+    expect(wrapper.get('details').text()).toContain('旧正文')
+    expect(wrapper.get('details').element.open).toBe(false)
+  })
+
+  it('按 UTF-16 偏移在回答之间插入工具和引导，并显示真实压缩事件', async () =>
+  {
+    const state = {...turn('Completed'), draft:'🌙先整理。再总结。', compactionCount:1, model:'model-b',
+      activities:[{id:'tool',name:'read_statistics',draftOffset:6,state:'Completed',arguments:'{}'}],
+      guidance:['只看晚场'],guidanceOffsets:[6],guidanceActivityCounts:[1]}
+    const wrapper = mount(AgentTurnView, {props:{turn:state,conversationId:'a',files:[],active:false,busy:false,canContinue:false},
+      global:{plugins:[i18n],stubs:{VBtn:button,VIcon:true}}})
+    mounted.push(() => wrapper.unmount())
+    const ordered = wrapper.findAll('.agent-prose, .tool-call summary, .agent-question').map(entry => entry.text())
+    expect(ordered).toEqual([state.question,'🌙先整理。','汇总直播数据','补充指引只看晚场','再总结。'])
+    expect(wrapper.get('.tool-call details').element.hasAttribute('open')).toBe(false)
+    expect(wrapper.text()).toContain('上下文已自动压缩')
+    expect(wrapper.text()).toContain('model-b')
+  })
+
+  it('首次通过 @ 控件打开候选，绑定稳定 UID 并用一次退格删除徽标', async () =>
+  {
+    mockEditorGeometry()
+    const search = vi.spyOn(AgentAPI, 'mentions').mockResolvedValue({items:[
+      {kind:'room',id:'29',name:'月光'},{kind:'user',id:'9007199254740998',name:'月光'}
+    ]})
+    const wrapper = mount(AgentComposer, {attachTo:document.body, props:{modelValue:'',mentions:[],label:'消息',sendLabel:'发送',canCompose:true,canCancel:false},
+      global:{plugins:[i18n],stubs:{VIcon:true}}})
+    mounted.push(() => wrapper.unmount())
+    const field = wrapper.get('[role=textbox]')
+    await wrapper.get('.agent-mention-trigger').trigger('click')
+    await flushPromises()
+    expect(search).toHaveBeenCalledWith('', expect.any(AbortSignal))
+    expect(field.element.textContent).toBe('@')
+    expect(wrapper.findAll('[role=option]')).toHaveLength(2)
+    await field.trigger('keydown',{key:'ArrowDown',keyCode:40})
+    await field.trigger('keydown',{key:'Enter',keyCode:13})
+    expect(wrapper.get('.agent-mention-badge').text()).toBe('@月光')
+    expect(wrapper.emitted('update:mentions')?.at(-1)).toEqual([[{kind:'user',id:'9007199254740998',start:0,length:3}]])
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['@月光'])
+    await field.trigger('keydown',{key:'Backspace',keyCode:8})
+    expect(field.element.textContent).toBe('')
+    expect(wrapper.find('.agent-mention-badge').exists()).toBe(false)
+    expect(wrapper.emitted('submit')).toBeUndefined()
+  })
+
+  it('WebKit 在 compositionend 后派送较早的确认回车时不发送，下次回车可正常发送', async () =>
+  {
+    mockEditorGeometry()
+    const wrapper = mount(AgentComposer,{attachTo:document.body, props:{modelValue:'月',mentions:[],label:'消息',sendLabel:'发送',canCompose:true,canCancel:false},
+      global:{plugins:[i18n],stubs:{VIcon:true}}})
+    mounted.push(() => wrapper.unmount())
+    const field = wrapper.get<HTMLElement>('[role=textbox]').element
+    field.focus()
+    field.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))
+    function dispatch(event: Event, stamp: number): void
+    {
+      Object.defineProperty(event, 'timeStamp', {value:stamp})
+      field.dispatchEvent(event)
+    }
+    dispatch(new CompositionEvent('compositionend',{bubbles:true,data:'月'}), 1604)
+    const enter = () => new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true})
+    dispatch(enter(), 1599)
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    dispatch(enter(), 1770)
+    expect(wrapper.emitted('submit')).toHaveLength(1)
+  })
+
+  it('供应商分组保留同名模型身份，切换模型时清理失效强度', async () =>
+  {
+    const providers = [
+      {id:'a',name:'供应商一',defaultModel:'same',models:[{id:'same',reasoningEfforts:['Default','High']}]},
+      {id:'b',name:'供应商二',defaultModel:'same',models:[{id:'same',reasoningEfforts:['Default','Low']}]},
+    ]
+    const wrapper = mount(AgentComposer,{props:{modelValue:'',mentions:[],label:'消息',sendLabel:'发送',canCompose:true,canCancel:false,
+      providers,model:'same',providerId:'a',reasoningEffort:'High'},global:{plugins:[i18n],stubs:{VIcon:true}}})
+    mounted.push(() => wrapper.unmount())
+    await wrapper.get('.picker-trigger').trigger('click')
+    await wrapper.get('.model-toggle').trigger('click')
+    const groups = wrapper.findAll('[role=group]')
+    expect(groups.map(group => group.attributes('aria-label'))).toEqual(['供应商一','供应商二'])
+    expect(groups[0]!.get('[role=option]').attributes('aria-selected')).toBe('true')
+    await groups[1]!.get('[role=option]').trigger('click')
+    expect(wrapper.emitted('update:providerId')?.at(-1)).toEqual(['b'])
+    expect(wrapper.emitted('update:reasoningEffort')?.at(-1)).toEqual(['Default'])
+  })
+  it('按模型支持档位显示强度条，单档隐藏，多档可重置并按 Esc 关闭', async () =>
+  {
+    const provider = {id:'p',name:'服务',defaultModel:'a',models:[{id:'a',reasoningEfforts:['Low']},{id:'b',reasoningEfforts:['Low','High']}]}
+    const wrapper = mount(AgentComposer,{props:{modelValue:'',mentions:[],label:'消息',sendLabel:'发送',canCompose:true,canCancel:false,
+      providers:[provider],defaultProviderId:'p',model:'a',reasoningEffort:'High'},global:{plugins:[i18n],stubs:{VIcon:true}}})
+    mounted.push(() => wrapper.unmount())
+    await wrapper.get('.picker-trigger').trigger('click')
+    expect(wrapper.find('input[type=range]').exists()).toBe(false)
+    expect(wrapper.find('.effort-head').exists()).toBe(false)
+    await wrapper.setProps({model:'b'})
+    expect(wrapper.get('input[type=range]').attributes('aria-valuetext')).toBe('高')
+    await wrapper.get('button[aria-label="恢复默认思考强度"]').trigger('click')
+    expect(wrapper.emitted('update:reasoningEffort')?.at(-1)).toEqual(['Low'])
+    await wrapper.get('[role=dialog]').trigger('keydown.esc')
+    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
+  })
+
+})

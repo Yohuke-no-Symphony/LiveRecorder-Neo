@@ -45,6 +45,7 @@ export const useAuthStore = defineStore('auth', () =>
   const canConfigureRecordings = computed(() => canViewRecordings.value && hasPermission(PERMISSIONS.configureRecordings))
   const canViewAnalytics = computed(() => canViewRecordings.value && hasPermission(PERMISSIONS.viewAnalytics))
   const canGenerateAnalytics = computed(() => canViewAnalytics.value && hasPermission(PERMISSIONS.generateAnalytics))
+  const canUseAgent = computed(() => hasPermission(PERMISSIONS.useAgent))
   const canViewOperationsAnalytics = computed(() => canViewRecordings.value && hasPermission(PERMISSIONS.viewOperationsAnalytics))
   const canGenerateOperationsAnalytics = computed(() => canViewOperationsAnalytics.value && hasPermission(PERMISSIONS.generateAnalytics))
   const canPurgeRecordings = computed(() => hasPermission(PERMISSIONS.purgeRecordings))
@@ -279,5 +280,5 @@ export const useAuthStore = defineStore('auth', () =>
     initialLoad = undefined
   }
 
-  return { user, sessionGeneration: readonly(sessionGeneration), installed, requiresToken, dataDirectory, recordsDirectory, ready, providers, oauthDraft, isAdmin, hasAccess, canManageRecordings, canConfigureRecordings, canViewAnalytics, canGenerateAnalytics, canViewOperationsAnalytics, canGenerateOperationsAnalytics, canPurgeRecordings, canViewRecordings, canDownloadRecordings, canCreateClips, canManageClips, canUploadLiveMarkers, canGenerateLiveMarkers, canManageLiveMarkers, permissionDefinitions, hasPermission, homePath, bootstrap, refresh, login, logout, clearSession, expireSession, setLanguage, setDisplayName, changeAvatar, analyticsPreferenceSaving, setAnalyticsRangePinned, playbackPreferenceSaving, setPlaybackEventRetentionCount }
+  return { user, sessionGeneration: readonly(sessionGeneration), installed, requiresToken, dataDirectory, recordsDirectory, ready, providers, oauthDraft, isAdmin, hasAccess, canManageRecordings, canConfigureRecordings, canViewAnalytics, canGenerateAnalytics, canUseAgent, canViewOperationsAnalytics, canGenerateOperationsAnalytics, canPurgeRecordings, canViewRecordings, canDownloadRecordings, canCreateClips, canManageClips, canUploadLiveMarkers, canGenerateLiveMarkers, canManageLiveMarkers, permissionDefinitions, hasPermission, homePath, bootstrap, refresh, login, logout, clearSession, expireSession, setLanguage, setDisplayName, changeAvatar, analyticsPreferenceSaving, setAnalyticsRangePinned, playbackPreferenceSaving, setPlaybackEventRetentionCount }
 })

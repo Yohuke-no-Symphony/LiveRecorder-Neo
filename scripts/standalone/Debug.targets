@@ -10,7 +10,7 @@
     <_StandaloneChild Include="../../Worker/Yohuke.LiveRecorder.Transcoding.Worker/Yohuke.LiveRecorder.Transcoding.Worker.csproj" BundleDirectory="workers/transcoding" />
     <_StandaloneChild Include="../../Worker/Yohuke.LiveRecorder.Clipping.Worker/Yohuke.LiveRecorder.Clipping.Worker.csproj" BundleDirectory="workers/clip" />
     <_StandaloneChild Include="../../Worker/Yohuke.LiveRecorder.Analytics.Worker/Yohuke.LiveRecorder.Analytics.Worker.csproj" BundleDirectory="workers/analytics" />
-    <_StandaloneChild Include="../../Worker/Yohuke.LiveRecorder.AI.Worker/Yohuke.LiveRecorder.AI.Worker.csproj" BundleDirectory="workers/ai" />
+    <_StandaloneChild Include="../../Worker/Yohuke.LiveRecorder.Agent.Worker/Yohuke.LiveRecorder.Agent.Worker.csproj" BundleDirectory="workers/agent" />
     <ProjectReference Include="@(_StandaloneChild)" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
@@ -22,6 +22,7 @@
     <ItemGroup>
       <_DesktopNative Include="$(StandaloneDebugAssets)mongodb/**/*" BundleDirectory="mongodb" />
       <_DesktopNative Include="$(StandaloneDebugAssets)media/**/*" BundleDirectory="media" />
+      <_DesktopNative Include="$(StandaloneDebugAssets)workers/agent/python/**/*" BundleDirectory="workers/agent/python" />
       <_DesktopWeb Include="../../WebUI/dist/**/*" />
     </ItemGroup>
     <Copy SourceFiles="@(_DesktopNative)" DestinationFiles="@(_DesktopNative->'$(TargetDir)%(BundleDirectory)/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />

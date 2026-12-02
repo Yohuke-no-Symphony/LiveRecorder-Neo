@@ -44,7 +44,7 @@ internal sealed class MacWorkerService(WorkerServiceIdentity identity)
         }
     }
 
-    internal string CreatePlist(WorkerServiceInvocation invocation)
+    internal string CreatePlist(WorkerServiceInvocation invocation, string user = "root")
     {
         var document = new XDocument(new XComment(identity.OwnerMarker),
             new XElement("plist", new XAttribute("version", "1.0"),
@@ -53,7 +53,7 @@ internal sealed class MacWorkerService(WorkerServiceIdentity identity)
                     new XElement("key", "ProgramArguments"),
                     new XElement("array", invocation.Arguments.Prepend(invocation.ExecutablePath).Select(value => new XElement("string", value))),
                     new XElement("key", "WorkingDirectory"), new XElement("string", invocation.WorkingDirectory),
-                    new XElement("key", "UserName"), new XElement("string", "root"),
+                    new XElement("key", "UserName"), new XElement("string", user),
                     new XElement("key", "RunAtLoad"), new XElement("true"),
                     new XElement("key", "KeepAlive"), new XElement("true"),
                     new XElement("key", "ThrottleInterval"), new XElement("integer", 10),
@@ -61,7 +61,7 @@ internal sealed class MacWorkerService(WorkerServiceIdentity identity)
                     new XElement("key", "EnvironmentVariables"),
                     new XElement("dict",
                         new XElement("key", "PATH"), new XElement("string", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"),
-                        new XElement("key", "DOTNET_BUNDLE_EXTRACT_BASE_DIR"), new XElement("string", identity.MacDefinitionDirectory + "/bundles")),
+                        new XElement("key", "DOTNET_BUNDLE_EXTRACT_BASE_DIR"), new XElement("string", identity == WorkerServiceIdentity.Agent ? Path.Combine(Path.GetDirectoryName(invocation.Arguments[^1])!, ".bundles") : identity.MacDefinitionDirectory + "/bundles")),
                     new XElement("key", "StandardOutPath"), new XElement("string", identity.MacDefinitionDirectory + "/worker.log"),
                     new XElement("key", "StandardErrorPath"), new XElement("string", identity.MacDefinitionDirectory + "/worker-error.log"))));
         return $"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{document}\n";
@@ -99,7 +99,8 @@ internal sealed class MacWorkerService(WorkerServiceIdentity identity)
 
     private async Task InstallAsync(WorkerServiceInvocation invocation, CancellationToken cancellationToken)
     {
-        var content = CreatePlist(invocation);
+        var user = identity == WorkerServiceIdentity.Agent ? await AgentServiceAccount.PrepareUnixAsync(invocation, cancellationToken) : "root";
+        var content = CreatePlist(invocation, user);
         Files.CreatePrivateDirectory(Path.Combine(identity.MacDefinitionDirectory, "bundles"));
         if (File.Exists(identity.MacDefinitionPath))
         {

@@ -15,7 +15,7 @@ public sealed class WorkerConfigurationHttpTests
         await using var fixture = await HttpServerFixture.CreateAsync();
         await fixture.InstallAsync();
         await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
-        var kinds = new[] { "Transcoding", "Clipping", "Recording", "AI" };
+        var kinds = new[] { "Transcoding", "Clipping", "Recording", "Analytics", "Agent" };
         foreach (var kind in kinds)
         {
             using var created = await fixture.Admin.SendAsync(HttpMethod.Post, "/api/transcoding/workers", new { name = kind, kind });
@@ -24,7 +24,7 @@ public sealed class WorkerConfigurationHttpTests
             AssertShape(kind, worker["configuration"]!.AsObject());
             var configuration = worker["configuration"]!.DeepClone().AsObject();
             configuration["uploadBytesPerSecond"] = 1048576;
-            if (kind == "AI")
+            if (kind is "Analytics" or "Agent")
             {
                 Assert.Equal(1, configuration["maxConcurrentJobs"]!.GetValue<int>());
                 configuration["maxConcurrentJobs"] = 3;
@@ -53,8 +53,11 @@ public sealed class WorkerConfigurationHttpTests
             Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
             var saved = (await updated.Content.ReadFromJsonAsync<JsonObject>())!;
             AssertShape(kind, saved["configuration"]!.AsObject());
-            Assert.Equal(1048576, saved["configuration"]!["uploadBytesPerSecond"]!.GetValue<long>());
-            if (kind == "AI")
+            if (kind != "Agent")
+            {
+                Assert.Equal(1048576, saved["configuration"]!["uploadBytesPerSecond"]!.GetValue<long>());
+            }
+            if (kind is "Analytics" or "Agent")
             {
                 Assert.Equal(3, saved["configuration"]!["maxConcurrentJobs"]!.GetValue<int>());
             }
@@ -64,7 +67,7 @@ public sealed class WorkerConfigurationHttpTests
             }
         }
         var listed = (await fixture.Admin.Client.GetFromJsonAsync<JsonArray>("/api/transcoding/workers"))!;
-        Assert.Equal(4, listed.Count);
+        Assert.Equal(kinds.Length, listed.Count);
         foreach (var row in listed)
         {
             AssertShape(row!["kind"]!.GetValue<string>(), row["configuration"]!.AsObject());
@@ -101,7 +104,8 @@ public sealed class WorkerConfigurationHttpTests
             "Clipping" => ["ffmpegPath", "ffprobePath", "tempDirectory", "maxConcurrentEncodes", "clipEncodingThreads",
                 "maxCacheBytes", "minimumFreeBytes", "downloadBytesPerSecond", "uploadBytesPerSecond"],
             "Recording" => ["tempDirectory", "maxConcurrentEncodes", "maxCacheBytes", "minimumFreeBytes", "uploadBytesPerSecond"],
-            "AI" => ["tempDirectory", "maxConcurrentJobs", "maxCacheBytes", "minimumFreeBytes", "downloadBytesPerSecond", "uploadBytesPerSecond"],
+            "Agent" => ["pythonExecutable", "pythonWorkDirectory", "maxConcurrentJobs", "minimumFreeBytes"],
+            "Analytics" => ["tempDirectory", "maxConcurrentJobs", "maxCacheBytes", "minimumFreeBytes", "downloadBytesPerSecond", "uploadBytesPerSecond"],
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
         Assert.Equal(expected.Order(StringComparer.Ordinal), configuration.Select(pair => pair.Key).Order(StringComparer.Ordinal));

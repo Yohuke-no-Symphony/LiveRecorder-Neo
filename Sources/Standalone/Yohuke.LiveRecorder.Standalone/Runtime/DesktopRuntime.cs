@@ -171,15 +171,16 @@ internal sealed class DesktopRuntime : IAsyncDisposable
 
     internal Task<string> SessionAsync() => CallAsync<string>("session");
     internal Task<StandaloneAdmin> AdminAsync(bool reveal = false, bool reset = false) => CallAsync<StandaloneAdmin>("admin", reveal: reveal, reset: reset);
+    internal Task<string> PythonWorkDirectoryAsync(string? directory = null) => CallAsync<string>("python-directory", directory: directory);
     internal Task<string[]> ActivitiesAsync() => CallAsync<string[]>("activities");
 
-    private async Task<T> CallAsync<T>(string command, string? component = null, bool reveal = false, bool reset = false)
+    private async Task<T> CallAsync<T>(string command, string? component = null, bool reveal = false, bool reset = false, string? directory = null)
     {
         await gate.WaitAsync();
         try
         {
             var connected = host ?? throw new InvalidOperationException("请先启动本机实例。");
-            return await connected.CallAsync<T>(command, component: component, reveal: reveal, reset: reset);
+            return await connected.CallAsync<T>(command, component: component, reveal: reveal, reset: reset, directory: directory);
         }
         finally
         {

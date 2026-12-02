@@ -12,6 +12,15 @@ function Get-StandaloneDownload {
 
     $partial = Join-Path $directory ".$([guid]::NewGuid()).part"
     try {
+        $legacy = Join-Path $PSScriptRoot '../../.denpendcy' $Package.cache $Runtime $name
+        if ([IO.File]::Exists($legacy)) {
+            [IO.File]::Copy($legacy, $partial)
+            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -eq $Package.sha256) {
+                [IO.File]::Move($partial, $path, $true)
+                return $path
+            }
+            [IO.File]::Delete($partial)
+        }
         Write-Host "Downloading $name for $Runtime"
         $curl = if ($IsWindows) { 'curl.exe' } else { 'curl' }
         & $curl --http1.1 --fail --show-error --silent --location --retry 3 --connect-timeout 20 --output $partial $Package.url
@@ -62,6 +71,32 @@ function Copy-StandaloneDependency {
     }
 }
 
+function Assert-AgentPythonInterpreter {
+    param([string]$Path, [string]$Runtime)
+
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        $magic = $reader.ReadUInt32()
+        if ($Runtime -eq 'win-x64' -and ($magic -band 0xffff) -eq 0x5a4d) {
+            $reader.BaseStream.Position = 0x3c
+            $reader.BaseStream.Position = $reader.ReadUInt32()
+            if ($reader.ReadUInt32() -eq 0x4550 -and $reader.ReadUInt16() -eq 0x8664) { return }
+        }
+        if ($Runtime.StartsWith('osx-') -and $magic -eq 0xfeedfacfu) {
+            $cpu = if ($Runtime -eq 'osx-arm64') { 0x0100000c } else { 0x01000007 }
+            if ($reader.ReadUInt32() -eq $cpu) { return }
+        }
+        if ($Runtime.StartsWith('linux-') -and $magic -eq 0x464c457f -and
+            $reader.ReadByte() -eq 2 -and $reader.ReadByte() -eq 1) {
+            $reader.BaseStream.Position = 18
+            $machine = if ($Runtime -eq 'linux-arm64') { 183 } else { 62 }
+            if ($reader.ReadUInt16() -eq $machine) { return }
+        }
+        throw "Python executable does not match $Runtime."
+    }
+    finally { $reader.Dispose() }
+}
+
 function Get-StandalonePrograms {
     param([string]$Runtime)
 
@@ -69,7 +104,7 @@ function Get-StandalonePrograms {
         'Yohuke.LiveRecorder.Standalone',
         'server/Yohuke.LiveRecorder.Standalone.ServerHost',
         'workers/recording/ylr-rec-worker', 'workers/transcoding/ylr-tc-worker', 'workers/clip/ylr-clip-worker',
-        'workers/analytics/ylr-analytics-worker', 'workers/ai/ylr-ai-worker',
+        'workers/analytics/ylr-analytics-worker', 'workers/agent/ylr-agent-worker',
         'mongodb/mongod', 'mongodb/mongodump', 'mongodb/mongorestore',
         'media/ffmpeg', 'media/ffprobe'
     )
@@ -179,6 +214,8 @@ function Test-StandalonePayload {
     if ($Runtime -eq 'win-x64') {
         Assert-StandaloneWindowsManifest (Join-Path $Payload 'Yohuke.LiveRecorder.Standalone.exe')
     }
+    $pythonEntry = if ($Runtime -eq 'win-x64') { 'python.exe' } else { 'bin/python3' }
+    Assert-AgentPythonInterpreter (Join-Path $Payload 'workers/agent/python' $pythonEntry) $Runtime
     foreach ($relative in @('server/webui/index.html', 'server/appsettings.json')) {
         if (-not [IO.File]::Exists((Join-Path $Payload $relative))) { throw "Missing $relative." }
     }

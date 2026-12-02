@@ -14,6 +14,7 @@ export interface PermissionDefinition
 }
 
 export const PERMISSIONS = {
+  useAgent: 'agent.use',
   viewRecordings: 'recordings.view',
   downloadRecordings: 'recordings.download',
   createClips: 'clips.create',

@@ -37,7 +37,7 @@ public sealed class OperationsAnalyticsHistoryService
 
     /// <summary>按创建时间分页读取当前账号创建的报表。</summary>
     public async Task<OperationsAnalyticsHistoryPage> ListAsync(string ownerId, int page, CancellationToken cancellationToken,
-        string? type = null)
+        string? type = null, DateTime? asOfUtc = null)
     {
         var offset = ((long)page - 1) * PAGE_SIZE;
         if (page < 1 || offset > int.MaxValue)
@@ -46,6 +46,10 @@ public sealed class OperationsAnalyticsHistoryService
         }
 
         var filter = Owned(ownerId) & Builders<OperationsAnalyticsJob>.Filter.Where(job => job.State != DELETED_STATE && job.ReportQuery != null);
+        if (asOfUtc is { } cutoff)
+        {
+            filter &= Builders<OperationsAnalyticsJob>.Filter.Lte(job => job.CreatedAtUtc, cutoff);
+        }
         filter = type switch
         {
             null => filter,
@@ -174,8 +178,7 @@ public sealed class OperationsAnalyticsHistoryService
         Builders<OperationsAnalyticsJob>.Filter.Where(job => job.Kind == OperationsAnalyticsAssignment.BUILD_REPORT && job.OwnerId == ownerId);
 
     private static FilterDefinition<AiAnalysisJob> Linked(string ownerId, string[] ids) =>
-        Builders<AiAnalysisJob>.Filter.Where(job => (job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES ||
-                job.Purpose == AiJobPurposes.OPERATIONS_QUESTION) && job.OwnerId == ownerId &&
+        Builders<AiAnalysisJob>.Filter.Where(job => job.Purpose == AiJobPurposes.AUDIENCE_PREFERENCES && job.OwnerId == ownerId &&
             job.OperationsReportId != null && ids.Contains(job.OperationsReportId));
 
     private static FilterDefinition<AiAnalysisJob> ActiveAiJobs() =>

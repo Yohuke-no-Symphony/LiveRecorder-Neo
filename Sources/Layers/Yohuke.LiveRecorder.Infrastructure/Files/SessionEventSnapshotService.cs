@@ -257,7 +257,7 @@ public sealed class SessionEventSnapshotService(EventArchiveReader reader) : IDi
 
     private static string NormalizeTag(string tag) => tag.StartsWith("W/", StringComparison.Ordinal) ? tag[2..] : tag;
 
-    private static async Task<(string Hash, string? PrefixHash)> HashAsync(EventArchiveSnapshot archive, long length,
+    internal static async Task<(string Hash, string? PrefixHash)> HashAsync(EventArchiveSnapshot archive, long length,
         long? prefixLength, CancellationToken cancellationToken)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);

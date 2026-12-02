@@ -56,8 +56,13 @@ public sealed class OperationsAnalyticsReportService
 
     /// <summary>创建由分析节点执行的报表请求。</summary>
     public async Task<OperationsAnalyticsReportStatus> CreateAsync(OperationsAnalyticsQuery query, string ownerId, string ownerName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? requestedJobId = null)
     {
+        if (requestedJobId is not null && await Jobs.Find(job => job.Id == requestedJobId && job.OwnerId == ownerId)
+                .FirstOrDefaultAsync(cancellationToken) is { } existing)
+        {
+            return Status(existing, existing.State, existing.Progress);
+        }
         var settings = await settingsStore.GetAsync(cancellationToken);
         var normalized = Normalize(query, settings.OperationsAnalyticsDefaults.Parameters);
         var (rooms, _) = await ReadRoomsAsync(cancellationToken);
@@ -88,8 +93,19 @@ public sealed class OperationsAnalyticsReportService
             ReportRooms = normalized.RoomIds.Select(id => lookup[id]).ToArray(),
             CreatedAtUtc = timeProvider.GetUtcNow().UtcDateTime
         };
-        await Jobs.InsertOneAsync(job, cancellationToken: cancellationToken);
-        return Status(job, job.State, 0);
+        if (requestedJobId is not null)
+        {
+            job.Id = requestedJobId;
+        }
+        try
+        {
+            await Jobs.InsertOneAsync(job, cancellationToken: cancellationToken);
+        }
+        catch (MongoWriteException error) when (requestedJobId is not null && error.WriteError.Category == ServerErrorCategory.DuplicateKey)
+        {
+            job = await RequireOwnedAsync(requestedJobId, ownerId, cancellationToken);
+        }
+        return Status(job, job.State, job.Progress);
     }
 
     internal Task<OperationsAnalyticsQuery?> ReadLastRoomQueryAsync(string ownerId, CancellationToken cancellationToken) =>

@@ -7,6 +7,7 @@ namespace Yohuke.LiveRecorder.Application.Auth;
 public static class UserPermissionNames
 {
     public const string CLAIM_TYPE = "lr.permission";
+    public const string AGENT_USE = PermissionIds.AGENT_USE;
     public const string VIEW_RECORDINGS = PermissionIds.VIEW_RECORDINGS;
     public const string DOWNLOAD_RECORDINGS = PermissionIds.DOWNLOAD_RECORDINGS;
     public const string CREATE_CLIPS = PermissionIds.CREATE_CLIPS;

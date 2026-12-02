@@ -11,8 +11,11 @@ internal sealed class StandaloneWorkers(IServiceProvider services, ManagedIdenti
 {
     internal static IReadOnlyDictionary<string, string> Kinds { get; } = new Dictionary<string, string>
     {
-        ["recording"] = "Recording", ["transcoding"] = "Transcoding", ["clip"] = "Clipping", ["analytics"] = "Analytics", ["ai"] = "AI"
+        ["recording"] = "Recording", ["transcoding"] = "Transcoding", ["clip"] = "Clipping", ["analytics"] = "Analytics", ["agent"] = "Agent"
     };
+
+    private IEnumerable<KeyValuePair<string, string>> ManagedKinds => identities.State.Workers.ContainsKey("ai")
+        ? Kinds.Append(KeyValuePair.Create("ai", "Analytics")) : Kinds;
 
     private readonly IMongoContext context = services.GetRequiredService<IMongoContext>();
     private readonly TranscodeWorkerService registry = services.GetRequiredService<TranscodeWorkerService>();
@@ -21,7 +24,7 @@ internal sealed class StandaloneWorkers(IServiceProvider services, ManagedIdenti
     internal async Task PrepareAsync(string root, int webPort, int controlPort, CancellationToken cancellationToken, string? selected = null)
     {
         var workers = (await registry.ListAsync(cancellationToken)).ToDictionary(worker => worker.Id);
-        foreach (var (slug, kind) in Kinds)
+        foreach (var (slug, kind) in ManagedKinds)
         {
             if (selected is not null && slug != selected)
             {
@@ -48,7 +51,25 @@ internal sealed class StandaloneWorkers(IServiceProvider services, ManagedIdenti
             StandaloneFiles.RejectLink(directory);
             StandaloneFiles.RejectLink(workspace);
             Directory.CreateDirectory(workspace);
-            var configuration = worker.Configuration with { TempDirectory = workspace, FfmpegPath = "ffmpeg", FfprobePath = "ffprobe" };
+            var configuration = kind == "Agent" ? worker.Configuration : worker.Configuration with { TempDirectory = workspace, FfmpegPath = "ffmpeg", FfprobePath = "ffprobe" };
+            if (kind == "Agent")
+            {
+                var previousDirectory = configuration.PythonWorkDirectory;
+                var previousRoot = StandaloneFiles.Manifest(root).LastRoot.Replace('\\', '/').TrimEnd('/') + "/";
+                var portable = previousDirectory.Replace('\\', '/');
+                var comparison = previousRoot.StartsWith('/') ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+                var currentDirectory = string.IsNullOrWhiteSpace(previousDirectory) ? Path.Combine(directory, "python-work") : previousDirectory;
+                if (portable.StartsWith(previousRoot, comparison))
+                {
+                    var rebased = Path.GetFullPath(Path.Combine(root, portable[previousRoot.Length..]));
+                    if (!StandaloneFiles.Within(rebased, root))
+                    {
+                        throw new InvalidDataException("Python 工作目录超出了实例目录。");
+                    }
+                    currentDirectory = rebased;
+                }
+                configuration = configuration with { PythonWorkDirectory = currentDirectory };
+            }
             if (configuration != worker.Configuration)
             {
                 worker = await registry.UpdateAsync(id, worker.Name, worker.Enabled, configuration, worker.ConfigurationRevision, cancellationToken);
@@ -61,11 +82,31 @@ internal sealed class StandaloneWorkers(IServiceProvider services, ManagedIdenti
         }
     }
 
+    internal async Task<string> PythonWorkDirectoryAsync(string? directory, CancellationToken cancellationToken)
+    {
+        var id = identities.State.Workers["agent"].Id.ToString("N");
+        var worker = await registry.RequireAsync(id, cancellationToken);
+        if (directory is null)
+        {
+            return worker.Configuration.PythonWorkDirectory;
+        }
+        if (!Path.IsPathFullyQualified(directory))
+        {
+            throw new InvalidDataException("请选择 Python 工作目录的绝对路径。");
+        }
+        var selected = Path.GetFullPath(directory);
+        StandaloneFiles.RejectLink(selected);
+        Directory.CreateDirectory(selected);
+        await registry.UpdateAsync(id, worker.Name, worker.Enabled, worker.Configuration with { PythonWorkDirectory = selected },
+            worker.ConfigurationRevision, cancellationToken);
+        return selected;
+    }
+
     internal async Task<StandaloneWorker[]> GetAsync(CancellationToken cancellationToken)
     {
         var workers = (await registry.ListAsync(cancellationToken)).ToDictionary(worker => worker.Id);
         var result = new List<StandaloneWorker>(Kinds.Count);
-        foreach (var slug in Kinds.Keys)
+        foreach (var slug in ManagedKinds.Select(pair => pair.Key))
         {
             var id = identities.State.Workers[slug].Id.ToString("N");
             if (!workers.TryGetValue(id, out var worker))
@@ -121,7 +162,8 @@ internal sealed class StandaloneWorkers(IServiceProvider services, ManagedIdenti
         result.AddRange((await transcodes).Select(item => $"转码　{item.Title} {item.ProfileName}（{item.Id}）"));
         result.AddRange((await analytics).Select(item => $"运营分析　{item.Title}（{item.Id}）"));
         result.AddRange((await ai).Select(item => $"AI 分析　{item.Purpose}（{item.Id}）"));
-        result.AddRange((await working).Where(item => item.State == "busy").Select(item => $"{Kinds[item.Kind]} Worker 正在执行任务"));
+        var managed = ManagedKinds.ToDictionary();
+        result.AddRange((await working).Where(item => item.State == "busy").Select(item => $"{managed[item.Kind]} Worker 正在执行任务"));
         result.AddRange((await monitored).Select(room => $"停机期间可能漏录　{room.Name}（直播间 {room.RoomId}）"));
         return result.ToArray();
     }

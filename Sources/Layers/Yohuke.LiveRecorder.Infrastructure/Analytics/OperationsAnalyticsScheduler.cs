@@ -96,7 +96,7 @@ public sealed class OperationsAnalyticsScheduler
     }
 
     internal async Task<WorkerState> HeartbeatAsync(string workerId, WorkerHeartbeat heartbeat, CancellationToken cancellationToken,
-        string? authenticatedSecretHash = null, Func<bool>? connectionIsCurrent = null)
+        string? authenticatedSecretHash = null, Func<bool>? connectionIsCurrent = null, long occupiedSlots = 0)
     {
         await using var identity = await WorkerIdentityLock.AcquireAsync(paths, workerId, cancellationToken);
         var worker = await workers.RequireAsync(workerId, cancellationToken);
@@ -134,7 +134,7 @@ public sealed class OperationsAnalyticsScheduler
         var available = Builders<OperationsAnalyticsJob>.Filter.Where(value =>
             value.State == "Queued" && (value.RetryAtUtc == null || value.RetryAtUtc <= now) ||
             value.State == "Running" && value.LeaseUntilUtc <= now);
-        for (var slot = running; slot < worker.Configuration.MaxConcurrentEncodes; slot++)
+        for (var slot = running + occupiedSlots; slot < worker.Configuration.MaxConcurrentEncodes; slot++)
         {
             TranscodeWorkerService.RequireControlConnection(connectionIsCurrent);
             var token = TranscodeWorkerService.NewSecret();

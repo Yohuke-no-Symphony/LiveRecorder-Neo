@@ -60,7 +60,7 @@
             worker.telemetry.runningCpu }}</template>
           · {{ formatBytes(worker.telemetry.freeBytes) }}
         </div>
-        <div v-if="isRecording && worker.telemetry" class="text-caption mt-2">{{ t('transcoding.spoolUsage', { used:
+        <div v-if="isRecording && worker.telemetry && 'maxCacheBytes' in worker.configuration" class="text-caption mt-2">{{ t('transcoding.spoolUsage', { used:
           formatBytes(worker.telemetry.spoolBytes ?? -1), limit: formatBytes(worker.configuration.maxCacheBytes) }) }}</div>
         <div v-if="isTranscoding && worker.capabilities?.encoders.length" class="d-flex flex-wrap ga-1 mt-2">
           <v-chip v-for="encoder in worker.capabilities.encoders" :key="`${encoder.encoder}:${encoder.deviceId}`"
@@ -111,9 +111,13 @@
               <v-text-field v-model="mediaConfiguration.ffprobePath" :label="t('shell.settings.ffprobe')"
                             :disabled="busy" required/>
             </template>
-            <v-text-field v-model="draft.configuration.tempDirectory"
+            <v-text-field v-if="draft.kind !== 'Agent'" v-model="draft.configuration.tempDirectory"
                           :label="t(isRecording ? 'transcoding.recordingSpoolDirectory' : 'transcoding.tempDirectory')"
                           :disabled="busy"/>
+            <template v-if="draft.kind === 'Agent'">
+              <v-text-field v-model="draft.configuration.pythonExecutable" :label="t('transcoding.pythonExecutable')" :disabled="busy"/>
+              <v-text-field v-model="draft.configuration.pythonWorkDirectory" :label="t('transcoding.pythonWorkDirectory')" :disabled="busy"/>
+            </template>
             <template v-if="transcodingConfiguration">
               <v-select :items="['auto', 'h264_qsv', 'h264_nvenc', 'h264_amf', 'h264_vaapi', 'h264_videotoolbox']"
                         v-model="transcodingConfiguration.preferredEncoder" :label="t('transcoding.preferredEncoder')"
@@ -178,7 +182,7 @@ import {usePolling} from '@/composables/usePolling'
 import {
   isValidWorkerConfiguration,
   normalizeWorker,
-  type AiWorkerConfiguration,
+  type AnalyticsWorkerConfiguration,
   type ClippingWorkerConfiguration,
   type RecordingWorkerConfiguration,
   type TranscodingWorkerConfiguration,
@@ -202,7 +206,7 @@ type NumericKey =
   NumericConfigurationKey<TranscodingWorkerConfiguration>
   | NumericConfigurationKey<ClippingWorkerConfiguration>
   | NumericConfigurationKey<RecordingWorkerConfiguration>
-  | NumericConfigurationKey<AiWorkerConfiguration>
+  | NumericConfigurationKey<AnalyticsWorkerConfiguration>
 const configurationFields: {
   key: NumericKey;
   label: string;
@@ -219,7 +223,7 @@ const configurationFields: {
     max: 64,
     kinds: ['Transcoding', 'Clipping', 'Recording']
   },
-  {key: 'maxConcurrentJobs', label: 'aiConcurrency', min: 1, max: 64, kinds: ['AI', 'Analytics']},
+  {key: 'maxConcurrentJobs', label: 'analyticsConcurrency', min: 1, max: 64, kinds: ['Analytics', 'Agent']},
   {key: 'gpuConcurrency', label: 'gpuConcurrency', min: 0, max: 64, kinds: ['Transcoding']}, {
     key: 'cpuConcurrency',
     label: 'cpuConcurrency',
@@ -248,7 +252,7 @@ const configurationFields: {
     step: 'any',
     kinds: ['Transcoding']
   }, {key: 'cpuThreadFraction', label: 'cpuThreadFraction', min: .01, max: 1, step: 'any', kinds: ['Transcoding']},
-  {key: 'maxCacheBytes', label: 'cacheGiB', min: 1 / 1024, step: 'any', unit: 1024 ** 3}, {
+  {key: 'maxCacheBytes', kinds: ['Transcoding', 'Clipping', 'Recording', 'Analytics'], label: 'cacheGiB', min: 1 / 1024, step: 'any', unit: 1024 ** 3}, {
     key: 'minimumFreeBytes',
     label: 'freeGiB',
     min: 0,
@@ -260,28 +264,28 @@ const configurationFields: {
     min: 0,
     step: 'any',
     unit: 1024 ** 2,
-    kinds: ['Transcoding', 'Clipping', 'AI', 'Analytics']
-  }, {key: 'uploadBytesPerSecond', label: 'uploadMiB', min: 0, step: 'any', unit: 1024 ** 2},
+    kinds: ['Transcoding', 'Clipping', 'Analytics']
+  }, {key: 'uploadBytesPerSecond', kinds: ['Transcoding', 'Clipping', 'Recording', 'Analytics'], label: 'uploadMiB', min: 0, step: 'any', unit: 1024 ** 2},
 ]
 const configurationLabels: Record<WorkerKind, Partial<Record<NumericKey, string>>> = {
   Transcoding: {},
   Clipping: {maxConcurrentEncodes: 'clippingConcurrency', maxCacheBytes: 'workspaceGiB'},
   Recording: {maxConcurrentEncodes: 'recordingConcurrency', maxCacheBytes: 'recordingSpoolGiB'},
-  AI: {},
-  Analytics: {maxConcurrentJobs: 'analyticsConcurrency'},
+  Agent: {maxConcurrentJobs: 'agentConcurrency'},
+  Analytics: {},
 }
 const titleKeys: Record<WorkerKind, string> = {
   Transcoding: 'transcoding.workers',
   Clipping: 'transcoding.clippingWorkers',
   Recording: 'transcoding.recordingWorkers',
-  AI: 'transcoding.aiWorkers',
+  Agent: 'transcoding.agentWorkers',
   Analytics: 'transcoding.analyticsWorkers',
 }
 const errorKeys: Record<WorkerKind, string> = {
   Transcoding: 'transcoding.invalidWorker',
   Clipping: 'transcoding.invalidClippingWorker',
   Recording: 'transcoding.invalidRecordingWorker',
-  AI: 'transcoding.invalidAiWorker',
+  Agent: 'transcoding.invalidAgentWorker',
   Analytics: 'transcoding.invalidAnalyticsWorker',
 }
 const {t} = useI18n()

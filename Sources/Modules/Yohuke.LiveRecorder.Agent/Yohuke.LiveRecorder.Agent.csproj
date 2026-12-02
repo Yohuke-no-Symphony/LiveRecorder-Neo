@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <EmbeddedResource Include="AgentWindowsSandbox.py" LogicalName="AgentWindowsSandbox.py" />
+    <ProjectReference Include="../../Layers/Yohuke.LiveRecorder.Application/Yohuke.LiveRecorder.Application.csproj" />
+  </ItemGroup>
+</Project>

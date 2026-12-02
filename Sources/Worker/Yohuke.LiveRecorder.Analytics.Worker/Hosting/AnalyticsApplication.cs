@@ -1,3 +1,7 @@
+using Yohuke.LiveRecorder.Analytics.Worker.Storage;
+using Yohuke.LiveRecorder.Analytics.Worker.Transport;
+using Yohuke.LiveRecorder.Transcoding.Worker.Execution;
+using Yohuke.LiveRecorder.Worker.Common.Storage;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using Yohuke.LiveRecorder.Analytics.Worker.Configuration;
@@ -66,7 +70,18 @@ internal static class AnalyticsApplication
                 delay = Math.Min(delay * 2, 30);
             }
         }
-        await new AnalyticsWorkerRuntime(settings, log).RunAsync(cancellationToken);
+        await RunBoundAsync(settings, log, cancellationToken);
+    }
+
+    internal static async Task RunBoundAsync(WorkerSettingsStore settings, Action<string> log, CancellationToken cancellationToken,
+        Func<HttpMessageHandler>? providerHandlerFactory = null, Func<HttpMessageHandler>? apiHandlerFactory = null)
+    {
+        var options = settings.Current.Worker;
+        var logs = new WorkerLogBuffer();
+        using var workspace = new AnalyticsWorkspace(WorkerContentFingerprint.Create(new { options.ApiBaseUrl, options.WorkerId }), log);
+        using var transport = new AnalyticsExecutionTransport(options);
+        var analytics = new AnalyticsWorkerRuntime(log, logs, workspace, transport);
+        await new AnalyticsNodeRuntime(options, settings, analytics, logs, log, apiHandlerFactory, providerHandlerFactory).RunAsync(cancellationToken);
     }
 
     private static async Task SynchronizeAsync(WorkerSettingsStore settings, WorkerWelcome welcome, CancellationToken cancellationToken)

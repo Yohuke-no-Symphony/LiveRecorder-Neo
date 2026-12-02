@@ -16,6 +16,7 @@ public sealed record OperationsAiQuestionTurn
     public IReadOnlyList<AiAudienceEvidence> Evidence { get; init; } = [];
     public IReadOnlyList<OperationsQuestionActivity> Activities { get; init; } = [];
     public IReadOnlyList<OperationsAiRoomAlias> RoomAliases { get; init; } = [];
+    public IReadOnlyList<OperationsQuestionUserAlias> UserAliases { get; init; } = [];
     public DateTime CreatedAtUtc { get; init; }
     public DateTime? FinishedAtUtc { get; init; }
     public string? ErrorCode { get; init; }

@@ -217,10 +217,11 @@
   <data name="AI_JOB_CONFLICT" xml:space="preserve"><value>分析ジョブが変更されました。更新して再試行してください。</value></data>
   <data name="AI_JOB_NOT_FOUND" xml:space="preserve"><value>AI 分析ジョブが見つかりません。</value></data>
   <data name="AI_FUNCTION_CALL_REQUIRED" xml:space="preserve"><value>有効な関数呼び出しが返されませんでした。モデルがツール呼び出しに対応しているか確認してください。</value></data>
+  <data name="AI_PROVIDER_CREDENTIAL_REJECTED" xml:space="preserve"><value>モデルの認証またはアクセスが拒否されました（HTTP {0}）。管理者はタスク作成時のキーとモデルの権限を確認し、設定を更新して新しいタスクを開始してください。</value></data>
   <data name="AI_PROVIDER_REJECTED" xml:space="preserve"><value>AI サービスがリクエストを拒否しました（HTTP {0}）。API URL、モデル、キー、利用枠を確認してください。</value></data>
   <data name="AI_REQUEST_FAILED" xml:space="preserve"><value>AI リクエストに失敗しました。サービス設定を確認して再試行してください。</value></data>
   <data name="AI_NETWORK_UNKNOWN" xml:space="preserve"><value>AI 接続が切断され、完全な応答を受信できませんでした。</value></data>
-  <data name="AI_CONNECT_TIMEOUT" xml:space="preserve"><value>AI Worker が AI サービスへの接続中にタイムアウトしました。ネットワークやプロキシの設定を確認してください。</value></data>
+  <data name="AI_CONNECT_TIMEOUT" xml:space="preserve"><value>Analytics Worker が AI サービスへの接続中にタイムアウトしました。ネットワークやプロキシの設定を確認してください。</value></data>
   <data name="AI_REQUEST_TIMEOUT" xml:space="preserve"><value>AI サービスからの応答データを待機中にタイムアウトしました。</value></data>
   <data name="AI_RESPONSE_INTERRUPTED" xml:space="preserve"><value>AI 応答の転送が中断され、完全な結果を受信できませんでした。</value></data>
   <data name="AI_RESPONSE_INVALID" xml:space="preserve"><value>AI サービスから無効な応答が返されました。</value></data>
@@ -234,8 +235,8 @@
   <data name="AI_REQUEST_UNKNOWN" xml:space="preserve"><value>AI リクエストの結果が不明なため、自動再試行は行いません。</value></data>
   <data name="AI_CONFIGURATION_CHANGED" xml:space="preserve"><value>管理者が AI サービスまたはキーを変更したため、分析を停止しました。</value></data>
   <data name="AI_LEASE_LOST" xml:space="preserve"><value>分析ジョブの実行リースが失効したため、処理を停止しました。</value></data>
-  <data name="AI_WORKER_UNAVAILABLE" xml:space="preserve"><value>利用可能な AI ワーカーがありません。AI ワーカーを接続して有効にしてください。</value></data>
-  <data name="AI_WORKER_BUSY" xml:space="preserve"><value>AI ワーカーは処理中です。しばらくしてから接続テストをお試しください。</value></data>
+  <data name="AI_WORKER_UNAVAILABLE" xml:space="preserve"><value>利用可能な 分析ワーカーがありません。分析ワーカーを接続して有効にしてください。</value></data>
+  <data name="AI_WORKER_BUSY" xml:space="preserve"><value>分析ワーカーは処理中です。しばらくしてから接続テストをお試しください。</value></data>
   <data name="AI_SOURCE_UNAVAILABLE" xml:space="preserve"><value>録画が削除されたか利用できないため、分析を停止しました。</value></data>
   <data name="AI_OUTPUT_LIMIT_REACHED" xml:space="preserve"><value>AI 応答が出力上限に達しました。上限を増やすか思考モードを調整して再試行してください。</value></data>
   <data name="AI_CONTEXT_LENGTH_EXCEEDED" xml:space="preserve"><value>圧縮後もモデルのコンテキスト容量を超えています。モデルと出力設定を確認してください。</value></data>

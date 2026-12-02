@@ -100,12 +100,17 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
 
     /// <summary>为指定用途创建独立任务并固定发起者姓名；强制重生成使用新的文件身份。</summary>
     public async Task<AiAnalysisJobSummary> CreateAsync(string sessionId, string ownerId, string ownerName, string purpose, bool force,
-        CancellationToken cancellationToken, string? automaticKey = null)
+        CancellationToken cancellationToken, string? automaticKey = null, string? requestedJobId = null)
     {
         RequirePurpose(purpose);
         await creationGate.WaitAsync(cancellationToken);
         try
         {
+            if (requestedJobId is not null && await Jobs.Find(job => job.Id == requestedJobId && job.OwnerId == ownerId &&
+                    job.Purpose == purpose).FirstOrDefaultAsync(cancellationToken) is { } existingRequest)
+            {
+                return AiAnalysisJobSummary.From(existingRequest);
+            }
             var detail = await library.GetAsync(sessionId, cancellationToken);
             RequireVisible(detail.Session);
             if (detail.Session.EndedAtUtc is null)
@@ -140,6 +145,10 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
             var active = await Jobs.Find(purposeFilter & Builders<AiAnalysisJob>.Filter.Eq(item => item.ActiveKey, activeKey)).FirstOrDefaultAsync(cancellationToken);
             if (active is not null)
             {
+                if (requestedJobId is not null)
+                {
+                    throw AiErrors.CreateException("AI_JOB_CONFLICT", 409);
+                }
                 return AiAnalysisJobSummary.From(await ClaimAutomaticAsync(active, automaticKey, cancellationToken));
             }
             var fingerprint = data.Fingerprint(detail, settings);
@@ -170,9 +179,13 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
                 InspectionEnabled = purpose == AiJobPurposes.ANALYSIS,
                 Provenance = automaticKey is null ? TaskProvenance.User(ownerId, ownerName) : TaskProvenance.Automatic(),
                 AutomaticKey = automaticKey, Input = input, SourcePaths = sourcePaths,
-                CredentialFingerprint = AiSettingsSecrets.Fingerprint(settings.Ai),
+                ProtectedProviderKey = settings.Ai.ApiKey, CredentialFingerprint = AiSettingsSecrets.Fingerprint(settings.Ai),
                 Snapshot = snapshot, Settings = configuration, TokenBudget = AiAnalysisPolicy.Budget(settings.Ai, snapshot.RecordedDurationMs)
             };
+            if (requestedJobId is not null)
+            {
+                job.Id = requestedJobId;
+            }
             job.Result = new() { JobId = job.Id, SessionId = sessionId, Purpose = purpose, SourceFingerprint = snapshot.SourceFingerprint, Model = configuration.Model };
             try
             {
@@ -180,6 +193,11 @@ public sealed class AiAnalysisService(IMongoContext context, LibraryService libr
             }
             catch (MongoWriteException error) when (error.WriteError.Category == ServerErrorCategory.DuplicateKey)
             {
+                if (requestedJobId is not null)
+                {
+                    var replay = await Jobs.Find(item => item.Id == requestedJobId && item.OwnerId == ownerId && item.Purpose == purpose).FirstOrDefaultAsync(cancellationToken);
+                    return replay is null ? throw AiErrors.CreateException("AI_JOB_CONFLICT", 409) : AiAnalysisJobSummary.From(replay);
+                }
                 if (automaticKey is not null && await Jobs.Find(item => item.AutomaticKey == automaticKey).FirstOrDefaultAsync(cancellationToken) is { } consumed)
                 {
                     return AiAnalysisJobSummary.From(consumed);

@@ -6,6 +6,8 @@ Avalonia 和 Avalonia.Controls.WebView 使用 MIT 许可。安装目录的 licen
 
 Avalonia.Fonts.Inter 中的 Inter 3.019 字体使用 SIL Open Font License 1.1。Material.Icons 与 Material.Icons.Avalonia 的代码使用 MIT 许可，图形来自 Pictogrammers 的 Material Design Icons。对应声明和 Apache 2.0 文本随包位于 `licenses/`。[Inter 字体对应源码](https://github.com/rsms/inter/tree/0a5106e0b) · [Material.Icons 对应源码](https://github.com/SKProCH/Material.Icons/tree/1d6a5fe9b15d7489212f79e1d16d05e61b7166ad) · [Pictogrammers 图标许可](https://pictogrammers.com/docs/general/license/)
 
+Agent Worker 包含 CPython 3.12 和用于绘图、分析的 Python 包。Python 发行包保留解释器的 LICENSE，各 wheel 的许可随对应的 `.dist-info` 目录分发。[CPython 对应源码](https://github.com/python/cpython/tree/v3.12.12) · [可再分发的 Python 构建](https://github.com/astral-sh/python-build-standalone/releases/tag/20251014) · [平台和依赖版本清单](agent-python.json)
+
 MongoDB Community Server 8.0.38 由 MongoDB, Inc. 提供，使用 Server Side Public License v1。安装目录的 `licenses/mongodb/` 含发行包的许可和第三方声明。[8.0.38 对应源码](https://github.com/mongodb/mongo/tree/b2f7afe3a6838999fd375c7a7ea678189f795568) · [下载源码归档](https://codeload.github.com/mongodb/mongo/tar.gz/refs/tags/r8.0.38) · [SSPL](https://www.mongodb.com/legal/licensing/server-side-public-license)
 
 MongoDB Database Tools 100.15.0 提供 mongodump 和 mongorestore，使用 Apache License 2.0。许可和第三方声明在 `licenses/database-tools/`。[100.15.0 对应源码](https://github.com/mongodb/mongo-tools/tree/100.15.0)

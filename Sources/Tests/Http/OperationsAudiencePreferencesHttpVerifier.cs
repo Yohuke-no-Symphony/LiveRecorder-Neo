@@ -8,7 +8,8 @@ using MongoDB.Bson;
 using MongoDB.Driver;
 using Xunit;
 using Yohuke.LiveRecorder.AI.Contracts;
-using Yohuke.LiveRecorder.AI.Worker;
+using Yohuke.LiveRecorder.Analytics.Worker.Hosting;
+using Yohuke.LiveRecorder.Analytics.Worker;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.AI;
@@ -68,8 +69,8 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         var (legacy, _) = await CreateWorkerAsync(fixture, "Legacy preferences test worker", cancellationToken);
         var (node, secret) = await CreateWorkerAsync(fixture, "Audience preferences test worker", cancellationToken);
         var (otherNode, otherSecret) = await CreateWorkerAsync(fixture, "Other preferences test worker", cancellationToken);
-        using var settings = new WorkerSettingsStore(Path.Combine(fixture.DirectoryPath, "audience-worker.json"), "AI");
-        using var otherSettings = new WorkerSettingsStore(Path.Combine(fixture.DirectoryPath, "audience-other-worker.json"), "AI");
+        using var settings = new WorkerSettingsStore(Path.Combine(fixture.DirectoryPath, "audience-worker.json"), "Analytics");
+        using var otherSettings = new WorkerSettingsStore(Path.Combine(fixture.DirectoryPath, "audience-other-worker.json"), "Analytics");
         var group = await QueueAsync(fixture.Admin, basePath, null, false);
         var phaseIds = new[] { "Preparing", "Analyzing", "Summarizing", "Reporting" };
         Assert.Equal(phaseIds, group.Stages!.Select(stage => stage.Id));
@@ -120,6 +121,8 @@ internal static class OperationsAudiencePreferencesHttpVerifier
         using var otherLifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         var runtime = await StartWorkerAsync(fixture, port, node, secret, settings, logs, RespondAsync, lifetime.Token);
         Task? otherRuntime = null;
+        var permissions = new[] { PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS, PermissionIds.GENERATE_ANALYTICS };
+        string ownedPath;
         try
         {
             await blocked.Task.WaitAsync(cancellationToken);
@@ -214,6 +217,14 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             Assert.Equal("Failed", limitReached.Job.Stages![1].State);
             Assert.All(limitReached.Job.Stages.Skip(2), stage => Assert.Equal("Skipped", stage.State));
             Assert.Null(limitReached.Result);
+
+            await SetSessionMetricsPermissionAsync(false);
+            var report = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsReportStatus>(reportPath, cancellationToken))!.Report!;
+            using var requestedReport = await reader.SendAsync(HttpMethod.Post, "/api/operations-analytics/reports", report.Query);
+            Assert.Equal(HttpStatusCode.Accepted, requestedReport.StatusCode);
+            var ownedReport = (await requestedReport.Content.ReadFromJsonAsync<OperationsAnalyticsReportStatus>(cancellationToken))!;
+            ownedPath = "/api/operations-analytics/reports/" + ownedReport.Id;
+            await OperationsAnalyticsWorkerHttpTests.WaitForReportAsync(reader, ownedPath, logs, cancellationToken);
         }
         finally
         {
@@ -225,14 +236,6 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             }
         }
 
-        var permissions = new[] { PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS, PermissionIds.GENERATE_ANALYTICS };
-        await SetSessionMetricsPermissionAsync(false);
-        var report = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsReportStatus>(reportPath, cancellationToken))!.Report!;
-        using var requestedReport = await reader.SendAsync(HttpMethod.Post, "/api/operations-analytics/reports", report.Query);
-        Assert.Equal(HttpStatusCode.Accepted, requestedReport.StatusCode);
-        var ownedReport = (await requestedReport.Content.ReadFromJsonAsync<OperationsAnalyticsReportStatus>(cancellationToken))!;
-        var ownedPath = "/api/operations-analytics/reports/" + ownedReport.Id;
-        await OperationsAnalyticsWorkerHttpTests.WaitForReportAsync(reader, ownedPath, logs, cancellationToken);
         var resumed = await QueueAsync(reader, ownedPath + "/ai", null, false);
         await VerifyLeaseRecoveryAsync(fixture, coordinator, jobs, resumed.Id, node, otherNode, SetSessionMetricsPermissionAsync, cancellationToken);
         var interrupted = await WaitAsync(reader, ownedPath + "/ai", resumed.Id, "Interrupted", logs, cancellationToken);
@@ -442,8 +445,7 @@ internal static class OperationsAudiencePreferencesHttpVerifier
             ControlUseTls = false, WorkerId = worker.Id, Secret = secret
         };
         await settings.SaveAsync(new() { Worker = options, Configuration = worker.Configuration }, cancellationToken);
-        return new AiWorkerRuntime(options, settings, logs.Enqueue,
-            providerHandlerFactory: () => new AiWorkerTestHttpHandler(respond: respond)).RunAsync(cancellationToken);
+        return AnalyticsApplication.RunBoundAsync(settings, logs.Enqueue, cancellationToken, () => new AiWorkerTestHttpHandler(respond: respond));
     }
 
     internal static async Task StopWorkerAsync(CancellationTokenSource lifetime, Task runtime)
@@ -473,10 +475,10 @@ internal static class OperationsAudiencePreferencesHttpVerifier
     }
 
     internal static async Task<(TranscodeWorker Worker, string Secret)> CreateWorkerAsync(HttpServerFixture fixture, string name,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string kind = "Analytics")
     {
         var service = fixture.App.Services.GetRequiredService<TranscodeWorkerService>();
-        var (worker, secret) = await service.CreateAsync(name, "AI", cancellationToken);
+        var (worker, secret) = await service.CreateAsync(name, kind, cancellationToken);
         var limits = worker.Configuration with { TempDirectory = Path.Combine(fixture.DirectoryPath, worker.Id), MinimumFreeBytes = 0 };
         return (await service.UpdateAsync(worker.Id, worker.Name, true, limits, worker.ConfigurationRevision, cancellationToken), secret);
     }

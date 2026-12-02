@@ -50,11 +50,12 @@ public sealed class AiRequestRetryPersistenceTests
     [InlineData("key")]
     [InlineData("retry")]
     [InlineData("timeout")]
-    public async Task CancellationOrConfigurationChangesDuringBackoffPreventTheRetry(string change)
+    public async Task LegacyCancellationOrConfigurationChangesDuringBackoffPreventTheRetry(string change)
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         var session = await fixture.SeedAsync();
         var summary = await fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None);
+        await fixture.Jobs.UpdateOneAsync(j => j.Id == summary.Id, Builders<AiAnalysisJob>.Update.Unset(j => j.ProtectedProviderKey));
         var clock = new AiManualTimeProvider();
         var client = new AiTestChatClient((_, _) => throw new AiProviderException("AI_RESPONSE_INTERRUPTED", true, retryable: true));
         using var worker = fixture.Worker(new AiAnalysisRunner(client, fixture.Workspace.Evidence, clock));

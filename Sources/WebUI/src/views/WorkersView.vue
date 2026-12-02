@@ -5,7 +5,7 @@
     <v-tab value="Clipping">{{ t('transcoding.clippingTitle') }}</v-tab>
     <v-tab value="Recording">{{ t('transcoding.recordingTitle') }}</v-tab>
     <v-tab value="Analytics">{{ t('transcoding.analyticsTitle') }}</v-tab>
-    <v-tab value="AI">{{ t('transcoding.aiTitle') }}</v-tab>
+    <v-tab value="Agent">{{ t('transcoding.agentTitle') }}</v-tab>
   </v-tabs>
   <TranscodingWorkersPanel :key="tab" :kind="tab"/>
 </template>

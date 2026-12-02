@@ -78,6 +78,20 @@ afterEach(() =>
 
 describe('AI 可配置执行额度', () =>
 {
+  it('Agent 专属模型选项和连接测试独立于普通 AI 配置', async () =>
+  {
+    const test = vi.spyOn(AiSettingsAPI, 'testAgent').mockResolvedValue({success:true,promptTokens:1,completionTokens:1})
+    const ordinary = vi.spyOn(AiSettingsAPI,'test')
+    const {wrapper, settings} = openSettings()
+    settings.availableModels = ['model-a','model-b']
+    await wrapper.setProps({agent:true})
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(test.mock.calls[0]?.[0].availableModels).toEqual(['model-a','model-b'])
+    expect(ordinary).not.toHaveBeenCalled()
+    expect(wrapper.find('input[aria-label="启用 AI 复盘"]').exists()).toBe(false)
+  })
+
   it('支持百万 token 参考值与输出配置，调用次数可设为零不限', async () =>
   {
     const { wrapper, settings } = openSettings()
@@ -94,7 +108,7 @@ describe('AI 可配置执行额度', () =>
     expect(maximum.element.value).toBe('1000000')
     for (const input of wrapper.findAll('input[type="number"]'))
     {
-      expect(input.attributes('max')).toBeUndefined()
+      if (input.attributes('aria-label') !== '最大并发任务数') expect(input.attributes('max')).toBeUndefined()
     }
     await wrapper.get('input[aria-label="每小时录像参考 token 数"]').setValue('1000000')
     await wrapper.get('input[aria-label="每场最低参考 token 数"]').setValue('1000000')
@@ -204,26 +218,16 @@ describe('AI 可配置执行额度', () =>
     expect(settings).toMatchObject({ maximumTokens: 100000, maxModelRequests: 12, maxToolCalls: 32 })
   })
 
-  it('DeepSeek 显示思考设置，禁用时保留但不可编辑强度，其他服务不显示', async () =>
+  it('运行设置只在 DeepSeek 模型使用默认强度时允许调整原有思考开关', async () =>
   {
     const { wrapper, settings } = openSettings({ provider: 'DeepSeek' })
     const mode = wrapper.get<HTMLSelectElement>('select[aria-label="思考模式"]')
-    const effort = wrapper.get<HTMLSelectElement>('select[aria-label="思考强度"]')
-    expect(mode.element.value).toBe('Default')
-    expect(effort.element.value).toBe('Default')
-    expect(mode.text()).toContain('跟随模型')
-    await mode.setValue('Enabled')
-    await effort.setValue('Max')
-    expect(settings).toMatchObject({ thinkingMode: 'Enabled', reasoningEffort: 'Max' })
     await mode.setValue('Disabled')
-    expect(effort.element.disabled).toBe(true)
-    expect(settings.reasoningEffort).toBe('Max')
-    await mode.setValue('Enabled')
-    expect(effort.element.disabled).toBe(false)
-    await wrapper.get('select[aria-label="服务商"]').setValue('OpenAI')
+    expect(settings.thinkingMode).toBe('Disabled')
+    await wrapper.setProps({effort: 'Max'})
+    expect(mode.element.disabled).toBe(true)
+    await wrapper.setProps({preset: 'OpenAI'})
     expect(wrapper.find('select[aria-label="思考模式"]').exists()).toBe(false)
-    expect(wrapper.find('select[aria-label="思考强度"]').exists()).toBe(false)
-    expect(settings.baseUrl).toBe('https://api.openai.com/v1')
   })
 
   it.each(['zh-CN', 'en-US', 'ja-JP'] as const)('%s 提供新字段文案且不保留旧 limits 键', language =>

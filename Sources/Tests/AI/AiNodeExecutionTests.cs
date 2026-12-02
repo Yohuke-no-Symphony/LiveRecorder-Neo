@@ -39,6 +39,32 @@ public sealed class AiNodeExecutionTests
         Assert.Equal(1, await fixture.Jobs.CountDocumentsAsync(value => value.State == "Running"));
     }
 
+    [Fact]
+    public async Task ExecutingAQueuedJobUsesTheOriginalEndpointModelEffortAndKeyAfterSettingsChange()
+    {
+        await using var fixture = await AiMongoFixture.CreateAsync();
+        var settings = fixture.Settings.Value.Ai;
+        settings.Provider = "Custom";
+        settings.ProviderId = "original";
+        settings.BaseUrl = "https://original.example/v1";
+        settings.Model = "original-model";
+        settings.ReasoningEffort = "Medium";
+        settings.ApiKey = fixture.Protector.Protect("original-key");
+        var session = await fixture.SeedAsync();
+        var created = await fixture.Service().CreateAsync(session.Id, "user", false, CancellationToken.None);
+        settings.ProviderId = "replacement";
+        settings.BaseUrl = "https://replacement.example/v1";
+        settings.Model = "replacement-model";
+        settings.ReasoningEffort = "High";
+        settings.ApiKey = fixture.Protector.Protect("replacement-key");
+        var node = await fixture.RegisterNodeAsync();
+        var assignment = Assert.Single((await fixture.Scheduler.HeartbeatAsync(node.Id, Heartbeat(node), CancellationToken.None)).AiAssignments);
+        var input = await fixture.Execution.GetExecutionAsync(node.Id, assignment.JobId, assignment.Attempt, assignment.LeaseToken, CancellationToken.None);
+        Assert.Equal(created.Id, assignment.JobId);
+        Assert.Equal(("https://original.example/v1", "original-model", "Medium", "original-key"),
+            (input.Execution.Settings.BaseUrl, input.Execution.Settings.Model, input.Execution.Settings.ReasoningEffort, input.ApiKey));
+    }
+
     /// <summary>同序号重复提交只确认同一内容，外来节点和冲突内容不能覆盖进度。</summary>
     [Fact]
     public async Task CheckpointAcknowledgementIsIdempotentAndFenced()
@@ -275,10 +301,10 @@ public sealed class AiNodeExecutionTests
 
     private static async Task<TranscodeWorker> RegisterAsync(TranscodeWorkerService workers, AiMongoFixture fixture)
     {
-        var created = await workers.CreateAsync("AI test", "AI", CancellationToken.None);
+        var created = await workers.CreateAsync("AI test", "Analytics", CancellationToken.None);
         await workers.ConnectAsync(new()
         {
-            WorkerId = created.Worker.Id, Secret = created.Secret, Kind = "AI", ExpectedConfigurationRevision = created.Worker.ConfigurationRevision,
+            WorkerId = created.Worker.Id, Secret = created.Secret, Kind = "Analytics", ExpectedConfigurationRevision = created.Worker.ConfigurationRevision,
             InitialConfiguration = new() { TempDirectory = fixture.Workspace.Paths.DataDirectory, MinimumFreeBytes = 0, MaxConcurrentEncodes = 1 },
             Capabilities = new() { AiExecutionVersion = AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION }
         }, CancellationToken.None);

@@ -1,3 +1,4 @@
+using Yohuke.LiveRecorder.Application.AI;
 using System.Text.Json;
 using System.Text;
 using System.Security.Cryptography;
@@ -17,6 +18,11 @@ public static class AiSettingsSecrets
     /// <summary>空输入保留旧 key，明确清除优先，返回值不携带操作标记。</summary>
     public static AiSettings Protect(AiSettings incoming, AiSettings previous, ISecretProtector protector)
     {
+        if (!incoming.ClearApiKey && string.IsNullOrWhiteSpace(incoming.ApiKey) && !string.IsNullOrEmpty(previous.ApiKey) &&
+            !AiAnalysisPolicy.Endpoint(incoming.BaseUrl).Equals(AiAnalysisPolicy.Endpoint(previous.BaseUrl)))
+        {
+            throw AiErrors.CreateException("AI_ENDPOINT_INVALID");
+        }
         var result = Clone(incoming);
         result.ApiKey = incoming.ClearApiKey ? "" : string.IsNullOrWhiteSpace(incoming.ApiKey) ? previous.ApiKey : protector.Protect(incoming.ApiKey.Trim());
         result.HasApiKey = false;

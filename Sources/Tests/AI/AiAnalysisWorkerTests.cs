@@ -72,12 +72,13 @@ public sealed class AiAnalysisWorkerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RotatingOrClearingCredentialsStopsTheJobBeforeAnotherPaidCall(bool clear)
+    public async Task LegacyRotatingOrClearingCredentialsStopsTheJobBeforeAnotherPaidCall(bool clear)
     {
         await using var fixture = await AiMongoFixture.CreateAsync();
         fixture.Settings.Value.Ai.ApiKey = fixture.Protector.Protect("original");
         var session = await fixture.SeedAsync();
         var summary = await fixture.Service().CreateAsync(session.Id, "owner", false, CancellationToken.None);
+        await fixture.Jobs.UpdateOneAsync(j => j.Id == summary.Id, Builders<AiAnalysisJob>.Update.Unset(j => j.ProtectedProviderKey));
         var chat = new AiTestChatClient((_, _) =>
         {
             fixture.Settings.Value.Ai.ApiKey = clear ? "" : fixture.Protector.Protect("replacement");

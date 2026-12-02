@@ -121,8 +121,8 @@ workers-0.2.0-win-x64.zip
 │   ├── settings.example.json
 │   ├── README.md
 │   └── LICENSE
-└── ai/
-    ├── ylr-ai-worker.exe
+└── agent/
+    ├── ylr-agent-worker.exe
     ├── settings.example.json
     ├── README.md
     └── LICENSE

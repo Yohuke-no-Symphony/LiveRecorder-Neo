@@ -60,6 +60,8 @@ internal sealed class StandaloneSupervisor(string config, Action<string> progres
                     return await RequireWeb().GetSessionAsync(token);
                 case "admin":
                     return await RequireWeb().GetAdminAsync(request.Reveal, request.Reset, token);
+                case "python-directory":
+                    return await RequireWeb().PythonWorkDirectoryAsync(request.Directory, token);
                 case "activities":
                     return web is null ? Array.Empty<string>() : await web.GetActivitiesAsync(token);
                 case "retry":
@@ -160,8 +162,8 @@ internal sealed class StandaloneSupervisor(string config, Action<string> progres
             }
         }
         writes = true;
-        progress("正在启动录像、转码、切片、运营分析和 AI 节点…");
-        workers = BundledPrograms.Workers.Keys.Select(kind => new LocalWorker(kind, root, programs)).ToArray();
+        progress("正在启动录像、转码、切片、运营分析和 Agent 节点…");
+        workers = (await RequireWeb().GetWorkersAsync(token)).Select(item => new LocalWorker(item.Kind, root, programs)).ToArray();
         foreach (var worker in workers)
         {
             await worker.TickAsync();

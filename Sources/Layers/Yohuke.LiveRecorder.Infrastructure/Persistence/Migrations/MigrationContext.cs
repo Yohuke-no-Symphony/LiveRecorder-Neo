@@ -1,4 +1,6 @@
 using MongoDB.Driver;
+using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Persistence.Migrations;
@@ -10,15 +12,20 @@ public sealed class MigrationContext
     private readonly CancellationToken migrationCancellation;
 
     internal MigrationContext(IMongoDatabase database, IAppPaths paths, string? checkpoint,
-        Func<string, CancellationToken, Task> saveCheckpoint, CancellationToken migrationCancellation)
+        Func<string, CancellationToken, Task> saveCheckpoint, CancellationToken migrationCancellation,
+        ServerSettings? installingSettings = null, ISecretProtector? installingProtector = null)
     {
         Database = database;
+        InstallingSettings = installingSettings;
+        InstallingProtector = installingProtector;
         Paths = paths;
         Checkpoint = checkpoint;
         this.saveCheckpoint = saveCheckpoint;
         this.migrationCancellation = migrationCancellation;
     }
 
+    internal ServerSettings? InstallingSettings { get; }
+    internal ISecretProtector? InstallingProtector { get; }
     public IMongoDatabase Database { get; }
     public IAppPaths Paths { get; }
     public string? Checkpoint { get; private set; }

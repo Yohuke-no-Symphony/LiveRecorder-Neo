@@ -1,0 +1,16 @@
+{
+  "Worker": {
+    "ApiBaseUrl": "http://localhost:9089",
+    "ControlHost": "localhost",
+    "ControlPort": 4790,
+    "ControlUseTls": false,
+    "WorkerId": "",
+    "Secret": ""
+  },
+  "Configuration": {
+    "PythonExecutable": "",
+    "PythonWorkDirectory": "",
+    "MaxConcurrentJobs": 1,
+    "MinimumFreeBytes": 2147483648
+  }
+}

@@ -35,6 +35,23 @@ Describe 'Standalone release parameters' {
 }
 
 Describe 'Standalone release dependencies' {
+    It 'locks the interpreter and the same offline wheel set for each independent Agent worker platform' {
+        $python = Get-Content -Raw (Join-Path $root 'scripts/standalone/agent-python.json') | ConvertFrom-Json -AsHashtable
+        $expected = @('linux-x64', 'linux-arm64', 'win-x64', 'osx-x64', 'osx-arm64')
+        $python.Count | Should -Be $expected.Count
+        $wheelNames = @($python['osx-arm64'].wheels | ForEach-Object cache)
+        foreach ($rid in $expected) {
+            $runtime = $python[$rid]
+            $runtime.interpreter.sha256 | Should -Match '^[a-f0-9]{64}$'
+            ([uri]$runtime.interpreter.url).Host | Should -Be 'github.com'
+            ($runtime.wheels.cache -join ',') | Should -Be ($wheelNames -join ',')
+            foreach ($wheel in $runtime.wheels) {
+                ([uri]$wheel.url).Host | Should -Be 'files.pythonhosted.org'
+                $wheel.sha256 | Should -Match '^[a-f0-9]{64}$'
+            }
+        }
+    }
+
     It 'pins each platform download and installs all five workers and media/database tools' {
         $packages = Get-Content -Raw (Join-Path $root 'scripts/standalone/dependencies.json') | ConvertFrom-Json -AsHashtable
         foreach ($rid in @('win-x64', 'osx-arm64')) {

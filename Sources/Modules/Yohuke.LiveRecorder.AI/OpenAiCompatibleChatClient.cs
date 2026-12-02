@@ -24,7 +24,7 @@ public sealed class OpenAiCompatibleChatClient(HttpClient http, TimeProvider tim
     public async Task<AiCompletion> CompleteAsync(AiSettings settings, string apiKey, JsonArray messages,
         JsonArray tools, int maxOutputTokens, CancellationToken cancellationToken)
     {
-        var payload = Payload(settings, messages, maxOutputTokens, false);
+        var payload = AiChatCompletionProtocol.CreatePayload(settings, messages, maxOutputTokens, false);
         payload["tools"] = tools.DeepClone();
         payload["tool_choice"] = settings.Provider == "DeepSeek" && settings.ThinkingMode != "Disabled" ? "auto" : "required";
         using var request = Request(settings, apiKey, payload);
@@ -95,7 +95,7 @@ public sealed class OpenAiCompatibleChatClient(HttpClient http, TimeProvider tim
     public async Task<AiCompletion> StreamAsync(AiSettings settings, string apiKey, JsonArray messages, int maxOutputTokens,
         Func<string, CancellationToken, Task> onDelta, CancellationToken cancellationToken)
     {
-        var payload = Payload(settings, messages, maxOutputTokens, true);
+        var payload = AiChatCompletionProtocol.CreatePayload(settings, messages, maxOutputTokens, true);
         if (settings.Provider == "OpenAI")
         {
             payload["stream_options"] = new JsonObject { ["include_usage"] = true };
@@ -131,29 +131,6 @@ public sealed class OpenAiCompatibleChatClient(HttpClient http, TimeProvider tim
             cancellationToken.ThrowIfCancellationRequested();
             throw new AiProviderException("AI_RESPONSE_INTERRUPTED", true);
         }
-    }
-
-    private static JsonObject Payload(AiSettings settings, JsonArray messages, int maxOutputTokens, bool stream)
-    {
-        var payload = new JsonObject
-        {
-            ["model"] = settings.Model,
-            ["messages"] = messages.DeepClone(),
-            ["stream"] = stream,
-            [settings.Provider == "OpenAI" ? "max_completion_tokens" : "max_tokens"] = maxOutputTokens
-        };
-        if (settings.Provider == "DeepSeek")
-        {
-            if (settings.ThinkingMode != "Default")
-            {
-                payload["thinking"] = new JsonObject { ["type"] = settings.ThinkingMode.ToLowerInvariant() };
-            }
-            if (settings.ThinkingMode != "Disabled" && settings.ReasoningEffort != "Default")
-            {
-                payload["reasoning_effort"] = settings.ReasoningEffort.ToLowerInvariant();
-            }
-        }
-        return payload;
     }
 
     private static HttpRequestMessage Request(AiSettings settings, string apiKey, JsonObject payload)

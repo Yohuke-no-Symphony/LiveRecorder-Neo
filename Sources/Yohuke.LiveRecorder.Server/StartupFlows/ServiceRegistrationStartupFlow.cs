@@ -111,7 +111,10 @@ internal sealed class ServiceRegistrationStartupFlow : IBuilderStartupFlow
             .ValidateOnStart();
         builder.Services.AddHostedService<WorkerControlServer>();
         builder.Services.AddLiveRecorderAiInfrastructure();
+        builder.Services.AddHttpClient<Yohuke.LiveRecorder.AI.OpenAiCompatibleChatClient>(client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         builder.Services.AddOperationsAnalytics();
+        builder.Services.AddSingleton<Yohuke.LiveRecorder.Infrastructure.Agent.AgentConversationStore>();
         builder.Services.AddHostedService<DatabaseIndexWorker>();
         builder.Services.AddHostedService<RecordingSupervisor>();
         builder.Services.AddHostedService<MediaJobWorker>();

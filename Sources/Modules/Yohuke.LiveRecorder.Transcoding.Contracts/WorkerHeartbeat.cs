@@ -9,6 +9,7 @@ public sealed record WorkerHeartbeat
     public WorkerTelemetry Telemetry { get; set; } = new();
     public List<WorkerJobProgress> Jobs { get; set; } = [];
     public List<WorkerJobRecoveryRequest> RecoveryRequests { get; set; } = [];
+    public List<WorkerJobProgress> AiJobs { get; set; } = [];
     public List<AiRecoveryCheckpoint> AiRecoveries { get; set; } = [];
     public List<RecordingRoomProgress> Recordings { get; set; } = [];
     public List<RecordingSessionProgress> RecordingSessions { get; set; } = [];

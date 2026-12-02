@@ -38,13 +38,13 @@ public sealed class TranscodingCoordinator(TranscodeWorkerService workers, Trans
     public async Task<WorkerState> HeartbeatAsync(string workerId, WorkerHeartbeat heartbeat, CancellationToken cancellationToken = default)
     {
         var worker = await workers.RequireAsync(workerId, cancellationToken, true);
-        if (worker.Kind == "AI")
-        {
-            return await RequireAi().HeartbeatAsync(workerId, heartbeat, cancellationToken);
-        }
         if (worker.Kind == "Analytics")
         {
-            return await RequireAnalytics().HeartbeatAsync(workerId, heartbeat, cancellationToken);
+            return await AnalyticsHeartbeatAsync(workerId, heartbeat, null, null, cancellationToken);
+        }
+        if (worker.Kind == "Agent")
+        {
+            return await workers.AgentHeartbeatAsync(workerId, heartbeat, cancellationToken, null, null);
         }
         if (worker.Kind == "Recording")
         {
@@ -60,13 +60,13 @@ public sealed class TranscodingCoordinator(TranscodeWorkerService workers, Trans
     {
         var worker = await workers.RequireAsync(workerId, cancellationToken, true);
         var expectedHash = TranscodeWorkerService.SecretHash(secret);
-        if (worker.Kind == "AI")
-        {
-            return await RequireAi().HeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent);
-        }
         if (worker.Kind == "Analytics")
         {
-            return await RequireAnalytics().HeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent);
+            return await AnalyticsHeartbeatAsync(workerId, heartbeat, expectedHash, connectionIsCurrent, cancellationToken);
+        }
+        if (worker.Kind == "Agent")
+        {
+            return await workers.AgentHeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent);
         }
         if (worker.Kind == "Recording")
         {
@@ -76,6 +76,20 @@ public sealed class TranscodingCoordinator(TranscodeWorkerService workers, Trans
             ? await clipping.HeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent)
             : await scheduler.HeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent);
     }
+    private async Task<WorkerState> AnalyticsHeartbeatAsync(string workerId, WorkerHeartbeat heartbeat, string? expectedHash,
+        Func<bool>? connectionIsCurrent, CancellationToken cancellationToken)
+    {
+        if (heartbeat.Capabilities?.AiExecutionVersion is not > 0)
+        {
+            return await RequireAnalytics().HeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent);
+        }
+        var scheduler = RequireAi();
+        var occupied = await scheduler.ActiveCountAsync(workerId, cancellationToken);
+        var analyticsState = await RequireAnalytics().HeartbeatAsync(workerId, heartbeat, cancellationToken, expectedHash, connectionIsCurrent, occupied);
+        var aiState = await scheduler.HeartbeatAsync(workerId, heartbeat with { Jobs = heartbeat.AiJobs }, cancellationToken, expectedHash, connectionIsCurrent, heartbeatRecorded: true);
+        return analyticsState with { AiAssignments = aiState.AiAssignments, AiLeases = aiState.Leases, RecoveryResults = aiState.RecoveryResults };
+    }
+
     /// <summary>持久化独立日志批次，完成发布后返回精确确认。</summary>
     public Task<WorkerLogAcknowledgement> AppendWorkerLogsAsync(string workerId, WorkerLogBatch batch, CancellationToken cancellationToken = default)
     {

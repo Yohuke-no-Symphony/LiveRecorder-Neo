@@ -6,6 +6,8 @@ public sealed record WorkerConfiguration
     public string FfmpegPath { get; set; } = "ffmpeg";
     public string FfprobePath { get; set; } = "ffprobe";
     public string TempDirectory { get; set; } = "";
+    public string PythonExecutable { get; set; } = "";
+    public string PythonWorkDirectory { get; set; } = "";
     public int MaxConcurrentEncodes { get; set; } = 2;
     public int GpuConcurrency { get; set; } = 1;
     public int CpuConcurrency { get; set; } = 1;

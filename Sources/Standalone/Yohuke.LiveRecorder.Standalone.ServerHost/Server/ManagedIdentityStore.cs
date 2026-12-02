@@ -32,10 +32,22 @@ internal sealed class ManagedIdentityStore
             var state = JsonSerializer.Deserialize<ManagedIdentityState>(contents)
                 ?? throw new InvalidDataException("桌面身份文件无效，请恢复完整的数据目录。");
             if (string.IsNullOrWhiteSpace(state.Email) || string.IsNullOrWhiteSpace(state.Password) || state.Workers is null
-                || StandaloneWorkers.Kinds.Keys.Any(kind => !state.Workers.TryGetValue(kind, out var worker)
+                || StandaloneWorkers.Kinds.Keys.Where(kind => kind != "agent" || !state.Workers.ContainsKey("ai")).Any(kind => !state.Workers.TryGetValue(kind, out var worker)
                     || worker.Id == Guid.Empty || worker.Secret?.Length != 64))
             {
                 throw new InvalidDataException("桌面身份文件不完整，请恢复完整的数据目录。");
+            }
+            if (!state.Workers.ContainsKey("agent") && state.Workers.TryGetValue("ai", out var legacy) &&
+                legacy.Id != Guid.Empty && legacy.Secret?.Length == 64)
+            {
+                state.Workers.Add("agent", new(Guid.NewGuid(), NewSecret()));
+                var upgraded = new ManagedIdentityStore(path, protector, state);
+                await upgraded.SaveAsync(state, cancellationToken);
+                return upgraded;
+            }
+            if (!state.Workers.TryGetValue("agent", out var agent) || agent.Id == Guid.Empty || agent.Secret?.Length != 64)
+            {
+                throw new InvalidDataException("桌面 Agent 身份无效，请恢复完整的数据目录。");
             }
             return new(path, protector, state);
         }

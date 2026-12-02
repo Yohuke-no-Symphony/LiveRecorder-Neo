@@ -200,6 +200,7 @@ internal partial class SettingsWindow : Window
     {
         var root = Root;
         RootText.Text = root;
+        PythonDirectoryText.Text = (await runtime.StatusAsync()).State is "ready" or "degraded" ? await runtime.PythonWorkDirectoryAsync() : "启动本机实例后可配置";
         var previous = runtime.PreviousCopy;
         CleanupButton.IsVisible = PreviousText.IsVisible = previous is not null;
         PreviousText.Text = previous is null ? null : $"迁移前的副本　{previous}\n正在统计旧副本占用…";
@@ -293,6 +294,17 @@ internal partial class SettingsWindow : Window
             if (!await Launcher.LaunchDirectoryInfoAsync(new DirectoryInfo(Root)))
             {
                 throw new IOException("系统文件管理器未能打开数据目录。");
+            }
+        });
+    }
+
+    private async void ChangePythonDirectory(object? sender, RoutedEventArgs args)
+    {
+        await ActAsync(async () =>
+        {
+            if (await MainWindow.PickDirectoryAsync(this) is { } folder)
+            {
+                PythonDirectoryText.Text = await runtime.PythonWorkDirectoryAsync(folder);
             }
         });
     }

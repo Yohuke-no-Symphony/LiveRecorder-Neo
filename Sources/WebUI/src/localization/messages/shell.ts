@@ -2,6 +2,7 @@ import type { MessageSchema } from '@/localization/types'
 
 export const shellZh = {
   nav: {
+    agent: 'Agent',
     userProfile: '个人主页', myProfile: '我的主页',
     workerTasks: 'Worker 任务', serverLogs: '服务器日志', sharedClip: '切片分享',
     clipManagement: '切片管理', trashManagement: '回收站管理',
@@ -48,6 +49,8 @@ export const shellZh = {
     manageDescription: '可归组、拆分共享录像，将其移入回收站或恢复，并设置或取消永久保留。归组规则冲突还需录像配置权限。',
     configureRecordings: '修改录像配置',
     configureDescription: '可修改单场录像的共享设置，包括同传识别规则。',
+    useAgent: '使用 Agent',
+    useAgentDescription: '使用独立的 AI 对话工作台。',
     generateAnalytics: '生成 AI 分析',
     generateDescription: '可使用管理员配置的 AI 服务生成、重算或取消共享分析。',
     viewAnalytics: '查看分析数据',
@@ -112,6 +115,7 @@ export const shellZh = {
 
 export const shellEn: MessageSchema<typeof shellZh> = {
   nav: {
+    agent: 'Agent',
     userProfile: 'User profile', myProfile: 'My profile',
     workerTasks: 'Worker tasks', serverLogs: 'Server logs', sharedClip: 'Shared clip',
     clipManagement: 'Clip management', trashManagement: 'Trash management',
@@ -158,6 +162,8 @@ export const shellEn: MessageSchema<typeof shellZh> = {
     manageDescription: 'Group or split shared recordings, move them to trash, restore them, and manage permanent retention. Resolving conflicting rules also requires recording configuration permission.',
     configureRecordings: 'Configure recordings',
     configureDescription: 'Modify shared settings for a recording, including translation recognition.',
+    useAgent: 'Use agent',
+    useAgentDescription: 'Use the independent AI chat workspace.',
     generateAnalytics: 'Generate AI analysis',
     generateDescription: 'Use the administrator-configured AI service to generate, regenerate or cancel shared analysis.',
     viewAnalytics: 'View analytics',
@@ -222,6 +228,7 @@ export const shellEn: MessageSchema<typeof shellZh> = {
 
 export const shellJa: MessageSchema<typeof shellZh> = {
   nav: {
+    agent: 'Agent',
     userProfile: 'ユーザープロフィール', myProfile: 'マイプロフィール',
     workerTasks: 'Worker タスク', serverLogs: 'サーバーログ', sharedClip: '共有クリップ',
     clipManagement: 'クリップ管理', trashManagement: 'ゴミ箱管理',
@@ -267,6 +274,8 @@ export const shellJa: MessageSchema<typeof shellZh> = {
     manageDescription: '共有録画のグループ化・分割、ゴミ箱への移動・復元、永久保存の設定・解除ができます。規則の競合を解決するには録画設定権限も必要です。',
     configureRecordings: '録画設定の変更',
     configureDescription: '同時通訳の識別を含む録画ごとの共有設定を変更できます。',
+    useAgent: 'Agent の利用',
+    useAgentDescription: '独立した AI チャットを利用できます。',
     generateAnalytics: 'AI 分析の生成',
     generateDescription: '管理者が設定した AI を使用して共有分析の生成・再生成・取消ができます。',
     viewAnalytics: '分析データの閲覧',

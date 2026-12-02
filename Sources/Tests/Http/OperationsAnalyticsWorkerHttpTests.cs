@@ -50,7 +50,8 @@ public sealed class OperationsAnalyticsWorkerHttpTests
         }
 
         var logs = new ConcurrentQueue<string>();
-        var runtime = AnalyticsApplication.RunAsync(settingsPath, timeout.Token, logs.Enqueue);
+        using var analyticsLifetime = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        var runtime = AnalyticsApplication.RunAsync(settingsPath, analyticsLifetime.Token, logs.Enqueue);
         try
         {
             var first = await WaitForCompletionAsync(fixture, historical.Id, worker.Id, runtime, logs, timeout.Token);
@@ -147,17 +148,15 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             using var personalRanking = await fixture.Admin.Client.GetAsync(personalPath + "/users", timeout.Token);
             Assert.Equal(HttpStatusCode.BadRequest, personalRanking.StatusCode);
 
+            await OperationsAudiencePreferencesHttpVerifier.StopWorkerAsync(analyticsLifetime, runtime);
             await OperationsAudiencePreferencesHttpVerifier.VerifyAsync(fixture, ports.ControlPort, reportPath, personalPath, timeout.Token);
-            var savedTurn = await OperationsQuestionHttpVerifier.VerifyAsync(fixture, ports.ControlPort, reportPath, timeout.Token);
+            using var retiredQuestionApi = await fixture.Admin.SendAsync(HttpMethod.Post, reportPath + "/ai/turns", new { question = "以前的入口" });
+            Assert.Contains(retiredQuestionApi.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
 
             await File.AppendAllTextAsync(ArchivePath(fixture, historical), "\n", timeout.Token);
             var stale = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsReportStatus>(reportPath, timeout.Token))!;
             Assert.Equal("Stale", stale.Status);
             Assert.Null(stale.Report);
-            using var staleTurn = await fixture.Admin.Client.GetAsync(savedTurn, timeout.Token);
-            Assert.Equal(HttpStatusCode.Conflict, staleTurn.StatusCode);
-            using var historicalTurn = await fixture.Admin.Client.GetAsync(savedTurn + "?snapshot=true", timeout.Token);
-            Assert.Equal(HttpStatusCode.OK, historicalTurn.StatusCode);
             using var staleLookup = await fixture.Admin.SendAsync(HttpMethod.Post, reportPath + "/users/lookup", new { uid = "42" });
             Assert.Equal(HttpStatusCode.Conflict, staleLookup.StatusCode);
             using var staleRanking = await fixture.Admin.Client.GetAsync(rankingPath, timeout.Token);

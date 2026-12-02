@@ -8,7 +8,7 @@
       </v-card>
     </div>
     <AppShell v-else-if="showShell" :key="auth.user?.id">
-      <router-view v-if="canAccessRoute(route.meta, auth)" :key="route.path"/>
+      <router-view v-if="canAccessRoute(route.meta, auth)" :key="route.name === 'agent-chat' ? 'agent-chat' : route.path"/>
       <ContentLoading v-else/>
     </AppShell>
     <router-view v-else-if="auth.ready && route.meta.public" :key="route.path"/>

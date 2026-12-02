@@ -44,13 +44,13 @@ internal sealed record WorkerServiceIdentity
         OwnerMarker = "Managed by Yohuke.LiveRecorder.Recording.Worker"
     };
 
-    internal static WorkerServiceIdentity Ai { get; } = new()
+    internal static WorkerServiceIdentity Agent { get; } = new()
     {
-        ServiceName = "yohuke-live-recorder-ai-worker",
-        LaunchdLabel = "com.yohuke.live-recorder.ai-worker",
-        DirectoryName = "AiWorkerService",
-        DisplayName = "Yohuke Live Recorder AI Worker",
-        OwnerMarker = "Managed by Yohuke.LiveRecorder.AI.Worker"
+        ServiceName = "yohuke-live-recorder-agent-worker",
+        LaunchdLabel = "com.yohuke.live-recorder.agent-worker",
+        DirectoryName = "AgentWorkerService",
+        DisplayName = "Yohuke Live Recorder Agent Worker",
+        OwnerMarker = "Managed by Yohuke.LiveRecorder.Agent.Worker"
     };
 
     internal static WorkerServiceIdentity Analytics { get; } = new()

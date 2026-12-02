@@ -27,6 +27,7 @@ internal sealed class HttpServerFixture : IAsyncDisposable
     private bool databaseTouched;
     private string HostEnvironment { get; init; } = "Production";
     private string[] AdditionalArguments { get; init; } = [];
+    private Action<WebApplication>? ConfigurePipeline { get; init; }
     private string? dataDirectory;
     private string? recordsDirectory;
     private string? CertificatePath { get; init; }
@@ -46,6 +47,9 @@ internal sealed class HttpServerFixture : IAsyncDisposable
 
     internal static Task<HttpServerFixture> CreateAsync(string environment = "Production", params string[] additionalArguments) =>
         CreateFixtureAsync(new HttpServerFixture { HostEnvironment = environment, AdditionalArguments = additionalArguments }, true);
+
+    internal static Task<HttpServerFixture> CreateWithPipelineAsync(Action<WebApplication> configure, params string[] arguments) =>
+        CreateFixtureAsync(new HttpServerFixture { ConfigurePipeline = configure, AdditionalArguments = arguments }, true);
 
     internal static Task<HttpServerFixture> CreateWithoutConfigurationAsync() =>
         CreateFixtureAsync(new HttpServerFixture(), false);
@@ -170,6 +174,7 @@ internal sealed class HttpServerFixture : IAsyncDisposable
         App = ServerStartup.CreateApplication([.. transport, "--config", ConfigFile, "--environment", HostEnvironment,
             "--Logging:LogLevel:Default", "Critical", "--TranscodingControl:Enabled", "false", .. AdditionalArguments]);
         activePaths = App.Services.GetRequiredService<IAppPaths>();
+        ConfigurePipeline?.Invoke(App);
         await App.StartAsync();
         var addresses = App.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses;
         Address = new(addresses.Single());

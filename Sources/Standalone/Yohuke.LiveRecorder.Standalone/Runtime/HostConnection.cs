@@ -53,10 +53,10 @@ internal sealed class HostConnection : IAsyncDisposable
         }
     }
 
-    internal async Task<T> CallAsync<T>(string command, StandaloneNetwork? network = null, string? component = null, bool reveal = false, bool reset = false, Guid? migration = null)
+    internal async Task<T> CallAsync<T>(string command, StandaloneNetwork? network = null, string? component = null, bool reveal = false, bool reset = false, Guid? migration = null, string? directory = null)
     {
         var id = ++sequence;
-        await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new HostRequest(id, command, network, component, reveal, reset, migration), StandaloneFiles.Json));
+        await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new HostRequest(id, command, network, component, reveal, reset, migration, directory), StandaloneFiles.Json));
         while (await process.StandardOutput.ReadLineAsync() is { } line)
         {
             var reply = JsonSerializer.Deserialize<HostReply>(line, StandaloneFiles.Json) ?? throw new InvalidDataException("宿主响应无效。");

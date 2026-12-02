@@ -8,9 +8,11 @@
     <DebugType Condition="'$(Configuration)' == 'Release'">embedded</DebugType>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../Modules/Yohuke.LiveRecorder.AI/Yohuke.LiveRecorder.AI.csproj" />
     <ProjectReference Include="../Yohuke.LiveRecorder.Worker.Common/Yohuke.LiveRecorder.Worker.Common.csproj" />
     <ProjectReference Include="../../Modules/Yohuke.LiveRecorder.Analytics/Yohuke.LiveRecorder.Analytics.csproj" />
     <ProjectReference Include="../../Modules/Yohuke.LiveRecorder.Recording/Yohuke.LiveRecorder.Recording.csproj" />
+    <InternalsVisibleTo Include="Yohuke.LiveRecorder.Analytics.Worker.Tests" />
     <InternalsVisibleTo Include="Yohuke.LiveRecorder.Http.Tests" />
   </ItemGroup>
   <ItemGroup>

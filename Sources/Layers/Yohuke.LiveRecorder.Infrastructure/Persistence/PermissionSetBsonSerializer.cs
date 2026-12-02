@@ -8,8 +8,15 @@ using Yohuke.LiveRecorder.Infrastructure.Auth;
 namespace Yohuke.LiveRecorder.Infrastructure.Persistence;
 
 /// <summary>兼容旧权限文档并统一写入权限标识数组。</summary>
-public sealed class PermissionSetBsonSerializer : SerializerBase<PermissionSet>
+public sealed class PermissionSetBsonSerializer : SerializerBase<PermissionSet>, IBsonArraySerializer
 {
+    /// <inheritdoc />
+    public bool TryGetItemSerializationInfo(out BsonSerializationInfo serializationInfo)
+    {
+        serializationInfo = new(null, StringSerializer.Instance, typeof(string));
+        return true;
+    }
+
     /// <inheritdoc />
     public override PermissionSet Deserialize(BsonDeserializationContext context, BsonDeserializationArgs args)
     {

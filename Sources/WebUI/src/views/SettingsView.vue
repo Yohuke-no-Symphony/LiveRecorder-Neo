@@ -1,6 +1,6 @@
 <template>
   <PageHeader :title="t('shell.settings.title')">
-    <v-btn color="primary" prepend-icon="mdi-check" :loading="saving" :disabled="!settings" @click="save">{{
+    <v-btn color="primary" prepend-icon="mdi-check" :loading="saving" :disabled="tab === 'ai' ? !aiConfiguration : !settings" @click="save">{{
       t('shell.settings.save') }}
     </v-btn>
   </PageHeader>
@@ -15,7 +15,7 @@
       <v-tab value="registration">{{ t('shell.settings.registration') }}</v-tab>
       <v-tab value="smtp">{{ t('shell.settings.mail') }}</v-tab>
       <v-tab value="oauth">{{ t('shell.settings.oauth') }}</v-tab>
-      <v-tab value="ai">{{ t('aiSettings.title') }}</v-tab>
+      <v-tab value="ai">{{ t('providers.settings') }}</v-tab>
       <v-tab value="operations">{{ t('shell.nav.operationsAnalytics') }}</v-tab>
   </v-tabs>
   <div v-if="tab === 'general'" class="settings-grid">
@@ -42,6 +42,21 @@
         <FormLoading v-else :rows="['field', 'field', 'field', 'note']" :label="t('components.dataDirectories.title')"/>
       </ContentCard>
   </div>
+  <template v-else-if="tab === 'ai'">
+    <ContentLoadError v-if="aiError" :message="aiError" @retry="loadAi"/>
+    <div v-else-if="aiConfiguration" class="form-stack">
+      <AiProviderSettings id="providers" v-model="aiConfiguration.catalog" :disabled="saving"/>
+      <section v-for="role in aiRoles" :key="role" :id="role" class="form-stack">
+        <h2 class="text-h6">{{ t(role === 'agent' ? 'providers.agentRuntime' : 'providers.analyticsRuntime') }}</h2>
+        <AiProviderAssignments v-model="aiConfiguration.catalog" :agent="role === 'agent'" :disabled="saving"/>
+        <AiSettingsPanel v-model="aiConfiguration[role]" :agent="role === 'agent'" :disabled="saving"
+                         :model="assignmentModel(role)" :preset="assignedProvider(role)?.preset"
+                         :effort="role === 'agent' ? aiConfiguration.catalog.agentDefaultReasoningEffort : aiConfiguration.catalog.analyticsReasoningEffort" :catalog-signature="JSON.stringify(aiConfiguration.catalog)"
+                         :test-draft="() => AiSettingsAPI.testConfiguration(role, aiConfiguration!)"/>
+      </section>
+    </div>
+    <SettingsTabLoading v-else tab="ai"/>
+  </template>
   <SettingsTabLoading v-else-if="!settings && !error" :tab="tab"/>
   <template v-else-if="settings">
     <div v-if="tab === 'recording'" class="settings-grid">
@@ -103,7 +118,6 @@
     <BandwidthSettingsPanel v-else-if="tab === 'bandwidth' && settings.bandwidth" v-model="settings.bandwidth"
                             :disabled="saving"/>
     <RegistrationSettings v-else-if="tab === 'registration'" v-model="settings" :disabled="saving"/>
-    <AiSettingsPanel v-else-if="tab === 'ai' && settings.ai" v-model="settings.ai" :disabled="saving"/>
     <OperationsDefaultsPanel v-else-if="tab === 'operations' && settings.operationsAnalyticsDefaults"
                              v-model="settings.operationsAnalyticsDefaults" :disabled="saving"/>
     <ContentCard v-else-if="tab === 'smtp'" style="max-width: 800px" :title="t('shell.settings.smtp')">
@@ -177,7 +191,7 @@ import ContentCard from '@/components/common/ContentCard.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import FormLoading from '@/components/common/FormLoading.vue'
 import SettingsTabLoading from '@/components/settings/SettingsTabLoading.vue'
-import {computed, onMounted, ref} from 'vue'
+import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import {MediaAPI} from '@/apis/MediaAPI'
 import {useAction} from '@/composables/useAction'
 import {useContentResource} from '@/composables/useContentResource'
@@ -191,6 +205,9 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import LanguageSelect from '@/components/common/LanguageSelect.vue'
 import DataDirectorySettings from '@/components/common/DataDirectorySettings.vue'
 import RegistrationSettings from '@/components/common/RegistrationSettings.vue'
+import {AiSettingsAPI} from '@/apis/AiSettingsAPI'
+import AiProviderAssignments from '@/components/common/AiProviderAssignments.vue'
+import AiProviderSettings from '@/components/common/AiProviderSettings.vue'
 import AiSettingsPanel from '@/components/common/AiSettingsPanel.vue'
 import TranscodingSettingsPanel from '@/components/common/TranscodingSettingsPanel.vue'
 import {isValidTranscodingSettings, normalizeTranscodingSettings} from '@/models/transcoding'
@@ -205,6 +222,33 @@ const qualityOptions = computed(() => QUALITY_OPTIONS.map(item => ({value: item.
 const tab = ref('general')
 const {data: settings, error, load: loadSettings} = useContentResource(async () => clearSecrets(await MediaAPI.settings()))
 const {data: paths, error: pathsError, load: loadPaths} = useContentResource(MediaAPI.settingsPaths)
+const aiRoles = ['analytics', 'agent'] as const
+const {data: aiConfiguration, error: aiError, load: loadAi} = useContentResource(AiSettingsAPI.configuration)
+watch(tab, active => {
+  if (active === 'ai' && !aiConfiguration.value) void loadAi()
+})
+function openLinkedTab() {
+  const url = new URL(window.location.href)
+  const target = url.searchParams.get('tab') || url.hash.slice(1)
+  if (target && ['ai', 'analytics', 'agent', 'providers', 'model-providers'].includes(target)) {
+    tab.value = 'ai'
+    const section = target === 'model-providers' ? 'providers' : target
+    if (section !== 'ai') {
+      const scroll = () => void nextTick(() => document.getElementById(section)?.scrollIntoView?.({block: 'start'}))
+      if (aiConfiguration.value) scroll()
+      else watch(aiConfiguration, value => { if (value) scroll() }, {once: true})
+    }
+  }
+}
+function assignedProvider(role: typeof aiRoles[number]) {
+  const c = aiConfiguration.value!.catalog
+  const provider = role === 'agent' ? c.agentDefaultProviderId : c.analyticsProviderId
+  return c.providers.find(p => p.id === provider)
+}
+function assignmentModel(role: typeof aiRoles[number]) {
+  const c = aiConfiguration.value!.catalog
+  return (role === 'agent' ? c.agentDefaultModel : c.analyticsModel) || assignedProvider(role)?.defaultModel || ''
+}
 const saved = ref(false)
 const origin = window.location.origin
 const {busy: saving, error: saveError, run: runSave} = useAction()
@@ -243,8 +287,16 @@ function clearSecrets(value: ServerSettings): ServerSettings {
 }
 
 onMounted(() => {
+  openLinkedTab()
+  window.addEventListener('popstate', openLinkedTab)
+  window.addEventListener('hashchange', openLinkedTab)
   void loadSettings()
   void loadPaths()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('popstate', openLinkedTab)
+  window.removeEventListener('hashchange', openLinkedTab)
 })
 
 function addProvider(): void {
@@ -267,9 +319,27 @@ function addProvider(): void {
 }
 
 async function save(): Promise<void> {
-  if (!settings.value) {
+  if (tab.value === 'ai') {
+    const draft = aiConfiguration.value
+    if (!draft) return
+    await runSave(async () => {
+      for (const role of aiRoles) {
+        if (!isValidAiContextWindow(draft[role])) throw new Error(t('aiSettings.invalidContextWindow'))
+        if (![draft[role].requestTimeoutSeconds, draft[role].maxRequestRetries].every(isValidAiRequestLimit)) {
+          throw new Error(t('aiSettings.invalidRequestLimit'))
+        }
+      }
+      const result = await AiSettingsAPI.saveConfiguration(draft)
+      aiConfiguration.value = result
+      if (settings.value) {
+        settings.value.ai = {...result.analytics}
+        settings.value.agent = {...result.agent}
+      }
+      saved.value = true
+    })
     return
   }
+  if (!settings.value) { return }
   await runSave(async () => {
     if (!Number.isFinite(settings.value!.segmentBytes) || settings.value!.segmentBytes <= 0) {
       throw new Error(t('shell.settings.invalidSegmentSize'))
@@ -283,12 +353,6 @@ async function save(): Promise<void> {
     if ([settings.value!.recordingRetentionDays, settings.value!.trashRetentionDays, settings.value!.taskLogRetentionDays].some(value => !Number.isInteger(value) || value < 0 || value > 3650)) {
       throw new Error(t('shell.settings.invalidRetention'))
     }
-    if (settings.value!.ai && !isValidAiContextWindow(settings.value!.ai)) {
-      throw new Error(t('aiSettings.invalidContextWindow'))
-    }
-    if (settings.value!.ai && (!isValidAiRequestLimit(settings.value!.ai.requestTimeoutSeconds) || !isValidAiRequestLimit(settings.value!.ai.maxRequestRetries))) {
-      throw new Error(t('aiSettings.invalidRequestLimit'))
-    }
     if (!settings.value!.bandwidth || !isValidBandwidthSettings(settings.value!.bandwidth)) {
       throw new Error(t('bandwidthSettings.invalidSettings'))
     }
@@ -298,7 +362,8 @@ async function save(): Promise<void> {
     if (!settings.value!.operationsAnalyticsDefaults || !isValidOperationsAnalyticsDefaults(settings.value!.operationsAnalyticsDefaults)) {
       throw new Error(t('operationsAnalytics.parameters.invalid'))
     }
-    await MediaAPI.updateSettings(settings.value!)
+    const {ai, agent, ...general} = settings.value!
+    await MediaAPI.updateSettings(general)
     settings.value = clearSecrets(await MediaAPI.settings())
     preferences.setDefaultLanguage(settings.value.defaultLanguage)
     auth.providers = await (await import('@/apis/AuthAPI')).AuthAPI.providers()

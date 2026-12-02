@@ -7,7 +7,11 @@ public static class WorkerConfigurationPolicy
     public static void Validate(WorkerConfiguration value, string kind)
     {
         ArgumentNullException.ThrowIfNull(value);
-        if (kind is "AI" or "Analytics")
+        if (kind == "Agent" && (value.PythonExecutable is null or { Length: > 4096 } || value.PythonWorkDirectory is null or { Length: > 4096 }))
+        {
+            throw new ArgumentException("Invalid Agent Python configuration.", nameof(value));
+        }
+        if (kind is "Analytics" or "Agent")
         {
             if (value.TempDirectory is null or { Length: > 4096 } || value.MaxConcurrentEncodes is < 1 or > 64
                 || value.MaxCacheBytes < 1024 * 1024 || value.MinimumFreeBytes < 0

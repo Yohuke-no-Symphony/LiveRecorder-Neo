@@ -16,6 +16,9 @@
 <StackPanel Orientation="Horizontal" Spacing="9"><mdi:MaterialIcon Kind="FolderOutline" Classes="primary"/><TextBlock Classes="section" Text="数据目录" /></StackPanel>
               <SelectableTextBlock Name="RootText" Classes="path" />
               <WrapPanel><Button Click="OpenDirectory" Margin="0,0,8,4"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="FolderOpenOutline" /><TextBlock Text="打开目录" /></StackPanel></Button><Button Click="ChangeDirectory" Classes="tonal" Margin="0,0,0,4"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="FolderSwapOutline" /><TextBlock Text="更换目录" /></StackPanel></Button></WrapPanel>
+              <TextBlock Classes="field-label" Text="Agent Python 工作目录" />
+              <SelectableTextBlock Name="PythonDirectoryText" Classes="path" />
+              <Button Click="ChangePythonDirectory" HorizontalAlignment="Left" Classes="tonal" Content="选择 Python 工作目录" />
               <SelectableTextBlock Name="PreviousText" Classes="detail" IsVisible="False" />
               <Button Click="CleanOldCopy" Name="CleanupButton" Classes="danger" HorizontalAlignment="Left" IsVisible="False"><StackPanel Orientation="Horizontal" Spacing="7"><mdi:MaterialIcon Kind="TrashCanOutline" /><TextBlock Text="清理旧副本" /></StackPanel></Button>
             </StackPanel></Border>

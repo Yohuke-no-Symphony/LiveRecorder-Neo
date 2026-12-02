@@ -3,7 +3,7 @@
 [CmdletBinding(DefaultParameterSetName = 'Single')]
 param(
     [Parameter(ParameterSetName = 'Single', Mandatory)]
-    [ValidateSet('Transcoding', 'Clipping', 'Recording', 'AI', 'Analytics')]
+    [ValidateSet('Transcoding', 'Clipping', 'Recording', 'Analytics', 'Agent')]
     [string]$Kind,
 
     [Parameter(ParameterSetName = 'All', Mandatory)]
@@ -12,7 +12,9 @@ param(
     [uri]$ServerUrl = 'http://127.0.0.1:9089',
 
     [ValidateRange(1, 65535)]
-    [int]$ControlPort = 4790
+    [int]$ControlPort = 4790,
+
+    [string]$PythonWorkDirectory
 )
 
 Set-StrictMode -Version Latest
@@ -140,7 +142,8 @@ function Save-AdminSession
 
 function Register-Workers
 {
-    param([object[]]$Workers, [string]$Origin, [hashtable]$Requests, [string]$SessionPath, [string]$ControlHost, [int]$ControlPort)
+    param([object[]]$Workers, [string]$Origin, [hashtable]$Requests, [string]$SessionPath, [string]$ControlHost, [int]$ControlPort,
+        [string]$AgentInterpreter, [string]$AgentWorkDirectory)
 
     $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
     try
@@ -216,7 +219,12 @@ function Register-Workers
 
             $worker.Id = $registration.id
             $configuration = $registration.configuration
-            $configuration.tempDirectory = $worker.CachePath
+            if ($worker.Kind -eq 'Agent') {
+                $configuration.pythonExecutable = $AgentInterpreter
+                $configuration.pythonWorkDirectory = if ($AgentWorkDirectory) { $AgentWorkDirectory } else { Join-Path $worker.Directory 'python-work' }
+            } else {
+                $configuration.tempDirectory = $worker.CachePath
+            }
             try
             {
                 Save-PrivateJson -Path $worker.SettingsPath -Data ([ordered]@{
@@ -274,7 +282,7 @@ if (-not $ServerUrl.IsAbsoluteUri -or -not $ServerUrl.IsLoopback -or $ServerUrl.
     throw '请为 -ServerUrl 指定本机环回 HTTP 或 HTTPS 地址，例如 http://127.0.0.1:9089。'
 }
 
-$workerKinds = @('Transcoding', 'Clipping', 'Recording', 'AI', 'Analytics')
+$workerKinds = @('Transcoding', 'Clipping', 'Recording', 'Analytics', 'Agent')
 $selectedKinds = if ($All) { $workerKinds } else { $workerKinds -eq $Kind }
 if (-not $selectedKinds)
 {
@@ -360,8 +368,18 @@ try
         $worker.AssemblyPath = Build-Worker -Dotnet $dotnet -ProjectPath $worker.ProjectPath -WorkerKind $worker.Kind
     }
 
+    $agentInterpreter = ''
+    if ($selectedKinds -contains 'Agent') {
+        if ($PythonWorkDirectory -and -not [IO.Path]::IsPathFullyQualified($PythonWorkDirectory)) {
+            throw 'PythonWorkDirectory 需要绝对路径。'
+        }
+        $rid = [Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier
+        $pythonRuntime = Join-Path $repository ".dependency/agent-python/runtime/$rid"
+        & (Join-Path $repository 'scripts/standalone/Publish-AgentPython.ps1') -Runtime $rid -Destination $pythonRuntime
+        $agentInterpreter = Join-Path $pythonRuntime $(if ($IsWindows) { 'python.exe' } else { 'bin/python3' })
+    }
     Register-Workers -Workers $workers -Origin $serverOrigin -Requests $httpRequests -SessionPath $sessionPath `
-        -ControlHost $controlHost -ControlPort $ControlPort
+        -ControlHost $controlHost -ControlPort $ControlPort -AgentInterpreter $agentInterpreter -AgentWorkDirectory $PythonWorkDirectory
 
     foreach ($worker in $workers)
     {

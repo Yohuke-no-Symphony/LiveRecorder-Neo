@@ -23,7 +23,9 @@ public static class AiAnalysisPolicy
             settings.ContextWindowTokens < 0 || settings.ContextWindowTokens > 0 &&
             (settings.ContextWindowTokens < MIN_CONTEXT_TOKEN_TARGET || settings.MaxOutputTokens >= settings.ContextWindowTokens) ||
             settings.ThinkingMode is not ("Default" or "Enabled" or "Disabled") ||
-            settings.ReasoningEffort is not ("Default" or "Low" or "High" or "Max") ||
+            settings.ReasoningEffort is not ("Default" or "None" or "Minimal" or "Low" or "Medium" or "High" or "XHigh" or "Max") ||
+            settings.AvailableModels is null || settings.AvailableModels.Length > 128 ||
+            settings.AvailableModels.Any(model => string.IsNullOrWhiteSpace(model) || model.Length > 200 || model.Any(char.IsControl)) ||
             settings.Model is null || settings.Enabled && string.IsNullOrWhiteSpace(settings.Model) || settings.Model.Length > 200)
         {
             throw AiErrors.CreateException("AI_SETTINGS_INVALID");

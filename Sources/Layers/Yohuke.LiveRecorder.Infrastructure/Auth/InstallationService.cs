@@ -9,6 +9,7 @@ using Yohuke.LiveRecorder.Application.Auth;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
+using Yohuke.LiveRecorder.Infrastructure.AI;
 using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 using Yohuke.LiveRecorder.Infrastructure.Persistence.Migrations;
@@ -152,8 +153,9 @@ public sealed class InstallationService(CurrentInstanceStorage current, Instance
             }
             else
             {
-                await migrations.RunAsync(database, paths, cancellationToken);
+                await migrations.RunAsync(database, paths, cancellationToken, settings, candidate.SecretProtector);
             }
+            settings.ModelProviders ??= AiProviderCatalogs.FromLegacy(settings, candidate.SecretProtector);
             installed.Installed = true;
             await configuration.CommitInstallationAsync(request.DataDirectory, request.RecordsDirectory, settings, token => bootstrap.SaveAsync(installed, token), cancellationToken);
             current.PublishInstalled(expected, candidate);
@@ -167,7 +169,8 @@ public sealed class InstallationService(CurrentInstanceStorage current, Instance
 
     private static async Task RequireOriginalKeysAsync(IMongoDatabase database, ServerSettings settings, ISecretProtector protector, CancellationToken cancellationToken)
     {
-        var secrets = settings.OAuthProviders.Select(provider => provider.ClientSecret).Append(settings.Smtp.Password).Append(settings.Ai.ApiKey);
+        var secrets = settings.OAuthProviders.Select(provider => provider.ClientSecret).Append(settings.Smtp.Password).Append(settings.Ai.ApiKey).Append(settings.Agent.ApiKey)
+            .Concat(settings.ModelProviders?.Providers.Select(p => p.ApiKey) ?? []);
         var credentials = await database.GetCollection<BilibiliAccount>("bilibili_accounts").Find(FilterDefinition<BilibiliAccount>.Empty).Project(account => account.ProtectedCredentials).ToListAsync(cancellationToken);
         try
         {

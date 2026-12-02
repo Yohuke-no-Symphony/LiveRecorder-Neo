@@ -4,6 +4,7 @@ using MongoDB.Bson;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.AI;
+using Yohuke.LiveRecorder.Infrastructure.Agent;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Persistence;
@@ -20,6 +21,22 @@ public sealed class DatabaseIndexWorker(IMongoContext context, IBootstrapStore b
             {
                 if (bootstrap.IsReady)
                 {
+                    await context.Collection<AgentConversation>("agent_conversations").Indexes.CreateOneAsync(new CreateIndexModel<AgentConversation>(
+                        Builders<AgentConversation>.IndexKeys.Ascending(c => c.OwnerId).Ascending(c => c.Deleted).Descending(c => c.UpdatedAtUtc).Descending(c => c.Id)), cancellationToken: stoppingToken);
+                    await context.Collection<AgentTurn>("agent_turns").Indexes.CreateManyAsync([
+                        new(Builders<AgentTurn>.IndexKeys.Ascending(t => t.OwnerId).Ascending(t => t.CreatedAtUtc)),
+                        new(Builders<AgentTurn>.IndexKeys.Ascending(t => t.ConversationId).Ascending(t => t.CreatedAtUtc).Ascending(t => t.Id)),
+                        new(Builders<AgentTurn>.IndexKeys.Ascending(t => t.State).Ascending(t => t.CreatedAtUtc).Ascending(t => t.Id))], stoppingToken);
+                    await context.Collection<AgentSourceSnapshot>("agent_source_snapshots").Indexes.CreateOneAsync(new CreateIndexModel<AgentSourceSnapshot>(
+                        Builders<AgentSourceSnapshot>.IndexKeys.Ascending(s => s.OwnerId).Ascending(s => s.AsOfUtc)), cancellationToken: stoppingToken);
+                    await context.Collection<AgentArtifact>("agent_artifacts").Indexes.CreateOneAsync(new CreateIndexModel<AgentArtifact>(
+                        Builders<AgentArtifact>.IndexKeys.Ascending(a => a.ConversationId).Ascending(a => a.CreatedAtUtc)), cancellationToken: stoppingToken);
+                    await context.Collection<AgentConversationShare>("agent_shares").Indexes.CreateManyAsync([
+                        new(Builders<AgentConversationShare>.IndexKeys.Ascending(s => s.RecipientId).Descending(s => s.PublishedAtUtc).Descending(s => s.Id)),
+                        new(Builders<AgentConversationShare>.IndexKeys.Ascending(s => s.ConversationId))], stoppingToken);
+                    await context.Collection<AgentSharedTurn>("agent_shared_turns").Indexes.CreateManyAsync([
+                        new(Builders<AgentSharedTurn>.IndexKeys.Ascending(t => t.ShareId).Ascending(t => t.Revision).Descending(t => t.CreatedAtUtc).Descending(t => t.Id)),
+                        new(Builders<AgentSharedTurn>.IndexKeys.Ascending(t => t.ConversationId))], stoppingToken);
                     await new AiAudienceToolReceiptStore(context).EnsureIndexesAsync(stoppingToken);
                     await context.Collection<Streamer>("streamers").Indexes.CreateOneAsync(new CreateIndexModel<Streamer>(Builders<Streamer>.IndexKeys.Ascending(x => x.RoomId), new CreateIndexOptions { Unique = true, Name = "room_unique" }), cancellationToken: stoppingToken);
                     await context.Collection<BroadcastSession>("sessions").Indexes.CreateOneAsync(new CreateIndexModel<BroadcastSession>(Builders<BroadcastSession>.IndexKeys.Ascending(x => x.StreamerId).Descending(x => x.CreatedAtUtc)), cancellationToken: stoppingToken);

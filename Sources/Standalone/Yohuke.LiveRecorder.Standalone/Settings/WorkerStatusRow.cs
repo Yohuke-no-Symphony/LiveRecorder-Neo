@@ -26,7 +26,8 @@ internal sealed class WorkerStatusRow : Grid
             "transcoding" => ("转码", "transcoding", MaterialIconKind.MovieOpenOutline),
             "clip" or "clipping" => ("切片", "clip", MaterialIconKind.ContentCut),
             "analytics" => ("运营分析", "analytics", MaterialIconKind.ChartBoxOutline),
-            "ai" => ("AI", "ai", MaterialIconKind.RobotOutline),
+            "ai" => ("分析（原 AI 节点）", "ai", MaterialIconKind.ChartBoxOutline),
+            "agent" => ("Agent", "agent", MaterialIconKind.RobotOutline),
             _ => (kind, kind.ToLowerInvariant(), MaterialIconKind.ServerNetwork)
         };
         title = name;

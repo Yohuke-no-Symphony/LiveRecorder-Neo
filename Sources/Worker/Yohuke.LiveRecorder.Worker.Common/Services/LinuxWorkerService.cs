@@ -52,7 +52,7 @@ internal sealed class LinuxWorkerService(WorkerServiceIdentity identity)
         return systemctl;
     }
 
-    internal string CreateUnit(WorkerServiceInvocation invocation)
+    internal string CreateUnit(WorkerServiceInvocation invocation, string user = "root")
     {
         var executable = Quote(invocation.ExecutablePath);
         var arguments = string.Join(' ', invocation.Arguments.Select(Quote));
@@ -66,7 +66,7 @@ internal sealed class LinuxWorkerService(WorkerServiceIdentity identity)
 
             [Service]
             Type=simple
-            User=root
+            User={user}
             WorkingDirectory={workingDirectory}
             ExecStart=:{executable} {arguments}
             Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -94,7 +94,8 @@ internal sealed class LinuxWorkerService(WorkerServiceIdentity identity)
 
     private async Task InstallAsync(string systemctl, WorkerServiceInvocation invocation, CancellationToken cancellationToken)
     {
-        var content = CreateUnit(invocation);
+        var user = identity == WorkerServiceIdentity.Agent ? await AgentServiceAccount.PrepareUnixAsync(invocation, cancellationToken) : "root";
+        var content = CreateUnit(invocation, user);
         if (File.Exists(identity.LinuxUnitPath))
         {
             if (await Files.ReadManagedAsync(identity.LinuxUnitPath, cancellationToken) != content)

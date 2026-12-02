@@ -28,6 +28,7 @@ public static class ManagementEndpoints
     public static IEndpointRouteBuilder MapManagementEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var admin = endpoints.MapGroup("/api/settings").RequireAuthorization(policy => policy.RequireRole("Admin"));
+        admin.MapModelProviders();
         admin.MapGet("",
             async (ISettingsStore settingsStore, CancellationToken ct) =>
                 Results.Ok(Redact(await settingsStore.GetAsync(ct))));
@@ -65,7 +66,13 @@ public static class ManagementEndpoints
                         request.OperationsAnalyticsDefaults = previous.OperationsAnalyticsDefaults;
                     }
                     request.DefaultBilibiliAccountId = previous.DefaultBilibiliAccountId;
-                    request.Ai = AiSettingsSecrets.Protect(request.Ai, previous.Ai, protector);
+                    request.ModelProviders = previous.ModelProviders;
+                    request.Agent = body.EnumerateObject().Any(property => property.Name.Equals(nameof(ServerSettings.Agent), StringComparison.OrdinalIgnoreCase))
+                        ? AiSettingsSecrets.Protect(request.Agent, previous.Agent, protector) : previous.Agent;
+                    request.Ai = body.EnumerateObject().Any(property => property.Name.Equals(nameof(ServerSettings.Ai), StringComparison.OrdinalIgnoreCase))
+                        ? AiSettingsSecrets.Protect(request.Ai, previous.Ai, protector) : previous.Ai;
+                    AiProviderCatalogs.AcceptLegacyChanges(request, previous.Ai, false);
+                    AiProviderCatalogs.AcceptLegacyChanges(request, previous.Agent, true);
                     request.Smtp.Password = string.IsNullOrEmpty(request.Smtp.Password)
                         ? previous.Smtp.Password
                         : protector.Protect(request.Smtp.Password);
@@ -80,19 +87,37 @@ public static class ManagementEndpoints
                 }, ct);
                 return Results.Ok(Redact(saved));
             });
-        admin.MapPost("/ai/test", async (AiSettings request, ISettingsStore settingsStore, ISecretProtector protector, IAiConnectionTester tester, CancellationToken ct) =>
+        admin.MapGet("/agent", async (ISettingsStore store, CancellationToken ct) =>
+            Results.Ok(AiSettingsSecrets.Redact((await store.GetAsync(ct)).Agent)));
+        admin.MapPut("/agent", async (AiSettings request, ISettingsStore store, ISecretProtector protector, CancellationToken ct) =>
         {
             AiAnalysisPolicy.Validate(request);
-            if (string.IsNullOrWhiteSpace(request.Model))
+            var saved = await store.UpdateAsync(settings =>
             {
-                throw AiErrors.CreateException("AI_MODEL_REQUIRED");
-            }
-            var previous = (await settingsStore.GetAsync(ct)).Ai;
-            var protectedSettings = AiSettingsSecrets.Protect(request, previous, protector);
-            var key = string.IsNullOrEmpty(protectedSettings.ApiKey) ? "" : protector.Unprotect(protectedSettings.ApiKey);
-            return Results.Ok(await tester.TestAsync(request, key, ct));
+                var previous = settings.Agent;
+                settings.Agent = AiSettingsSecrets.Protect(request, previous, protector);
+                AiProviderCatalogs.AcceptLegacyChanges(settings, previous, true);
+                return settings;
+            }, ct);
+            return Results.Ok(AiSettingsSecrets.Redact(saved.Agent));
         });
+        admin.MapPost("/agent/test", async (AiSettings request, ISettingsStore store, ISecretProtector protector, Yohuke.LiveRecorder.AI.OpenAiCompatibleChatClient client, CancellationToken ct) =>
+            await TestAiAsync(request, (await store.GetAsync(ct)).Agent, protector, new Yohuke.LiveRecorder.AI.AiConnectionTester(client), ct));
+        admin.MapPost("/ai/test", async (AiSettings request, ISettingsStore settingsStore, ISecretProtector protector, IAiConnectionTester tester, CancellationToken ct) =>
+            await TestAiAsync(request, (await settingsStore.GetAsync(ct)).Ai, protector, tester, ct));
         return endpoints;
+    }
+
+    private static async Task<IResult> TestAiAsync(AiSettings request, AiSettings previous, ISecretProtector protector, IAiConnectionTester tester, CancellationToken ct)
+    {
+        AiAnalysisPolicy.Validate(request);
+        if (string.IsNullOrWhiteSpace(request.Model))
+        {
+            throw AiErrors.CreateException("AI_MODEL_REQUIRED");
+        }
+        var protectedSettings = AiSettingsSecrets.Protect(request, previous, protector);
+        var key = string.IsNullOrEmpty(protectedSettings.ApiKey) ? "" : protector.Unprotect(protectedSettings.ApiKey);
+        return Results.Ok(await tester.TestAsync(request, key, ct));
     }
 
     private static ServerSettings ReadSettingsRequest(JsonElement body, JsonSerializerOptions options)
@@ -143,8 +168,10 @@ public static class ManagementEndpoints
     {
         var clone = JsonSerializer.Deserialize<ServerSettings>(JsonSerializer.Serialize(value, JsonFiles.Options),
             JsonFiles.Options)!;
+        clone.ModelProviders = null;
         clone.Smtp.Password = "";
         clone.TaskLogRetentionPending = null;
+        clone.Agent = AiSettingsSecrets.Redact(value.Agent);
         clone.Ai = AiSettingsSecrets.Redact(value.Ai);
         foreach (var provider in clone.OAuthProviders)
         {
@@ -170,6 +197,7 @@ public static class ManagementEndpoints
             throw AiErrors.CreateException("AI_SETTINGS_INVALID");
         }
         AiAnalysisPolicy.Validate(settings.Ai);
+        AiAnalysisPolicy.Validate(settings.Agent);
         settings.OperationsAnalyticsDefaults = OperationsAnalyticsParametersPolicy.NormalizeDefaults(settings.OperationsAnalyticsDefaults);
         TranslationDanmuPattern.Create(settings.TranslationDanmuPattern);
 

@@ -112,7 +112,7 @@ public sealed class OperationsAudiencePreferencesService
             Provenance = TaskProvenance.User(ownerId, ownerName), Settings = configuration,
             CreatedAtUtc = preparationStartedAt,
             Stages = OperationsAudiencePreferencesStages.Prepared(preparationStartedAt, preparationFinishedAt, preparationElapsed),
-            CredentialFingerprint = AiSettingsSecrets.Fingerprint(settings), TokenBudget = settings.MinimumTokens,
+            ProtectedProviderKey = settings.ApiKey, CredentialFingerprint = AiSettingsSecrets.Fingerprint(settings), TokenBudget = settings.MinimumTokens,
             Input = new() { Fingerprint = report.Fingerprint, Title = reportJob.Title },
             Snapshot = new() { Title = reportJob.Title, SourceFingerprint = report.Fingerprint, EvidenceCount = evidence.Evidence.Count }
         };
@@ -168,7 +168,7 @@ public sealed class OperationsAudiencePreferencesService
         CancellationToken cancellationToken)
     {
         var input = await ReadFixedReportInputAsync(job, cancellationToken);
-        if (input is null || sessionInspection is null || InspectionScope(job) is not { } parentId ||
+        if (input is null || sessionInspection is null || job.AudienceParentId is not { } parentId ||
             job.AudienceInput?.ArchiveSources is not { } sources)
         {
             return new() { Error = "AI_SOURCE_UNAVAILABLE" };
@@ -181,12 +181,10 @@ public sealed class OperationsAudiencePreferencesService
     internal async Task<bool> IsHotspotRevisionCurrentAsync(AiAnalysisJob job, string revision, CancellationToken cancellationToken)
     {
         var input = await ReadFixedReportInputAsync(job, cancellationToken);
-        return input is not null && sessionInspection is not null && InspectionScope(job) is { } parentId &&
+        return input is not null && sessionInspection is not null && job.AudienceParentId is { } parentId &&
             job.AudienceInput?.ArchiveSources is { } sources &&
             await sessionInspection.IsCurrentHotspotRevisionAsync(parentId, input, sources, job.AudienceUid, revision, cancellationToken);
     }
-
-    private static string? InspectionScope(AiAnalysisJob job) => job.Purpose == AiJobPurposes.OPERATIONS_QUESTION ? job.Id : job.AudienceParentId;
 
     internal async Task<bool> CanViewSessionAnalyticsAsync(string ownerId, CancellationToken cancellationToken)
     {
@@ -219,7 +217,7 @@ public sealed class OperationsAudiencePreferencesService
         var seenAfter = timeProvider.GetUtcNow().UtcDateTime.AddSeconds(-30);
         var executionVersion = job is { State: "Queued" or "Running" }
             ? AiJobExecutionService.AudienceExecutionVersion(job) : AiAudiencePreferencesInput.INSPECTION_EXECUTION_VERSION;
-        var available = await context.Collection<TranscodeWorker>("transcodeWorkers").Find(worker => worker.Kind == "AI" && worker.Enabled &&
+        var available = await context.Collection<TranscodeWorker>("transcodeWorkers").Find(worker => worker.Kind == "Analytics" && worker.Enabled &&
             worker.Capabilities.AiExecutionVersion >= executionVersion && worker.LastSeenAtUtc >= seenAfter && worker.ConfigurationError == null &&
             worker.AppliedConfigurationRevision == worker.ConfigurationRevision && worker.Configuration.TempDirectory != "").AnyAsync(cancellationToken);
         var summary = job is null ? null : AiAnalysisJobSummary.From(job) with { Stages = TaskSummaryMapper.PublicAiStages(job) };

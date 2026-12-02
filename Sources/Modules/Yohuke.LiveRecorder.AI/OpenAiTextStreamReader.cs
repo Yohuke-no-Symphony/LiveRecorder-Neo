@@ -6,6 +6,8 @@ namespace Yohuke.LiveRecorder.AI;
 
 internal sealed class OpenAiTextStreamReader(long responseLimit)
 {
+    private const int MAX_ANSWER_LENGTH = 65536;
+
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly StringBuilder answer = new();
     private readonly StringBuilder data = new();
@@ -106,7 +108,7 @@ internal sealed class OpenAiTextStreamReader(long responseLimit)
             ? text : null;
         if (content is not null)
         {
-            if (finishReason.Length != 0 || content.Length > OperationsQuestionInput.MAX_ANSWER_LENGTH - answer.Length)
+            if (finishReason.Length != 0 || content.Length > MAX_ANSWER_LENGTH - answer.Length)
             {
                 throw new AiProviderException("AI_RESPONSE_TOO_LARGE", true);
             }

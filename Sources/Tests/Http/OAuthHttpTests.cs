@@ -58,7 +58,7 @@ public sealed class OAuthHttpTests
         await fixture.RestartAsync();
         await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
 
-        Assert.Equal("0.2", (await fixture.Context.Collection<BsonDocument>("schema_migrations").Find(scope).SingleAsync())["Version"].AsString);
+        Assert.Equal("0.4", (await fixture.Context.Collection<BsonDocument>("schema_migrations").Find(scope).SingleAsync())["Version"].AsString);
         var account = await fixture.Context.Collection<UserAccount>("users").Find(user => user.Id == id).SingleAsync();
         Assert.Equal(url, account.AvatarUrl);
         Assert.Equal(revision, account.AvatarRevision);

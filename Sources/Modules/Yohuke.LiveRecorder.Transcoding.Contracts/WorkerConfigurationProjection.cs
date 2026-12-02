@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-using Yohuke.LiveRecorder.AI.Contracts;
 
 namespace Yohuke.LiveRecorder.Transcoding.Contracts;
 
@@ -12,25 +11,9 @@ public static class WorkerConfigurationProjection
     /// <summary>Creates the independent defaults for a newly configured Worker.</summary>
     public static WorkerConfiguration Default(string kind) => kind switch
     {
-        "AI" => ToLegacy(new AiWorkerConfiguration()),
         "Analytics" => ToLegacy(new AnalyticsWorkerConfiguration()),
+        "Agent" => ToLegacy(new AgentWorkerConfiguration()),
         _ => Normalize(new(), kind)
-    };
-
-    /// <summary>Creates the resource configuration exposed by an AI Worker.</summary>
-    public static AiWorkerConfiguration ToAi(WorkerConfiguration value) => new()
-    {
-        TempDirectory = value.TempDirectory, MaxConcurrentJobs = value.MaxConcurrentEncodes,
-        MaxCacheBytes = value.MaxCacheBytes, MinimumFreeBytes = value.MinimumFreeBytes,
-        DownloadBytesPerSecond = value.DownloadBytesPerSecond, UploadBytesPerSecond = value.UploadBytesPerSecond
-    };
-
-    /// <summary>Adapts AI job concurrency to the existing common control configuration.</summary>
-    public static WorkerConfiguration ToLegacy(AiWorkerConfiguration value) => new()
-    {
-        TempDirectory = value.TempDirectory, MaxConcurrentEncodes = value.MaxConcurrentJobs,
-        MaxCacheBytes = value.MaxCacheBytes, MinimumFreeBytes = value.MinimumFreeBytes,
-        DownloadBytesPerSecond = value.DownloadBytesPerSecond, UploadBytesPerSecond = value.UploadBytesPerSecond
     };
 
     /// <summary>读取分析节点使用的任务并发、缓存和传输设置。</summary>
@@ -49,6 +32,20 @@ public static class WorkerConfigurationProjection
         DownloadBytesPerSecond = value.DownloadBytesPerSecond, UploadBytesPerSecond = value.UploadBytesPerSecond
     };
 
+    /// <summary>读取 Agent 运行配置。</summary>
+    public static AgentWorkerConfiguration ToAgent(WorkerConfiguration value) => new()
+    {
+        PythonExecutable = value.PythonExecutable, PythonWorkDirectory = value.PythonWorkDirectory,
+        MaxConcurrentJobs = value.MaxConcurrentEncodes, MinimumFreeBytes = value.MinimumFreeBytes
+    };
+
+    /// <summary>将 Agent 配置转换成控制通道使用的模型。</summary>
+    public static WorkerConfiguration ToLegacy(AgentWorkerConfiguration value) => new()
+    {
+        PythonExecutable = value.PythonExecutable, PythonWorkDirectory = value.PythonWorkDirectory,
+        MaxConcurrentEncodes = value.MaxConcurrentJobs, MinimumFreeBytes = value.MinimumFreeBytes
+    };
+
     /// <summary>Reads a task-specific configuration while accepting the common legacy transport shape.</summary>
     public static WorkerConfiguration Read(JsonElement configuration, string kind)
     {
@@ -56,24 +53,24 @@ public static class WorkerConfigurationProjection
         {
             throw new JsonException("A Worker configuration must be an object.");
         }
-        if (kind == "Analytics")
+        if (kind == "Agent")
         {
-            return ToLegacy(configuration.Deserialize<AnalyticsWorkerConfiguration>(ReadOptions)!);
+            return ToLegacy(configuration.Deserialize<AgentWorkerConfiguration>(ReadOptions)!);
         }
-        if (kind != "AI")
+        if (kind != "Analytics")
         {
             return Normalize(configuration.Deserialize<WorkerConfiguration>(ReadOptions)!, kind);
         }
-        var value = configuration.Deserialize<AiWorkerConfiguration>(ReadOptions)!;
+        var value = configuration.Deserialize<AnalyticsWorkerConfiguration>(ReadOptions)!;
         var properties = configuration.EnumerateObject().ToList();
-        if (!properties.Any(property => property.Name.Equals(nameof(AiWorkerConfiguration.MaxConcurrentJobs), StringComparison.OrdinalIgnoreCase)))
+        if (!properties.Any(property => property.Name.Equals(nameof(AnalyticsWorkerConfiguration.MaxConcurrentJobs), StringComparison.OrdinalIgnoreCase)))
         {
             var legacy = properties.FirstOrDefault(property => property.Name.Equals(nameof(WorkerConfiguration.MaxConcurrentEncodes), StringComparison.OrdinalIgnoreCase));
             if (legacy.Value.ValueKind != JsonValueKind.Undefined)
             {
                 if (legacy.Value.ValueKind != JsonValueKind.Number || !legacy.Value.TryGetInt32(out var concurrency))
                 {
-                    throw new JsonException("AI Worker concurrency must be an integer.");
+                    throw new JsonException("Analytics Worker concurrency must be an integer.");
                 }
                 value.MaxConcurrentJobs = concurrency;
             }
@@ -145,8 +142,8 @@ public static class WorkerConfigurationProjection
         "Transcoding" => ToLegacy(ToTranscoding(value)),
         "Clipping" => ToLegacy(ToClipping(value)),
         "Recording" => ToLegacy(ToRecording(value)),
-        "AI" => ToLegacy(ToAi(value)),
         "Analytics" => ToLegacy(ToAnalytics(value)),
+        "Agent" => ToLegacy(ToAgent(value)),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown Worker kind.")
     };
 
@@ -185,8 +182,8 @@ public static class WorkerConfigurationProjection
         "Transcoding" => ToTranscoding(value),
         "Clipping" => ToClipping(value),
         "Recording" => ToRecording(value),
-        "AI" => ToAi(value),
         "Analytics" => ToAnalytics(value),
+        "Agent" => ToAgent(value),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown Worker kind.")
     };
 }

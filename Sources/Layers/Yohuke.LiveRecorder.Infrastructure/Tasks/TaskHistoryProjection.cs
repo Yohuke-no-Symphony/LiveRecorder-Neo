@@ -10,7 +10,7 @@ internal static class TaskHistoryProjection
 {
     internal const string INTERRUPTED_RECORDING_DISMISSAL_SUFFIX = ":Interrupted";
 
-    private static BsonArray ReportAiPurposes() => new() { AiJobPurposes.AUDIENCE_PREFERENCES, AiJobPurposes.OPERATIONS_QUESTION };
+    private static BsonArray ReportAiPurposes() => new() { AiJobPurposes.AUDIENCE_PREFERENCES };
 
     internal static List<BsonDocument> Build(TaskHistoryViewer viewer, bool administration, TaskHistoryQuery query, string? taskId = null)
     {
@@ -71,7 +71,7 @@ internal static class TaskHistoryProjection
         {
             filter["State"] = query.State switch
             {
-                "active" => new BsonDocument("$in", new BsonArray { "Queued", "Running", "Publishing", "AwaitingReply" }),
+                "active" => new BsonDocument("$in", new BsonArray { "Queued", "Running", "Publishing" }),
                 "failed" => new BsonDocument("$in", new BsonArray { "Failed", "Interrupted", "Partial" }),
                 _ => query.State
             };
@@ -139,7 +139,8 @@ internal static class TaskHistoryProjection
 
     private static List<BsonDocument> Ai() =>
     [
-        new("$match", new BsonDocument(nameof(AiAnalysisJob.AudienceParentId), BsonNull.Value)),
+        new("$match", new BsonDocument { { nameof(AiAnalysisJob.AudienceParentId), BsonNull.Value },
+            { nameof(AiAnalysisJob.Purpose), new BsonDocument("$ne", AiJobPurposes.OPERATIONS_QUESTION) } }),
         Project("ai", IfNull("$Purpose", AiJobPurposes.ANALYSIS), "$Snapshot.Title", "$SessionId", UserOrigin(), Initiator(),
             IfNull("$Provenance.InitiatorName", IfNull("$OwnerName", "")), IfNull("$WorkerId",
                 Cond(And(Eq(IfNull("$Attempt", 0), 0), Eq(IfNull("$Input", BsonNull.Value), BsonNull.Value),

@@ -10,7 +10,7 @@ public static class AiErrors
     public static InfrastructureException CreateException(string code, int statusCode = 400)
     {
         return HttpStatus(code) is { } status
-            ? new(MessageCode.AI_PROVIDER_REJECTED, statusCode, status)
+            ? new(ProviderError(status), statusCode, status)
             : new(Parse(code), statusCode);
     }
 
@@ -21,8 +21,11 @@ public static class AiErrors
         {
             return null;
         }
-        return HttpStatus(code) is { } status ? LocalizedText.Get(MessageCode.AI_PROVIDER_REJECTED, status) : LocalizedText.Get(Parse(code));
+        return HttpStatus(code) is { } status ? LocalizedText.Get(ProviderError(status), status) : LocalizedText.Get(Parse(code));
     }
+
+    private static MessageCode ProviderError(int status) => status is 401 or 403
+        ? MessageCode.AI_PROVIDER_CREDENTIAL_REJECTED : MessageCode.AI_PROVIDER_REJECTED;
 
     private static MessageCode Parse(string code) => Enum.TryParse<MessageCode>(code, out var parsed) && Enum.IsDefined(parsed)
         ? parsed : MessageCode.AI_REQUEST_FAILED;

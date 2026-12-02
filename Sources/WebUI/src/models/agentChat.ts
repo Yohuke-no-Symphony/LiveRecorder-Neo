@@ -1,0 +1,132 @@
+export interface AgentModelProvider
+{
+  id: string
+  name: string
+  defaultModel: string
+  models: {id: string; reasoningEfforts: string[]}[]
+}
+
+export interface AgentModelCatalog
+{
+  providers?: AgentModelProvider[]
+  defaultModel: string
+  defaultProviderId?: string
+  defaultReasoningEffort?: string
+  models: string[]
+}
+
+export interface AgentModelSelection
+{
+  providerId?: string
+  reasoningEffort?: string
+}
+
+export interface AgentMentionCandidate
+{
+  kind: 'room' | 'user'
+  id: string
+  name: string
+}
+
+export interface AgentMention
+{
+  kind: AgentMentionCandidate['kind']
+  id: string
+  start: number
+  length: number
+}
+
+export interface AgentConversation
+{
+  id: string
+  title: string
+  accessRestricted?: boolean
+  workerId?: string | null
+  parentId?: string | null
+  baseTurnId?: string | null
+  createdAtUtc: string
+  updatedAtUtc: string
+}
+
+export interface AgentActivity
+{
+  id: string
+  name: string
+  draftOffset?: number
+  arguments?: string | null
+  output?: string | null
+  state: string
+}
+
+export interface AgentTurn extends AgentModelSelection
+{
+  id: string
+  question: string
+  draft: string
+  state: string
+  activities: AgentActivity[]
+  error?: string | null
+  guidanceActivityCounts?: number[]
+  guidanceMentions?: AgentMention[][]
+  guidance: string[]
+  guidanceOffsets?: number[]
+  mentions?: AgentMention[]
+  model?: string | null
+  compactionCount?: number
+  sharedCopy?: boolean
+  resumeCount?: number
+  legacyJson?: string | null
+  createdAtUtc: string
+  updatedAtUtc: string
+}
+
+export interface AgentArtifact
+{
+  id: string
+  name: string
+  contentType: string
+  size: number
+  turnId: string
+}
+
+export interface AgentConversationSnapshot
+{
+  conversation: AgentConversation
+  turns: AgentTurn[]
+  artifacts: AgentArtifact[]
+  nextBefore?: string | null
+}
+
+export type AgentBranchMode = 'fork' | 'edit' | 'redo'
+
+export function agentTurnActive(state: string): boolean
+{
+  return state === 'Queued' || state === 'Running' || state === 'AwaitingApproval'
+}
+
+
+export interface AgentSharedTurn
+{
+  id: string
+  question: string
+  draft: string
+  model: string
+  state: string
+  createdAtUtc: string
+  mentions: AgentMention[]
+  guidanceActivityCounts?: number[]
+  guidanceMentions?: AgentMention[][]
+  guidance: string[]
+  guidanceOffsets: number[]
+  activities: {name: string; state: string; draftOffset: number}[]
+  artifactIds: string[]
+}
+
+export interface AgentShareItem {id: string; title: string; publishedAtUtc: string}
+export interface AgentSharePage extends AgentShareItem
+{
+  revision: string
+  turns: AgentSharedTurn[]
+  files: Omit<AgentArtifact, 'turnId'>[]
+  nextBefore?: string | null
+}

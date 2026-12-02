@@ -38,7 +38,7 @@ internal sealed class WorkerSettingsStore : IDisposable
             {
                 throw new InvalidDataException("settings.json must contain valid Worker and Configuration objects and a nonnegative configuration revision.");
             }
-            if (kind is "AI" or "Analytics")
+            if (kind is "Analytics" or "Agent")
             {
                 stream.Position = 0;
                 using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
@@ -79,7 +79,14 @@ internal sealed class WorkerSettingsStore : IDisposable
                 stream.Flush(true);
             }
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporaryPath, Path, true);
+            if (OperatingSystem.IsWindows() && kind == "Agent" && File.Exists(Path))
+            {
+                File.Replace(temporaryPath, Path, null);
+            }
+            else
+            {
+                File.Move(temporaryPath, Path, true);
+            }
             Current = settings;
         }
         finally

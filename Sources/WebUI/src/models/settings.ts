@@ -38,6 +38,7 @@ export interface ServerSettings
 {
   publicWebUrl?: string
   defaultBilibiliAccountId?: string | null
+  agent?: AiSettings
   ai?: AiSettings
   bandwidth?: BandwidthSettings
   transcoding?: TranscodingSettings
@@ -75,9 +76,11 @@ export interface ServerSettings
 export interface AiSettings
 {
   enabled: boolean
+  maxConcurrentJobs?: number
   provider: 'OpenAI' | 'DeepSeek' | 'Custom'
   baseUrl: string
   model: string
+  availableModels?: string[]
   apiKey: string
   hasApiKey: boolean
   clearApiKey: boolean
@@ -92,12 +95,12 @@ export interface AiSettings
   maxModelRequests: number
   maxToolCalls: number
   thinkingMode: 'Default' | 'Enabled' | 'Disabled'
-  reasoningEffort: 'Default' | 'Low' | 'High' | 'Max'
+  reasoningEffort: 'Default' | 'None' | 'Minimal' | 'Low' | 'Medium' | 'High' | 'XHigh' | 'Max'
 }
 
 export function defaultAiSettings(): AiSettings
 {
-  return { enabled: false, provider: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: '', apiKey: '', hasApiKey: false, clearApiKey: false, tokensPerHour: 20000, minimumTokens: 10000, maximumTokens: 1000000, maxOutputTokens: 2048, contextTokenTarget: 32000, contextWindowTokens: 0, requestTimeoutSeconds: 180, maxRequestRetries: 2, maxModelRequests: 0, maxToolCalls: 0, thinkingMode: 'Default', reasoningEffort: 'Default' }
+  return { enabled: false, maxConcurrentJobs: 1, provider: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: '', apiKey: '', hasApiKey: false, clearApiKey: false, tokensPerHour: 20000, minimumTokens: 10000, maximumTokens: 1000000, maxOutputTokens: 2048, contextTokenTarget: 32000, contextWindowTokens: 0, requestTimeoutSeconds: 180, maxRequestRetries: 2, maxModelRequests: 0, maxToolCalls: 0, thinkingMode: 'Default', reasoningEffort: 'Default' }
 }
 
 export function normalizeAiSettings(value?: Partial<AiSettings> | null): AiSettings

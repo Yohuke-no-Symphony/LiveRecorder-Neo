@@ -16,6 +16,9 @@ public sealed class AiAnalysisJob : Entity
     public string? OperationsClientTurnId { get; set; }
     public string? OperationsOriginalQuestion { get; set; }
     public OperationsQuestionInput? OperationsQuestion { get; set; }
+    public OperationsQuestionMention[] OperationsMentions { get; set; } = [];
+    public OperationsOriginalReply[] OperationsOriginalReplies { get; set; } = [];
+    public OperationsQuestionUserAlias[] OperationsUserAliases { get; set; } = [];
     public string OperationsQuestionDraft { get; set; } = "";
     public List<OperationsQuestionActivity> OperationsQuestionActivities { get; set; } = [];
     public string? AudienceUid { get; set; }
@@ -47,6 +50,7 @@ public sealed class AiAnalysisJob : Entity
     public DateTime? LastProgressAtUtc { get; set; }
     public List<WorkerStageSnapshot> Stages { get; set; } = [];
     public string Identity { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore] public string? ProtectedProviderKey { get; set; }
     public string CredentialFingerprint { get; set; } = "";
     public AiSettings Settings { get; set; } = new();
     public AiAnalysisSnapshot Snapshot { get; set; } = new();

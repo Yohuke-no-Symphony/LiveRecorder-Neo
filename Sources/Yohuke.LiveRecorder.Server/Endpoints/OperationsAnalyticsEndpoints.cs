@@ -73,7 +73,6 @@ public static class OperationsAnalyticsEndpoints
             HttpContext http, OperationsAnalyticsRankingService rankings, CancellationToken ct) =>
             Results.Ok(await rankings.ReadMultiRoomSharesAsync(id, UserId(http), query, ct, snapshot ?? false)));
         var ai = api.MapGroup("/reports/{id}/ai");
-        ai.MapQuestions();
         ai.MapPost("", async (string id, OperationsAudiencePreferencesRequest request, HttpContext http,
             OperationsAudiencePreferencesService preferences, CancellationToken ct) =>
         {

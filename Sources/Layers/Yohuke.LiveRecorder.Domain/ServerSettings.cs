@@ -39,7 +39,10 @@ public sealed class ServerSettings : Entity
     public string FfmpegPath { get; set; } = "ffmpeg";
     public string FfprobePath { get; set; } = "ffprobe";
     public SmtpSettings Smtp { get; set; } = new();
+    public AiProviderCatalog? ModelProviders { get; set; }
     public AiSettings Ai { get; set; } = new();
+    private AiSettings? agent;
+    public AiSettings Agent { get => agent ??= Ai.Copy(); set => agent = value; }
     public BandwidthSettings Bandwidth { get; set; } = new();
     public TranscodingSettings Transcoding { get; set; } = new();
     public OperationsAnalyticsDefaults OperationsAnalyticsDefaults { get; set; } = new();

@@ -13,7 +13,7 @@ if ($LASTEXITCODE -ne 0 -or $runtime -notin @('win-x64', 'osx-arm64')) {
 }
 
 $assets = Join-Path $PSScriptRoot 'Artifacts/standalone-debug' $runtime
-$cache = Join-Path $PSScriptRoot '.denpendcy'
+$cache = Join-Path $PSScriptRoot '.dependency'
 $manifestFile = Join-Path $PSScriptRoot 'scripts/standalone/dependencies.json'
 $manifest = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json -AsHashtable
 $manifestHash = (Get-FileHash -LiteralPath $manifestFile -Algorithm SHA256).Hash
@@ -63,6 +63,8 @@ if ($missing.Count -or -not [IO.File]::Exists($stamp) -or [IO.File]::ReadAllText
     }
     [IO.File]::WriteAllText($stamp, $manifestHash)
 }
+
+& (Join-Path $PSScriptRoot 'scripts/standalone/Publish-AgentPython.ps1') -Runtime $runtime -Destination (Join-Path $assets 'workers/agent/python')
 
 $web = Join-Path $PSScriptRoot 'Sources/WebUI'
 Invoke-StandaloneTool 'pnpm' @('--dir', $web, 'install', '--frozen-lockfile')

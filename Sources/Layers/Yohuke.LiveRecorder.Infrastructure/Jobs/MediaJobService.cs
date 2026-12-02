@@ -17,9 +17,14 @@ public sealed class MediaJobService(IMongoContext context, LibraryService librar
 {
     /// <summary>创建不会随浏览器断开而取消的作业。</summary>
     public async Task<MediaJob> CreateAsync(CreateMediaJobRequest request, string ownerId, bool isAdmin, CancellationToken cancellationToken = default,
-        TaskProvenance? provenance = null)
+        TaskProvenance? provenance = null, string? requestedJobId = null)
     {
         await using var libraryLock = await SessionLibraryLock.AcquireAsync(paths.RecordsDirectory, cancellationToken);
+        if (requestedJobId is not null &&
+            await context.Collection<MediaJob>("jobs").Find(job => job.Id == requestedJobId && job.OwnerId == ownerId).FirstOrDefaultAsync(cancellationToken) is { } existing)
+        {
+            return existing;
+        }
         if (request.Kind is not ("Clip" or "Repair" or "Merge") || request.Mode is not ("Exact" or "Fast"))
         {
             throw new InfrastructureException(MessageCode.JOB_KIND_INVALID);
@@ -83,6 +88,10 @@ public sealed class MediaJobService(IMongoContext context, LibraryService librar
             SourceRevision = detail.Session.MediaRevision,
             MutationKey = request.Kind == "Repair" ? detail.Session.Id : null
         };
+        if (requestedJobId is not null)
+        {
+            job.Id = requestedJobId;
+        }
         try
         {
             await context.Collection<MediaJob>("jobs").InsertOneAsync(job, cancellationToken: cancellationToken);

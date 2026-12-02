@@ -108,7 +108,7 @@ const viewStubs = {
   VDateInput: dateInput, VListItem: roomAction, VBtn: button, VCard: container, VAlert: container,
   VSkeletonLoader: true, VProgressLinear: true, VProgressCircular: true, VIcon: true, VDivider: true, VChip: container,
   VCheckboxBtn: true, VFooter: true, VTabs: container, VTab: button,
-  UserAvatar: true, ConfirmDialog: true, OperationsReportChat: true,
+  UserAvatar: true, ConfirmDialog: true,
 }
 const stageStubs = { ...viewStubs, VProgressCircular: true, VTooltip: { template: '<slot name="activator" :props="{}" />' } }
 const preferencesStubs = { ...stageStubs, VTabs: container, VTab: button, VDialog: preferencesDialog, VCardText: container }
