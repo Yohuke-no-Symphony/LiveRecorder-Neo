@@ -236,6 +236,7 @@ public sealed partial class AgentConversationStore
         return new
         {
             imports = await Artifacts.Find(a => a.ConversationId == chat.Id && a.Imported).Project(a => new { a.Id, a.Name, digest = a.Sha256 }).ToListAsync(ct),
+            playbackUrls = await PriorPlaybackUrlsAsync(past, authorized, ct),
             question = AgentModelMessage.Question(turn),
             titleQuestion = turn.Mentions.Length > 0 ? turn.Question : null,
             asOfUtc = turn.CreatedAtUtc,

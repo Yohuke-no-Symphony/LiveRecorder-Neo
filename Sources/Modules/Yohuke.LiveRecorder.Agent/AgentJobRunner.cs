@@ -111,6 +111,7 @@ public static class AgentJobRunner
         }
         var messages = state["messages"]!.AsArray();
         var draft = state["draft"]!.ToString();
+        var playback = AgentPlaybackCitations.Restore(state, input["playbackUrls"] as JsonArray);
         var lastSent = DateTime.MinValue;
         while (true)
         {
@@ -123,11 +124,12 @@ public static class AgentJobRunner
                     {
                         throw new InvalidDataException("The model returned an empty answer.");
                     }
+                    var answer = playback.Markdown(draft, complete: true);
                     await workspace.SnapshotAsync(ct);
                     var saved = await ProgressAsync(api, new()
                     {
                         ["state"] = "Completed",
-                        ["draft"] = draft,
+                        ["draft"] = answer,
                         ["guidanceCount"] = state["guidanceCount"]?.DeepClone() ?? 0
                     }, ct);
                     if (saved["state"]?.ToString() == "Completed")
@@ -135,7 +137,7 @@ public static class AgentJobRunner
                         if (saved["generateTitle"]?.GetValue<bool>() == true)
                         {
                             var question = input["titleQuestion"]?.GetValue<string>() ?? input["question"]!.ToString();
-                            await AgentTitleGenerator.GenerateAsync(api, client, question, draft, ct);
+                            await AgentTitleGenerator.GenerateAsync(api, client, question, answer, ct);
                         }
                         return;
                     }
@@ -143,10 +145,7 @@ public static class AgentJobRunner
                     await Save();
                     continue;
                 }
-                await ProgressAsync(api, new()
-                {
-                    ["draft"] = draft
-                }, ct);
+                await ReportDraftAsync();
                 if (calls.Count > 1 && calls.Any(call => call?["function"]?["name"]?.ToString() == AgentUserInput.TOOL_NAME))
                 {
                     foreach (var rejected in calls)
@@ -195,11 +194,7 @@ public static class AgentJobRunner
                         }
                         if (receipt["state"]?.ToString() == "AwaitingApproval")
                         {
-                            await ProgressAsync(api, new()
-                            {
-                                ["state"] = "AwaitingApproval",
-                                ["draft"] = draft
-                            }, ct);
+                            await ReportDraftAsync("AwaitingApproval");
                             return;
                         }
                         if (AgentWorkspace.IsLocal(name) && receipt["state"]?.ToString() == "Running")
@@ -216,7 +211,7 @@ public static class AgentJobRunner
                                     await Save();
                                     try
                                     {
-                                        state["localResult"] = await workspace.ExecuteAsync(name, args, api, ct);
+                                        state["localResult"] = await workspace.ExecuteAsync(name, args, api, playback, ct);
                                     }
                                     catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
                                     {
@@ -231,6 +226,7 @@ public static class AgentJobRunner
                         value = receipt["value"]?.DeepClone();
                         if (name != AgentUserInput.TOOL_NAME && !AgentWorkspace.IsLocal(name) && receipt["state"]?.ToString() == "Completed")
                         {
+                            playback.Record(name, value, draft.Length);
                             var file = await workspace.CacheAsync(callKey, value, ct);
                             value = CacheReference(file, value);
                         }
@@ -261,10 +257,7 @@ public static class AgentJobRunner
                 state.Remove("nextTool");
                 await Save();
             }
-            var progress = await ProgressAsync(api, new()
-            {
-                ["draft"] = draft
-            }, ct);
+            var progress = await ReportDraftAsync();
             if (progress["cancelRequested"]?.GetValue<bool>() == true)
             {
                 return;
@@ -343,7 +336,7 @@ public static class AgentJobRunner
                         draft += piece[..count];
                         state["draft"] = draft;
                         await Save();
-                        await ProgressAsync(api, new() { ["draft"] = draft }, ct);
+                        await ReportDraftAsync();
                         throw new InvalidDataException("AI_OUTPUT_LIMIT_REACHED");
                     }
                     draft += piece;
@@ -353,10 +346,7 @@ public static class AgentJobRunner
                     }
                     state["draft"] = draft;
                     await Save();
-                    await ProgressAsync(api, new()
-                    {
-                        ["draft"] = draft
-                    }, ct);
+                    await ReportDraftAsync();
                     lastSent = DateTime.UtcNow;
                 }, ct, disableDefaultThinking: allowNonThinkingRecovery && state["reasoningStalled"]?.GetValue<bool>() == true);
             }
@@ -384,7 +374,7 @@ public static class AgentJobRunner
                 {
                     await Save();
                 }
-                await ProgressAsync(api, new() { ["draft"] = draft }, ct);
+                await ReportDraftAsync();
                 continue;
             }
             catch (OperationCanceledException error) when (!ct.IsCancellationRequested)
@@ -434,6 +424,9 @@ public static class AgentJobRunner
                 ["compactionCount"] = count
             }, ct);
         }
+
+        Task<JsonObject> ReportDraftAsync(string? status = null) =>
+            ProgressAsync(api, new() { ["draft"] = playback.Markdown(draft), ["state"] = status }, ct);
 
         Task Save() => AgentWorkspace.AtomicTextAsync(workspace.Journal, state.ToJsonString(), ct);
     }

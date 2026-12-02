@@ -8,7 +8,7 @@ internal static class AgentHtmlReport
 {
     private static readonly Lazy<byte[]> ChartScript = new(ReadChartScript);
 
-    internal static async Task<byte[]> PrepareAsync(FileStream file, CancellationToken ct)
+    internal static async Task<byte[]> PrepareAsync(FileStream file, CancellationToken ct, AgentPlaybackCitations? playback = null)
     {
         if (file.Length > AgentArtifact.MAX_FILE_BYTES)
         {
@@ -20,6 +20,7 @@ internal static class AgentHtmlReport
         {
             throw new InvalidDataException("Save the HTML report as UTF-8 and publish it again.");
         }
+        source = playback?.Html(source) ?? source;
         var marker = "<!-- agent:echarts -->"u8;
         var count = source.AsSpan().Count(marker);
         if (count == 0)

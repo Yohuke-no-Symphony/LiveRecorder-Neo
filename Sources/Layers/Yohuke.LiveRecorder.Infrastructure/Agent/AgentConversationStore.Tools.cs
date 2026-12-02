@@ -15,6 +15,45 @@ public sealed partial class AgentConversationStore
         Path.Combine(paths.DataDirectory, "agent", "receipts", Hash(turn), Hash(activity) + ".json");
     private string BlobPath(string owner, string digest) => Path.Combine(paths.DataDirectory, "agent", "files", Hash(owner), digest);
 
+    private async Task<HashSet<string>> PriorPlaybackUrlsAsync(IEnumerable<AgentTurn> turns, IReadOnlySet<string> authorized, CancellationToken ct)
+    {
+        var urls = new HashSet<string>(StringComparer.Ordinal);
+        var receipts = from turn in turns where !turn.SharedCopy
+            from activity in turn.Activities
+            where activity.State == "Completed" && activity.Name is ("create_playback_link" or "read_evidence") && authorized.Contains(activity.Name)
+            select (turn, activity);
+        foreach (var (turn, activity) in receipts)
+        {
+            if (string.IsNullOrEmpty(activity.Output))
+            {
+                continue;
+            }
+            JsonObject? receipt;
+            try
+            {
+                receipt = JsonNode.Parse(activity.Output) as JsonObject;
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+            if (receipt?["url"] is null && receipt?["truncated"]?.GetValue<bool>() == true)
+            {
+                var path = ReceiptPath(turn.SourceTurnId ?? turn.Id, activity.Id);
+                if (File.Exists(path))
+                {
+                    await using var file = File.OpenRead(path);
+                    receipt = await JsonNode.ParseAsync(file, cancellationToken: ct) as JsonObject;
+                }
+            }
+            if (receipt?["url"]?.GetValue<string>() is { } url && url.StartsWith("/sessions/", StringComparison.Ordinal))
+            {
+                urls.Add(url);
+            }
+        }
+        return urls;
+    }
+
     /// <summary>核验租约并记录或执行一个工具。所有业务写入复用同一份已批准参数。</summary>
     public async Task<object> ToolAsync(string worker, string id, int attempt, string token, string callId, JsonObject body, CancellationToken ct)
     {
@@ -157,11 +196,16 @@ public sealed partial class AgentConversationStore
         var entry = current.Activities.Single(a => a.Id == callId);
         entry.State = success ? "Completed" : "Failed";
         var json = result?.ToJsonString(JsonFiles.Options) ?? "null";
-        entry.Output = json.Length <= 8192 ? json : JsonSerializer.Serialize(new
+        if (json.Length > 8192)
         {
-            preview = json[..4096],
-            truncated = true
-        });
+            var preview = new JsonObject { ["preview"] = json[..4096], ["truncated"] = true };
+            if (name is "create_playback_link" or "read_evidence" && result is JsonObject receipt && receipt["url"] is JsonValue url)
+            {
+                preview["url"] = url.DeepClone();
+            }
+            json = preview.ToJsonString();
+        }
+        entry.Output = json;
         await SaveAsync(current, ct);
         return new
         {

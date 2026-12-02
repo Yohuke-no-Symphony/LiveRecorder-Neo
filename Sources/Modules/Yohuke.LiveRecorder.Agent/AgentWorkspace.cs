@@ -174,7 +174,7 @@ internal sealed class AgentWorkspace(string root, string turnId)
         ]
         """)!.AsArray();
 
-    internal async Task<JsonNode> ExecuteAsync(string name, JsonObject args, HttpClient client, CancellationToken ct)
+    internal async Task<JsonNode> ExecuteAsync(string name, JsonObject args, HttpClient client, AgentPlaybackCitations playback, CancellationToken ct)
     {
         if (name == "list_files")
         {
@@ -223,7 +223,7 @@ internal sealed class AgentWorkspace(string root, string turnId)
         await using var stream = File.OpenRead(path);
         var mediaType = AgentArtifact.MediaTypeFor(path) ?? throw new InvalidDataException("Unsupported attachment type.");
         using HttpContent content = mediaType == AgentArtifact.HTML_CONTENT_TYPE
-            ? new ByteArrayContent(await AgentHtmlReport.PrepareAsync(stream, ct))
+            ? new ByteArrayContent(await AgentHtmlReport.PrepareAsync(stream, ct, playback))
             : new StreamContent(stream);
         content.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
         using var response = await client.PostAsync("artifacts?name=" + Uri.EscapeDataString(Path.GetFileName(path)), content, ct);
