@@ -12,8 +12,11 @@
         <AgentHtmlPreview v-else-if="item.kind === 'report'" :id="reportElementId(turn.id, item.file.id)"
                           :file="item.file" source="conversation" :source-id="conversationId"/>
         <AgentQuestion v-else-if="item.kind === 'guidance'" :text="item.text" :mentions="item.mentions" :label="t('agentChat.guidance')"/>
-        <AgentToolCall v-else :activity="item.activity" :active="active" :busy="busy"
-                       @approve="allowed => emit('approve', item.activity.id, allowed)"/>
+        <AgentActivityGroup v-else :items="item.items" :active="active" :initially-open="openTools[item.key]">
+          <AgentToolCall v-for="entry in item.items" :key="entry.key" v-model:open="openTools[entry.key]"
+                         :activity="entry.activity" :active="active" :busy="busy"
+                         @approve="allowed => emit('approve', entry.activity.id, allowed)"/>
+        </AgentActivityGroup>
       </template>
       <p v-if="turn.compactionCount" class="agent-event"><v-icon size="17" icon="mdi-text-box-check-outline"/>{{ t('agentChat.compacted') }}</p>
       <div v-if="attachments.length" class="agent-attachments">
@@ -41,12 +44,14 @@
 
 <script setup lang="ts">
 import AgentQuestion from './AgentQuestion.vue'
-import {computed} from 'vue'
+import {computed, reactive} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {AgentAPI} from '@/apis/AgentAPI'
 import type {AgentArtifact, AgentBranchMode, AgentTurn} from '@/models/agentChat'
 import type {OperationsAiTurn} from '@/models/operationsAi'
+import AgentActivityGroup from './AgentActivityGroup.vue'
 import AgentHtmlPreview from './AgentHtmlPreview.vue'
+import {groupAgentActivities} from './agentActivityGroups'
 import {focusReport, isHtmlReport, reportElementId, reportTimeline} from './agentReports'
 import {agentTurnActive} from '@/models/agentChat'
 import AgentMarkdown from './AgentMarkdown.vue'
@@ -73,7 +78,12 @@ const legacy = computed(() =>
   catch { /* Retain the saved question and answer when the legacy payload is unavailable. */ }
 })
 const status = (value: string) => te('agentChat.states.' + value) ? t('agentChat.states.' + value) : value
-const timeline = computed(() => reportTimeline(agentTimeline(props.turn), props.files, !agentTurnActive(props.turn.state)))
+const openTools = reactive<Record<string, boolean>>({})
+const timeline = computed(() =>
+{
+  const items = reportTimeline(agentTimeline(props.turn), props.files, !agentTurnActive(props.turn.state))
+  return groupAgentActivities(items)
+})
 const attachments = computed(() => props.files.filter(file => !isHtmlReport(file)))
 function openFile(file: AgentArtifact)
 {

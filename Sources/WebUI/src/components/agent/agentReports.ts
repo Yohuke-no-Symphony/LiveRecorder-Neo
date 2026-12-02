@@ -3,7 +3,7 @@ import {markdownTokens, parseMarkdown, type MarkdownBlock} from './agentMarkdown
 import type {TimelineItem} from './agentTimeline'
 
 type ReportFile = Pick<AgentArtifact, 'id' | 'name' | 'contentType'>
-type ReportItem<A, F> = Exclude<TimelineItem<A>, {kind:'text'}>
+export type ReportItem<A, F> = Exclude<TimelineItem<A>, {kind:'text'}>
   | {kind:'markdown'; key:string; block:MarkdownBlock} | {kind:'report'; key:string; file:F}
 
 export const isHtmlReport = (file: ReportFile) => file.contentType.split(';', 1)[0]?.trim().toLowerCase() === 'text/html'

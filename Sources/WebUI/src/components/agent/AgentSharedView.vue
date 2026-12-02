@@ -15,7 +15,11 @@
           <AgentQuestion :text="turn.question" :mentions="turn.mentions"/>
           <template v-for="part in timeline" :key="part.key">
             <AgentQuestion v-if="part.kind === 'guidance'" :text="part.text" :mentions="part.mentions" :label="t('agentChat.guidance')"/>
-            <p v-else-if="part.kind === 'activity'" class="muted"><v-icon icon="mdi-tools" size="16"/> {{ activityLabel(part.activity) }}</p>
+            <AgentActivityGroup v-else-if="part.kind === 'activityGroup'" :items="part.items">
+              <p v-for="entry in part.items" :key="entry.key" class="muted shared-activity">
+                <v-icon :icon="agentToolIcon(entry.activity.name)" size="16"/> {{ activityLabel(entry.activity) }}
+              </p>
+            </AgentActivityGroup>
             <AgentHtmlPreview v-else-if="part.kind === 'report'" :id="reportElementId(turn.id, part.file.id)"
                               :file="part.file" source="share" :source-id="token"/>
             <AgentMarkdown v-else :block="part.block" :files="linkedFiles"
@@ -50,6 +54,8 @@ import type {AgentConversation, AgentSharePage, AgentSharedTurn} from '@/models/
 import ContentCard from '@/components/common/ContentCard.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import ContentLoading from '@/components/common/ContentLoading.vue'
+import AgentActivityGroup from './AgentActivityGroup.vue'
+import {agentToolIcon, groupAgentActivities} from './agentActivityGroups'
 import AgentHtmlPreview from './AgentHtmlPreview.vue'
 import {focusReport, isHtmlReport, reportElementId, reportTimeline} from './agentReports'
 import AgentMarkdown from './AgentMarkdown.vue'
@@ -70,7 +76,7 @@ const sharedTurns = computed(() => {
     const files = turn.artifactIds.map(id => byId.get(id)).filter(file => file !== undefined)
     const linkedFiles = files.filter(file => isHtmlReport(file) || file.contentType === 'image/png')
     return {turn, linkedFiles, attachments:files.filter(file => !isHtmlReport(file)),
-      timeline:reportTimeline(agentTimeline(turn), linkedFiles, true)}
+      timeline:groupAgentActivities(reportTimeline(agentTimeline(turn), linkedFiles, true))}
   })
 })
 const controller = new AbortController()
@@ -142,6 +148,7 @@ onScopeDispose(() => controller.abort())
 .shared-page { display: grid; min-width: 0; gap: var(--ui-layout-gap); }
 .shared-page > button { justify-self: center; }
 article { display:grid; min-width: 0; gap:8px; }
+.shared-activity { margin:0; font-size:.85rem; overflow-wrap:anywhere; color:rgba(var(--v-theme-on-surface),.67); }
 .shared-file { display:grid; max-width:100%; justify-self:start; justify-items:start; gap:4px; overflow-wrap:anywhere; }
 .shared-file a { color:inherit; }
 .shared-image { display:block; max-width:100%; padding:0; border:0; background:transparent; cursor:zoom-in; }

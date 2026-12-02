@@ -1,8 +1,8 @@
 <template>
   <div class="tool-call">
-    <details :open="activity.state === 'AwaitingApproval' || undefined">
+    <details :open="open || activity.state === 'AwaitingApproval'" @toggle.self="rememberOpen">
       <summary>
-        <v-icon :icon="icon" size="17"/>
+        <v-icon :icon="agentToolIcon(activity.name)" size="17"/>
         <span :class="{'agent-working-text':active && activity.state === 'Running'}">{{ label }}</span>
         <span v-if="path" class="tool-filename">{{ path }}</span>
         <span v-if="activity.state !== 'Completed'">{{ t('agentChat.states.' + activity.state) }}</span>
@@ -26,24 +26,23 @@
 import {computed} from 'vue'
 import {useI18n} from 'vue-i18n'
 import type {AgentActivity} from '@/models/agentChat'
+import {agentToolIcon} from './agentActivityGroups'
 const props = defineProps<{activity:AgentActivity; active:boolean; busy:boolean}>()
+const open = defineModel<boolean>('open', {default:false})
 const emit = defineEmits<{approve:[allowed:boolean]}>()
 const {t,te} = useI18n()
 const label = computed(() => {
   const key = 'agentChat.tools.' + props.activity.name
   return te(key) ? t(key) : props.activity.name.replaceAll('_',' ')
 })
-const icon = computed(() => {
-  if (props.activity.name === 'run_python') { return 'mdi-console' }
-  if (props.activity.name === 'write_file' || props.activity.name.startsWith('create_')) { return 'mdi-pencil-outline' }
-  if (props.activity.name === 'publish_file') { return 'mdi-file-export-outline' }
-  if (props.activity.name === 'search_audience') { return 'mdi-account-search-outline' }
-  return props.activity.name.startsWith('list_') ? 'mdi-folder-outline' : 'mdi-book-open-page-variant-outline'
-})
 const path = computed(() => {
   try { const value = JSON.parse(props.activity.arguments ?? '{}').path; return typeof value === 'string' ? value : '' }
   catch { return '' }
 })
+function rememberOpen(event: Event)
+{
+  if (props.activity.state !== 'AwaitingApproval') { open.value = (event.currentTarget as HTMLDetailsElement).open }
+}
 function formatted(text:string):string
 {
   try { return JSON.stringify(JSON.parse(text),null,2) } catch { return text }
@@ -51,13 +50,13 @@ function formatted(text:string):string
 </script>
 
 <style scoped>
-.tool-call { min-width:0; color:rgba(var(--v-theme-on-surface),.67); font-size:.85rem; }
+.tool-call { min-width:0; overflow-wrap:anywhere; color:rgba(var(--v-theme-on-surface),.67); font-size:.85rem; }
 .tool-call summary { display:flex; gap:7px; align-items:center; flex-wrap:wrap; cursor:pointer; list-style:none; width:fit-content; max-width:100%; }
 .tool-call summary::-webkit-details-marker { display:none; }
 .tool-filename { color:rgba(var(--v-theme-on-surface),.58); overflow-wrap:anywhere; }
 .tool-chevron { opacity:0; }
-summary:is(:hover,:focus-visible) .tool-chevron, details[open] .tool-chevron { opacity:.8; }
-details[open] .tool-chevron { transform:rotate(90deg); }
+summary:is(:hover,:focus-visible) > .tool-chevron, details[open] > summary > .tool-chevron { opacity:.8; }
+details[open] > summary > .tool-chevron { transform:rotate(90deg); }
 .tool-detail { margin:7px 0 4px 7px; padding:4px 12px; border-left:1px solid rgba(var(--v-theme-on-surface),.18); }
 .tool-detail h4 { margin-top:6px; font-size:.77rem; }
 .tool-detail pre { overflow:auto; max-height:18rem; white-space:pre-wrap; overflow-wrap:anywhere; color:rgb(var(--v-theme-on-surface)); }

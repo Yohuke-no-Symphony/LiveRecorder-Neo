@@ -11,6 +11,13 @@ export const agentChatZh = {
   defaultModel: "默认模型",
   availableModels: "可选模型（回车添加）",
   compacted: "上下文已自动压缩",
+  activityGroup: {
+    running: '正在{tool}', count: '{count} 项', failed: '{count} 项失败', separator: '、',
+    categories: {
+      readData: '读取数据', readFiles: '读取文件', writeFiles: '写入文件', publishFiles: '发布文件',
+      runScripts: '运行脚本', create: '生成内容', other: '调用工具',
+    },
+  },
   operationsPreview: '预览运营报表', openOperationsPage: '打开完整运营报表',
   operationsDenied: '当前账号没有查看此运营报表的权限。', operationsUnavailable: '此报表已删除，或当前账号无权查看。',
   referencedEvent: '引用的弹幕或事件', eventUnavailable: '这条记录已不在当前录像中。', openPlayback: '打开引用的回放',
@@ -73,6 +80,13 @@ export const agentChatEn: MessageSchema<typeof agentChatZh> = {
   defaultModel: "Default model",
   availableModels: "Available models (press Enter to add)",
   compacted: "Context automatically compacted",
+  activityGroup: {
+    running: '{tool} (in progress)', count: '{count} steps', failed: '{count} failed', separator: ', ',
+    categories: {
+      readData: 'Read data', readFiles: 'Read files', writeFiles: 'Write files', publishFiles: 'Publish files',
+      runScripts: 'Run scripts', create: 'Create content', other: 'Use tools',
+    },
+  },
   operationsPreview: 'Preview operations report', openOperationsPage: 'Open full operations report',
   operationsDenied: 'Your account does not have permission to view this operations report.', operationsUnavailable: 'This report has been deleted or is unavailable to your account.',
   referencedEvent: 'Referenced chat or event', eventUnavailable: 'This event is no longer available in this recording.', openPlayback: 'Open referenced playback',
@@ -136,6 +150,13 @@ export const agentChatJa: MessageSchema<typeof agentChatZh> = {
   defaultModel: "既定モデル",
   availableModels: "選択可能なモデル（Enter で追加）",
   compacted: "コンテキストを自動圧縮しました",
+  activityGroup: {
+    running: '{tool}（実行中）', count: '{count} 件', failed: '{count} 件失敗', separator: '、',
+    categories: {
+      readData: 'データの読み取り', readFiles: 'ファイルの読み取り', writeFiles: 'ファイルの書き込み', publishFiles: 'ファイルの公開',
+      runScripts: 'スクリプトの実行', create: 'コンテンツの作成', other: 'ツールの使用',
+    },
+  },
   operationsPreview: '配信運営レポートをプレビュー', openOperationsPage: '配信運営レポートを開く',
   operationsDenied: 'このアカウントには配信運営レポートを閲覧する権限がありません。', operationsUnavailable: 'このレポートは削除されたか、このアカウントでは閲覧できません。',
   referencedEvent: '引用されたコメント・イベント', eventUnavailable: 'このイベントは現在の録画にはありません。', openPlayback: '引用された録画を開く',
