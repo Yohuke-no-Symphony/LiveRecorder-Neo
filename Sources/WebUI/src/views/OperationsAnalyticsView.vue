@@ -24,7 +24,8 @@
         <v-tab :id="historyPanelId + '-user'" value="user" :aria-controls="historyPanelId">{{ t('operationsAnalytics.types.user') }}</v-tab>
       </v-tabs>
       <div :id="historyPanelId" role="tabpanel" :aria-labelledby="historyPanelId + '-' + historyType">
-        <OperationsHistoryList :key="historyType" :report-type="historyType" :room-identity="roomIdentity" @open="openHistory"/>
+        <OperationsHistoryList :key="historyType" :report-type="historyType" :initial-state="historyStates[historyType]"
+                               :room-identity="roomIdentity" @update:state="(state, type) => historyStates[type] = state" @open="openHistory"/>
       </div>
     </template>
 
@@ -98,6 +99,7 @@ import OperationsReportProgressDialog from '@/components/operationsAnalytics/Ope
 import OperationsRoomReport from '@/components/operationsAnalytics/OperationsRoomReport.vue'
 import OperationsUserLookup from '@/components/operationsAnalytics/OperationsUserLookup.vue'
 import OperationsUserReport from '@/components/operationsAnalytics/OperationsUserReport.vue'
+import { initialHistoryState } from '@/components/operationsAnalytics/operationsHistoryState'
 import type { OperationsRoomIdentity } from '@/components/operationsAnalytics/reportDisplay'
 
 const { t } = useI18n()
@@ -123,6 +125,7 @@ const progressLabel = computed(() => t('operationsAnalytics.progress.details'))
 const submittedScope = shallowRef<OperationsAnalyticsQuery>()
 const currentScope = computed(() => status.value?.query ?? report.value?.query ?? submittedScope.value)
 const historyPanelId = useId()
+const historyStates = { room: initialHistoryState(), user: initialHistoryState() }
 const historyType = computed<OperationsAnalyticsReportType>(() => route.query.type === 'user' ? 'user' : 'room')
 const reportType = computed<OperationsAnalyticsReportType>(() =>
   currentScope.value ? (currentScope.value.uid ? 'user' : 'room') : historyType.value)

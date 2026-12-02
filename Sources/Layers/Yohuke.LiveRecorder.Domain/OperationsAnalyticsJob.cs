@@ -31,6 +31,7 @@ public sealed class OperationsAnalyticsJob : Entity
     public string? OwnerId { get; set; }
     public string? OwnerName { get; set; }
     public OperationsAnalyticsQuery? ReportQuery { get; set; }
+    public string? ReportUserName { get; set; }
     public OperationsAnalyticsRoom[] ReportRooms { get; set; } = [];
     public string? ReportTimeZone { get; set; }
     public DateTime? ReportFromUtc { get; set; }

@@ -194,9 +194,17 @@ public sealed class OperationsAnalyticsExecutionService
         var published = indexes.IndexPath(job);
         var candidate = File.Exists(staged) ? staged : published;
         var coverage = job.ReportCoverage;
+        string? reportUserName = null;
         if (job.Kind == OperationsAnalyticsAssignment.BUILD_REPORT)
         {
-            coverage = await ValidateReportAsync(candidate, await reports.ReadInputAsync(job, cancellationToken), upload, cancellationToken);
+            var input = await reports.ReadInputAsync(job, cancellationToken);
+            var report = await ValidateReportAsync(candidate, input, upload, cancellationToken);
+            coverage = report.Coverage;
+            if (report.Subject is { } subject)
+            {
+                var names = await reports.ResolveUserNamesAsync(job, [subject], cancellationToken, input);
+                reportUserName = names.GetValueOrDefault(subject.Detail.Uid);
+            }
         }
         else
         {
@@ -220,7 +228,7 @@ public sealed class OperationsAnalyticsExecutionService
                 .Set(value => value.LeaseUntilUtc, null).Set(value => value.LastProgressAtUtc, now)
                 .Set(value => value.FinishedAtUtc, now).Set(value => value.Progress, 1)
                 .Set(value => value.IndexLength, upload.Length).Set(value => value.IndexSha256, upload.Sha256)
-                .Set(value => value.ReportCoverage, coverage),
+                .Set(value => value.ReportCoverage, coverage).Set(value => value.ReportUserName, reportUserName),
             cancellationToken: cancellationToken);
         if (result.MatchedCount == 0)
         {
@@ -323,8 +331,8 @@ public sealed class OperationsAnalyticsExecutionService
         await ValidateHashAsync(stream, upload.Sha256, cancellationToken);
     }
 
-    private static async Task<OperationsAnalyticsCoverage> ValidateReportAsync(string path, OperationsAnalyticsReportInput input,
-        OperationsAnalyticsIndexUpload upload, CancellationToken cancellationToken)
+    private static async Task<(OperationsAnalyticsCoverage Coverage, OperationsAnalyticsUserArtifact? Subject)> ValidateReportAsync(
+        string path, OperationsAnalyticsReportInput input, OperationsAnalyticsIndexUpload upload, CancellationToken cancellationToken)
     {
         await using (var stream = OpenSource(path, upload.Length))
         {
@@ -333,11 +341,11 @@ public sealed class OperationsAnalyticsExecutionService
         try
         {
             var report = await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsReport>(path, "summary.json", cancellationToken);
-            if (report is not null && OperationsAnalyticsReportArtifact.Matches(report, input) &&
-                (input.Query.Uid is not { } uid || await OperationsAnalyticsReportArtifact.MatchesUserAsync(path, uid,
-                    report.Totals?.InteractionUsers, cancellationToken)))
+            if (report is not null && OperationsAnalyticsReportArtifact.Matches(report, input))
             {
-                return report.Coverage;
+                var subject = input.Query.Uid is { } uid ? await OperationsAnalyticsReportArtifact.ReadReportSubjectAsync(
+                    path, uid, report.Totals?.InteractionUsers, cancellationToken) : null;
+                return (report.Coverage, subject);
             }
         }
         catch (Exception error) when (error is InvalidDataException or JsonException)

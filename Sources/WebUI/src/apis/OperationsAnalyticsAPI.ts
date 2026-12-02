@@ -1,6 +1,7 @@
 import { query, request } from './APIBase'
 import type {
-  OperationsAnalyticsCombinations, OperationsAnalyticsHistoryPage, OperationsAnalyticsMultiRoomShares,
+  OperationsAnalyticsCombinations, OperationsAnalyticsHistoryFilterOptionsPage, OperationsAnalyticsHistoryFilters,
+  OperationsAnalyticsHistoryPage, OperationsAnalyticsMultiRoomShares,
   OperationsAnalyticsMultiRoomSharesQuery, OperationsAnalyticsPreset, OperationsAnalyticsPresetRequest,
   OperationsAnalyticsPresets, OperationsAnalyticsQuery, OperationsAnalyticsRankingPage, OperationsAnalyticsRankingQuery,
   OperationsAnalyticsReportStatus, OperationsAnalyticsReportType, OperationsAnalyticsRooms, OperationsAnalyticsUserDetail,
@@ -21,8 +22,10 @@ export const OperationsAnalyticsAPI = {
   removePreset: (id: string, signal?: AbortSignal) => request<void>(presetPath(id), { method: 'DELETE', signal }),
   create: (scope: OperationsAnalyticsQuery, signal?: AbortSignal) =>
     request<OperationsAnalyticsReportStatus>(BASE + '/reports', { method: 'POST', body: JSON.stringify(scope), signal }),
-  history: (page: number, type: OperationsAnalyticsReportType, signal?: AbortSignal) =>
-    request<OperationsAnalyticsHistoryPage>(BASE + '/reports' + query({ page, type }), { signal }),
+  history: (page: number, type: OperationsAnalyticsReportType, signal?: AbortSignal, filters: OperationsAnalyticsHistoryFilters = {}) =>
+    request<OperationsAnalyticsHistoryPage>(BASE + '/reports' + query({ page, type, ...filters }), { signal }),
+  historyFilterOptions: (type: OperationsAnalyticsReportType, q: string, page: number, signal?: AbortSignal) =>
+    request<OperationsAnalyticsHistoryFilterOptionsPage>(BASE + '/reports/filter-options' + query({ type, q, page }), { signal }),
   remove: (id: string, signal?: AbortSignal) => request<void>(reportPath(id), { method: 'DELETE', signal }),
   get: (id: string, signal?: AbortSignal) =>
     request<OperationsAnalyticsReportStatus>(reportPath(id) + query({ snapshot: true }), { signal }),

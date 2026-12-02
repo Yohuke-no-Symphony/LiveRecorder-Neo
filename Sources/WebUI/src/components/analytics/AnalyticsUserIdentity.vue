@@ -1,6 +1,6 @@
 <template>
   <span class="analytics-user-identity">
-    <component :is="asButton ? 'button' : profileUrl ? 'a' : 'span'" :href="profileUrl" :type="asButton ? 'button' : undefined"
+    <component :is="actionTag" :href="profileUrl" :type="actionTag === 'button' ? 'button' : undefined"
                :target="profileUrl ? '_blank' : undefined" :rel="profileUrl ? 'noopener noreferrer' : undefined"
                :title="name" class="analytics-user-action" v-bind="$attrs">
       <EventAvatar :name="name" :sources="avatarSources"/>
@@ -9,7 +9,7 @@
         <span v-if="showUid" class="analytics-user-uid text-caption text-medium-emphasis">UID {{ userId }}</span>
       </span>
     </component>
-    <template v-if="uid">
+    <template v-if="uid && !displayOnly">
       <v-btn ref="copyButton" :icon="copied ? 'mdi-check' : 'mdi-content-copy'" :color="copied ? 'success' : undefined"
              variant="text" size="x-small" type="button" class="analytics-user-copy"
              :aria-label="`${copyLabel} ${uid}`" :title="copyLabel" @click.stop="copyUid"/>
@@ -36,11 +36,12 @@ import {copyText} from '@/utilities/clipboard'
 import {audienceAvatarUrl, audienceProfileUrl, audienceUserId} from '@/utilities/eventAssets'
 
 defineOptions({inheritAttrs: false})
-const props = defineProps<{ userId: string; userName: string; showUid?: boolean; asButton?: boolean }>()
+const props = defineProps<{ userId: string; userName: string; showUid?: boolean; asButton?: boolean; displayOnly?: boolean }>()
 const {t} = useI18n()
 const name = computed(() => props.userName.trim() || t('views.analytics.guest'))
 const uid = computed(() => audienceUserId(props.userId))
-const profileUrl = computed(() => props.asButton ? undefined : audienceProfileUrl(props.userId))
+const profileUrl = computed(() => props.displayOnly || props.asButton ? undefined : audienceProfileUrl(props.userId))
+const actionTag = computed(() => !props.displayOnly && props.asButton ? 'button' : profileUrl.value ? 'a' : 'span')
 const avatarSources = computed(() => {
   const avatar = audienceAvatarUrl(props.userId)
   return avatar ? [avatar] : []

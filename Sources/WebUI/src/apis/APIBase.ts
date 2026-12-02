@@ -103,12 +103,19 @@ export function remove<T = void>(path: string): Promise<T>
   return request<T>(path, { method: 'DELETE' })
 }
 
-export function query(values: Record<string, string | number | boolean | undefined | null>): string
+export function query(values: Record<string, string | number | boolean | readonly string[] | undefined | null>): string
 {
   const parameters = new URLSearchParams()
   for (const [key, value] of Object.entries(values))
   {
-    if (value !== undefined && value !== null && value !== '')
+    if (Array.isArray(value))
+    {
+      for (const item of value)
+      {
+        parameters.append(key, item)
+      }
+    }
+    else if (value !== undefined && value !== null && value !== '')
     {
       parameters.set(key, String(value))
     }

@@ -27,12 +27,7 @@
         </span>
       </template>
     </v-autocomplete>
-    <div class="form-row">
-      <v-date-input v-model="start" :label="t('operationsAnalytics.startDate')" :max="end ?? undefined" :disabled="disabled"
-                    variant="outlined" density="compact" prepend-icon="" prepend-inner-icon="mdi-calendar" hide-details/>
-      <v-date-input v-model="end" :label="t('operationsAnalytics.endDate')" :min="start ?? undefined" :disabled="disabled"
-                    variant="outlined" density="compact" prepend-icon="" prepend-inner-icon="mdi-calendar" hide-details/>
-    </div>
+    <OperationsDateRangeFields v-model:start-date="startDate" v-model:end-date="endDate" :disabled="disabled"/>
     <v-alert v-if="catalogError" type="error" role="alert">
       {{ catalogError }}
       <v-btn type="button" variant="text" size="small" @click="$emit('retry')">{{ t('core.errors.retry') }}</v-btn>
@@ -46,6 +41,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { OperationsAnalyticsRooms } from '@/models/operationsAnalytics'
 import { formatNumber } from '@/utilities/format'
+import OperationsDateRangeFields from './OperationsDateRangeFields.vue'
 import OperationsRoomBadge from './OperationsRoomBadge.vue'
 import type { OperationsRoomIdentity } from './reportDisplay'
 
@@ -68,8 +64,6 @@ const roomOptions = computed(() => (props.catalog?.rooms ?? []).map(room => ({
 })))
 const selected = computed(() => new Set(roomIds.value))
 const allSelected = computed(() => roomOptions.value.length > 0 && roomOptions.value.every(room => selected.value.has(room.id)))
-const start = computed({ get: () => calendarDate(startDate.value), set: value => { startDate.value = dateOnly(value) } })
-const end = computed({ get: () => calendarDate(endDate.value), set: value => { endDate.value = dateOnly(value) } })
 
 function toggleAll(): void
 {
@@ -83,17 +77,6 @@ function selectionRoom(room: OperationsRoomIdentity | string): OperationsRoomIde
     : room
 }
 
-function calendarDate(value: string): Date | null
-{
-  const date = new Date(value + 'T00:00:00')
-  return Number.isNaN(date.getTime()) ? null : date
-}
-
-function dateOnly(date: Date | null): string
-{
-  return date instanceof Date && !Number.isNaN(date.getTime())
-    ? [String(date.getFullYear()).padStart(4, '0'), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-') : ''
-}
 </script>
 
 <style scoped>

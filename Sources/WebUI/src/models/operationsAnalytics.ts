@@ -248,6 +248,7 @@ export interface OperationsAnalyticsHistoryItem
   id: string
   title: string
   query: OperationsAnalyticsQuery
+  userName?: string | null
   rooms: OperationsAnalyticsRoom[]
   timeZone: string
   createdAtUtc: string
@@ -262,6 +263,31 @@ export interface OperationsAnalyticsHistoryPage
   page: number
   pageSize: number
   total: number
+}
+
+export type OperationsAnalyticsHistoryStatus = 'InProgress' | 'Completed' | 'Partial' | 'Empty' | 'Failed' | 'Stale'
+
+export interface OperationsAnalyticsHistoryFilters
+{
+  roomIds?: string[]
+  uids?: string[]
+  startDate?: string
+  endDate?: string
+  status?: OperationsAnalyticsHistoryStatus
+}
+
+export interface OperationsAnalyticsHistoryFilterOption
+{
+  id: string
+  name?: string | null
+  avatarUrl?: string | null
+}
+
+export interface OperationsAnalyticsHistoryFilterOptionsPage
+{
+  items: OperationsAnalyticsHistoryFilterOption[]
+  page: number
+  hasMore: boolean
 }
 
 export interface OperationsAnalyticsCombination

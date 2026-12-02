@@ -32,9 +32,15 @@ public sealed class OperationsAnalyticsAiEvidenceTests
                 var users = new[] { new OperationsAnalyticsUserArtifact { Detail = new() { Uid = "298" } } };
                 await JsonSerializer.SerializeAsync(entry, users, WorkerProtocol.JsonOptions);
             }
-            Assert.False(await OperationsAnalyticsReportArtifact.MatchesUserAsync(path, "42", 1, CancellationToken.None));
-            Assert.False(await OperationsAnalyticsReportArtifact.MatchesUserAsync(path, "42", 0, CancellationToken.None));
-            Assert.True(await OperationsAnalyticsReportArtifact.MatchesUserAsync(path, "298", 1, CancellationToken.None));
+            await Assert.ThrowsAsync<InvalidDataException>(() => OperationsAnalyticsReportArtifact.ReadReportSubjectAsync(path, "42", 1, CancellationToken.None));
+            await Assert.ThrowsAsync<InvalidDataException>(() => OperationsAnalyticsReportArtifact.ReadReportSubjectAsync(path, "42", 0, CancellationToken.None));
+            var subject = await OperationsAnalyticsReportArtifact.ReadReportSubjectAsync(path, "298", 1, CancellationToken.None);
+            Assert.Equal("298", subject?.Detail.Uid);
+            using (var archive = ZipFile.Open(path, ZipArchiveMode.Update))
+            {
+                archive.GetEntry("users/2a.json")!.Delete();
+            }
+            Assert.Null(await OperationsAnalyticsReportArtifact.ReadReportSubjectAsync(path, "42", 0, CancellationToken.None));
         }
         finally
         {

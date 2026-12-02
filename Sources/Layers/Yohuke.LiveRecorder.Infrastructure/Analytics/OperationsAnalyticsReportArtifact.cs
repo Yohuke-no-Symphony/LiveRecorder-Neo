@@ -33,22 +33,26 @@ internal static class OperationsAnalyticsReportArtifact
         return users.ToArray();
     }
 
-    internal static async Task<bool> MatchesUserAsync(string path, string uid, long? count, CancellationToken cancellationToken)
+    internal static async Task<OperationsAnalyticsUserArtifact?> ReadReportSubjectAsync(string path, string uid, long? count,
+        CancellationToken cancellationToken)
     {
         await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 65536, true);
         using var archive = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true);
         var entries = archive.Entries.Where(entry => entry.FullName.StartsWith("users/", StringComparison.Ordinal)).Take(2).ToArray();
-        if (count == 0)
+        if (count == 0 && entries.Length == 0)
         {
-            return entries.Length == 0;
+            return null;
         }
-        if (count != 1 || entries.Length != 1 || !long.TryParse(uid, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ||
-            entries[0].FullName != UserEntryName(value % USER_BUCKETS))
+        if (count == 1 && entries.Length == 1 && long.TryParse(uid, NumberStyles.None, CultureInfo.InvariantCulture, out var value) &&
+            entries[0].FullName == UserEntryName(value % USER_BUCKETS))
         {
-            return false;
+            var users = await ReadEntryAsync<OperationsAnalyticsUserArtifact[]>(archive, entries[0].FullName, cancellationToken);
+            if (users is [{ Detail.Uid: var storedUid }] && storedUid == uid)
+            {
+                return users[0];
+            }
         }
-        var users = await ReadEntryAsync<OperationsAnalyticsUserArtifact[]>(archive, entries[0].FullName, cancellationToken);
-        return users is [{ Detail.Uid: var storedUid }] && storedUid == uid;
+        throw new InvalidDataException("The user shard does not match the report subject.");
     }
 
     private static string UserEntryName(long bucket) => "users/" + bucket.ToString("x2", CultureInfo.InvariantCulture) + ".json";

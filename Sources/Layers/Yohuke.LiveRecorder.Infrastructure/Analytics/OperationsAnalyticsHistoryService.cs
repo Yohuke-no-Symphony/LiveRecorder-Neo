@@ -17,7 +17,6 @@ namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 public sealed class OperationsAnalyticsHistoryService
 {
     internal const string DELETED_STATE = "Deleted";
-    private const int PAGE_SIZE = 24;
     private readonly IMongoContext context;
     private readonly OperationsAnalyticsIndexStore indexes;
     private readonly IAppPaths paths;
@@ -36,36 +35,26 @@ public sealed class OperationsAnalyticsHistoryService
     private IMongoCollection<AiAnalysisJob> AiJobs => context.Collection<AiAnalysisJob>("ai_analysis_jobs");
 
     /// <summary>按创建时间分页读取当前账号创建的报表。</summary>
-    public async Task<OperationsAnalyticsHistoryPage> ListAsync(string ownerId, int page, CancellationToken cancellationToken,
-        string? type = null, DateTime? asOfUtc = null)
-    {
-        var offset = ((long)page - 1) * PAGE_SIZE;
-        if (page < 1 || offset > int.MaxValue)
-        {
-            throw new InfrastructureException(MessageCode.REQUEST_INVALID);
-        }
+    public Task<OperationsAnalyticsHistoryPage> ListAsync(string ownerId, int page, CancellationToken cancellationToken,
+        string? type = null, DateTime? asOfUtc = null) =>
+        ListAsync(ownerId, new OperationsAnalyticsHistoryQuery { Page = page, Type = type }, cancellationToken, asOfUtc);
 
-        var filter = Owned(ownerId) & Builders<OperationsAnalyticsJob>.Filter.Where(job => job.State != DELETED_STATE && job.ReportQuery != null);
-        if (asOfUtc is { } cutoff)
-        {
-            filter &= Builders<OperationsAnalyticsJob>.Filter.Lte(job => job.CreatedAtUtc, cutoff);
-        }
-        filter = type switch
-        {
-            null => filter,
-            "room" => filter & Builders<OperationsAnalyticsJob>.Filter.Eq(job => job.ReportQuery!.Uid, null),
-            "user" => filter & Builders<OperationsAnalyticsJob>.Filter.Ne(job => job.ReportQuery!.Uid, null),
-            _ => throw new InfrastructureException(MessageCode.REQUEST_INVALID)
-        };
+    /// <summary>在分页前按报表的保存范围、身份和状态筛选账号历史。</summary>
+    public async Task<OperationsAnalyticsHistoryPage> ListAsync(string ownerId, OperationsAnalyticsHistoryQuery query,
+        CancellationToken cancellationToken, DateTime? asOfUtc = null)
+    {
+        var page = query.Page ?? 1;
+        var offset = OperationsAnalyticsHistoryFilters.Offset(page);
+        var filter = OperationsAnalyticsHistoryFilters.Build(ownerId, query, asOfUtc);
         var jobsTask = Jobs.Find(filter).SortByDescending(job => job.CreatedAtUtc).ThenByDescending(job => job.Id)
-            .Skip((int)offset).Limit(PAGE_SIZE).ToListAsync(cancellationToken);
+            .Skip(offset).Limit(OperationsAnalyticsHistoryFilters.PAGE_SIZE).ToListAsync(cancellationToken);
         var countTask = Jobs.CountDocumentsAsync(filter, cancellationToken: cancellationToken);
         await Task.WhenAll(jobsTask, countTask);
         var jobs = await jobsTask;
         var total = await countTask;
         if (jobs.Count == 0)
         {
-            return new([], page, PAGE_SIZE, total);
+            return new([], page, OperationsAnalyticsHistoryFilters.PAGE_SIZE, total);
         }
 
         var terminalIds = jobs.Where(job => IsTerminal(job.State)).Select(job => job.Id).ToArray();
@@ -80,9 +69,14 @@ public sealed class OperationsAnalyticsHistoryService
                 ? room with { AvatarUrl = avatar } : room).ToArray(),
             job.ReportTimeZone ?? "UTC", job.CreatedAtUtc, job.FinishedAtUtc,
             job.State == "Completed" ? OperationsAnalyticsReportService.PublishedStatus(job.ReportCoverage) : job.State,
-            IsTerminal(job.State) && !busy.Contains(job.Id))).ToArray();
-        return new(items, page, PAGE_SIZE, total);
+            IsTerminal(job.State) && !busy.Contains(job.Id)) { UserName = job.ReportUserName }).ToArray();
+        return new(items, page, OperationsAnalyticsHistoryFilters.PAGE_SIZE, total);
     }
+
+    /// <summary>按当前账号历史快照中的主播或受众搜索可筛选的身份。</summary>
+    public Task<OperationsAnalyticsHistoryFilterOptionsPage> FilterOptionsAsync(string ownerId, string type, string? search,
+        int page, CancellationToken cancellationToken) =>
+        OperationsAnalyticsHistoryOptions.ReadAsync(Jobs, ownerId, type, search, page, cancellationToken);
 
     /// <summary>删除已结束的报表，并撤销其历史快照和关联 AI 结果。</summary>
     public async Task DeleteAsync(string id, string ownerId, CancellationToken cancellationToken)

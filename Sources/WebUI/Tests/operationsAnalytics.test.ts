@@ -18,12 +18,13 @@ import OperationsArchiveCoverage from '../src/components/operationsAnalytics/Ope
 import OperationsAudience from '../src/components/operationsAnalytics/OperationsAudience.vue'
 import OperationsDataTable from '../src/components/operationsAnalytics/OperationsDataTable.vue'
 import OperationsHistoryList from '../src/components/operationsAnalytics/OperationsHistoryList.vue'
+import OperationsHistoryIdentityPicker from '../src/components/operationsAnalytics/OperationsHistoryIdentityPicker.vue'
 import OperationsReportProgressDialog from '../src/components/operationsAnalytics/OperationsReportProgressDialog.vue'
 import OperationsRoomCombinations from '../src/components/operationsAnalytics/OperationsRoomCombinations.vue'
 import OperationsUserRankings from '../src/components/operationsAnalytics/OperationsUserRankings.vue'
 import OperationsUserReport from '../src/components/operationsAnalytics/OperationsUserReport.vue'
 import OperationsValueFlow from '../src/components/operationsAnalytics/OperationsValueFlow.vue'
-import type { OperationsAnalyticsHistoryItem, OperationsAnalyticsHistoryPage, OperationsAnalyticsMetrics, OperationsAnalyticsRankingPage, OperationsAnalyticsReport,
+import type { OperationsAnalyticsHistoryFilterOptionsPage, OperationsAnalyticsHistoryItem, OperationsAnalyticsHistoryPage, OperationsAnalyticsMetrics, OperationsAnalyticsRankingPage, OperationsAnalyticsReport,
   OperationsAnalyticsReportStatus, OperationsAnalyticsUserDetail, OperationsAnalyticsValueInsights } from '../src/models/operationsAnalytics'
 import { defaultOperationsAnalyticsParameters } from '../src/models/operationsAnalyticsParameters'
 import { PERMISSIONS } from '../src/models/auth'
@@ -31,7 +32,7 @@ import { i18n } from '../src/plugins/i18n'
 import { useAuthStore } from '../src/stores/auth'
 
 const api = vi.hoisted(() => ({ rooms: vi.fn(), create: vi.fn(), get: vi.fn(), combinations: vi.fn(), lookup: vi.fn(),
-  history: vi.fn(), remove: vi.fn(), rankings: vi.fn(), presets: vi.fn(), savePreset: vi.fn(), removePreset: vi.fn() }))
+  history: vi.fn(), historyFilterOptions: vi.fn(), remove: vi.fn(), rankings: vi.fn(), presets: vi.fn(), savePreset: vi.fn(), removePreset: vi.fn() }))
 vi.mock('../src/apis/OperationsAnalyticsAPI', () => ({ OperationsAnalyticsAPI: api }))
 
 const mounted: VueWrapper[] = []
@@ -48,7 +49,7 @@ const dateInput = defineComponent({
 })
 const rooms = defineComponent({
   props: ['modelValue', 'items', 'label', 'multiple', 'itemValue', 'itemTitle'],
-  emits: ['update:modelValue'],
+  emits: ['update:modelValue', 'update:menu', 'update:search'],
   setup: (props, { emit, slots }) => () => h('div', [slots['prepend-item']?.(), h('select', {
     multiple: props.multiple !== undefined, 'aria-label': props.label, onChange: (event: Event) =>
     {
@@ -60,7 +61,7 @@ const rooms = defineComponent({
     const value = item[props.itemValue ?? 'value']
     const selected = Array.isArray(props.modelValue) ? props.modelValue.includes(value) : props.modelValue === value
     return h('option', { value, selected }, item[props.itemTitle ?? 'title'])
-  }))]),
+  })), slots['menu-footer']?.()]),
 })
 const textInput = defineComponent({
   props: ['modelValue', 'label', 'type'], emits: ['update:modelValue'],
@@ -146,6 +147,7 @@ beforeEach(() =>
   vi.resetAllMocks()
   i18n.global.locale.value = 'zh-CN'
   api.history.mockResolvedValue(noHistory)
+  api.historyFilterOptions.mockResolvedValue({ items: [], page: 1, hasMore: false })
   api.presets.mockResolvedValue({ items: [] })
 })
 
@@ -224,19 +226,20 @@ describe('运营分析报表', () =>
     const wrapper = mount(OperationsAnalyticsView, { global: { plugins: [i18n, router], stubs: viewStubs } })
     mounted.push(wrapper)
     await flushPromises()
-    expect(wrapper.find('input[data-calendar-input]').exists()).toBe(false)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
     await wrapper.get('.page-actions button').trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('input[data-calendar-input]').map(field => (field.element as HTMLInputElement).value)).toEqual([scope.startDate, scope.endDate])
-    expect(wrapper.get('button[type="submit"]').attributes()).toHaveProperty('disabled')
-    expect(wrapper.get('button[type="submit"]').attributes('form')).toBe(wrapper.get('form').attributes('id'))
-    const buttonsByText = (text: string) => wrapper.findAll('button').find(element => element.text() === text)!
+    const dialog = wrapper.get('[role="dialog"]')
+    expect(dialog.findAll('input[data-calendar-input]').map(field => (field.element as HTMLInputElement).value)).toEqual([scope.startDate, scope.endDate])
+    expect(dialog.get('button[type="submit"]').attributes()).toHaveProperty('disabled')
+    expect(dialog.get('button[type="submit"]').attributes('form')).toBe(dialog.get('form').attributes('id'))
+    const buttonsByText = (text: string) => dialog.findAll('button').find(element => element.text() === text)!
     await buttonsByText('全选直播间').trigger('click')
-    expect((wrapper.get('select[multiple]').element as HTMLSelectElement).selectedOptions).toHaveLength(7)
+    expect((dialog.get('select[multiple]').element as HTMLSelectElement).selectedOptions).toHaveLength(7)
     await buttonsByText('清空选择').trigger('click')
-    expect((wrapper.get('select[multiple]').element as HTMLSelectElement).selectedOptions).toHaveLength(0)
+    expect((dialog.get('select[multiple]').element as HTMLSelectElement).selectedOptions).toHaveLength(0)
     await buttonsByText('全选直播间').trigger('click')
-    await wrapper.get('form').trigger('submit')
+    await dialog.get('form').trigger('submit')
     await flushPromises()
     expect(api.create).toHaveBeenCalledWith({ ...scope, roomIds: catalog.map(room => room.id), parameters }, expect.any(AbortSignal))
     expect(router.currentRoute.value.query.report).toBe('new-report')
@@ -299,19 +302,20 @@ describe('运营分析报表', () =>
     mounted.push(wrapper)
     await flushPromises()
 
-    expect(api.history).toHaveBeenCalledExactlyOnceWith(1, 'user', expect.any(AbortSignal))
+    expect(api.history).toHaveBeenCalledExactlyOnceWith(1, 'user', expect.any(AbortSignal), {})
     await wrapper.get('.page-actions button').trigger('click')
     await flushPromises()
-    const roomField = wrapper.get<HTMLSelectElement>('select[multiple]')
+    const dialog = wrapper.get('[role="dialog"]')
+    const roomField = dialog.get<HTMLSelectElement>('select[multiple]')
     expect([...roomField.element.selectedOptions].map(option => option.value)).toEqual(['1', '2'])
-    expect(wrapper.find('select[aria-label="个人预设"]').exists()).toBe(false)
-    const uidField = wrapper.get('input[aria-label="B 站 UID"]')
+    expect(dialog.find('select[aria-label="个人预设"]').exists()).toBe(false)
+    const uidField = dialog.get('input[aria-label="B 站 UID"]')
     await uidField.setValue('9223372036854775808')
-    await wrapper.get('form').trigger('submit')
+    await dialog.get('form').trigger('submit')
     expect(api.create).not.toHaveBeenCalled()
     await uidField.setValue(uid)
     await roomField.setValue(['2'])
-    await wrapper.get('form').trigger('submit')
+    await dialog.get('form').trigger('submit')
     await flushPromises()
     expect(api.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...scope, roomIds: ['2'], uid }), expect.any(AbortSignal))
     expect(router.currentRoute.value.query).toMatchObject({ report: 'new-user', type: 'user' })
@@ -395,10 +399,11 @@ describe('运营分析报表', () =>
     await flushPromises()
     await wrapper.get('.page-actions button').trigger('click')
     await flushPromises()
-    const fieldValue = (label: string) => (wrapper.get('input[aria-label="' + label + '"]').element as HTMLInputElement).value
-    const click = (label: string) => wrapper.findAll('button').find(item => item.text() === label)!.trigger('click')
-    await wrapper.get('input[aria-label="开始日期"]').setValue('2026-11-26')
-    await wrapper.get('select[aria-label="个人预设"]').setValue(preset.id)
+    const dialog = wrapper.get('[role="dialog"]')
+    const fieldValue = (label: string) => (dialog.get('input[aria-label="' + label + '"]').element as HTMLInputElement).value
+    const click = (label: string) => dialog.findAll('button').find(item => item.text() === label)!.trigger('click')
+    await dialog.get('input[aria-label="开始日期"]').setValue('2026-11-26')
+    await dialog.get('select[aria-label="个人预设"]').setValue(preset.id)
     expect(fieldValue('开始日期')).toBe('2026-11-26')
     expect(fieldValue('运营日起点')).toBe('07:30')
     await click('套用上次')
@@ -407,13 +412,14 @@ describe('运营分析报表', () =>
     expect(fieldValue('运营日起点')).toBe('03:00')
     expect(fieldValue('短时跨房窗口（分钟）')).toBe('15')
     await click('保存新预设')
-    await wrapper.get('input[aria-label="预设名称"]').setValue('夜班')
-    await wrapper.findAll('form').at(-1)!.trigger('submit')
+    const presetDialog = wrapper.findAll('[role="dialog"]').find(item => item.find('input[aria-label="预设名称"]').exists())!
+    await presetDialog.get('input[aria-label="预设名称"]').setValue('夜班')
+    await presetDialog.get('form').trigger('submit')
     await flushPromises()
     expect(api.savePreset).toHaveBeenCalledExactlyOnceWith({
       name: '夜班', roomIds: ['2'], parameters: lastUsed.parameters,
     }, undefined, expect.any(AbortSignal))
-    await wrapper.get('form').trigger('submit')
+    await dialog.get('form').trigger('submit')
     await flushPromises()
     expect(api.create).toHaveBeenCalledExactlyOnceWith(lastUsed, expect.any(AbortSignal))
     expect(wrapper.text()).toContain('生成失败，请重试')
@@ -577,14 +583,139 @@ describe('运营分析报表', () =>
     expect(wrapper.get('.history-entry-open').text()).toContain('月光电台')
   })
 
-  it('确认后删除历史快照并刷新列表', async () =>
+  it('用报告期昵称和头像打开个人报告，头像不可用时显示昵称首字', async () =>
   {
-    api.history.mockResolvedValueOnce({ ...noHistory, items: [historyItem], total: 1 })
+    const uid = '9223372036854775807'
+    const item = { ...historyItem, query: { ...scope, uid }, userName: '星河听众' }
+    api.history.mockResolvedValue({ ...noHistory, total: 2, items: [
+      item, { ...item, id: 'unknown', query: { ...scope, uid: '42' }, userName: null },
+    ] })
+    const wrapper = mount(OperationsHistoryList, { props: { reportType: 'user', roomIdentity: id => ({ name: id }) },
+      global: { plugins: [i18n], stubs: viewStubs } })
+    mounted.push(wrapper)
+    await flushPromises()
+    const [named, unknown] = wrapper.findAll('.history-entry-open')
+    expect(named!.text()).toContain('星河听众')
+    expect(named!.text()).not.toContain(uid)
+    expect(named!.find('a, button').exists()).toBe(false)
+    const avatar = named!.get('.event-avatar img')
+    expect(avatar.attributes('src')).toContain('/api/audience/' + uid + '/avatar')
+    await avatar.trigger('error')
+    expect(named!.get('.event-avatar').text()).toBe('星')
+    expect(unknown!.text()).toContain('昵称未知')
+    await named!.trigger('click')
+    await unknown!.trigger('click')
+    expect(wrapper.emitted('open')).toEqual([[item.id], ['unknown']])
+  })
+
+  it('按标签页恢复已应用的条件和页码，从历史详情返回后可以清空', async () =>
+  {
+    const pagination = defineComponent({ props: ['modelValue'], emits: ['update:modelValue'],
+      setup: (props, { emit }) => () => h('button', { onClick: () => emit('update:modelValue', props.modelValue + 1) }, '下一页') })
+    api.history.mockImplementation(async (page, type) => type === 'room'
+      ? { items: [historyItem], total: 25, pageSize: 24, page } : noHistory)
+    api.rooms.mockResolvedValue({ rooms: historyItem.rooms, archivedRoomIds: [], timeZone: 'Asia/Shanghai' })
+    api.get.mockResolvedValue({ ...status(historyItem.id, 'Empty'), query: scope })
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/operations-analytics', component: container }] })
+    await router.push('/operations-analytics')
+    const wrapper = mount(OperationsAnalyticsView, { global: { plugins: [i18n, router], stubs: { ...viewStubs, VPagination: pagination } } })
+    mounted.push(wrapper)
+    await flushPromises()
+    const form = () => wrapper.get('form.history-filters')
+    const filters = { startDate: scope.startDate, status: 'Partial' }
+    await form().get('input[aria-label="分析开始日期"]').setValue(scope.startDate)
+    await form().get('select[aria-label="报表状态"]').setValue('Partial')
+    await form().trigger('submit')
+    await flushPromises()
+    expect(api.history).toHaveBeenLastCalledWith(1, 'room', expect.any(AbortSignal), filters)
+    await wrapper.getComponent(pagination).get('button').trigger('click')
+    await flushPromises()
+    expect(api.history).toHaveBeenLastCalledWith(2, 'room', expect.any(AbortSignal), filters)
+
+    await router.push('/operations-analytics?type=user')
+    await flushPromises()
+    expect(api.history).toHaveBeenLastCalledWith(1, 'user', expect.any(AbortSignal), {})
+    expect(form().get<HTMLInputElement>('input[aria-label="分析开始日期"]').element.value).toBe('')
+    await router.push('/operations-analytics')
+    await flushPromises()
+    await wrapper.get('.history-entry-open').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.report).toBe(historyItem.id)
+    await wrapper.findAll('.page-actions button').find(item => item.text() === '历史分析')!.trigger('click')
+    await flushPromises()
+    expect(api.history).toHaveBeenLastCalledWith(2, 'room', expect.any(AbortSignal), filters)
+    expect(form().get<HTMLInputElement>('input[aria-label="分析开始日期"]').element.value).toBe(scope.startDate)
+    await form().findAll('button').find(item => item.text() === '清空筛选')!.trigger('click')
+    await flushPromises()
+    expect(api.history).toHaveBeenLastCalledWith(1, 'room', expect.any(AbortSignal), {})
+  })
+
+  it('忽略迟到的昵称搜索并加载下一页，以 UID 区分同名用户和提交筛选', async () =>
+  {
+    vi.useFakeTimers()
+    const stale = deferred<OperationsAnalyticsHistoryFilterOptionsPage>()
+    const uids = ['9223372036854775807', '42']
+    api.historyFilterOptions.mockImplementation(async (_type, term, page) => {
+      if (term === '旧名') { return stale.promise }
+      return { items: term ? [{ id: uids[page - 1], name: '星河' }] : [], page, hasMore: Boolean(term) && page === 1 }
+    })
+    const wrapper = mount(OperationsHistoryList, { props: { reportType: 'user', roomIdentity: id => ({ name: id }) },
+      global: { plugins: [i18n], stubs: viewStubs } })
+    mounted.push(wrapper)
+    const picker = wrapper.getComponent(OperationsHistoryIdentityPicker).getComponent(rooms)
+    picker.vm.$emit('update:menu', true)
+    await flushPromises()
+    expect(api.historyFilterOptions).toHaveBeenLastCalledWith('user', '', 1, expect.any(AbortSignal))
+    picker.vm.$emit('update:search', '旧名')
+    await vi.advanceTimersByTimeAsync(250)
+    const staleSignal = api.historyFilterOptions.mock.lastCall![3] as AbortSignal
+    picker.vm.$emit('update:search', '星河')
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    expect(staleSignal.aborted).toBe(true)
+    expect(api.historyFilterOptions).toHaveBeenLastCalledWith('user', '星河', 1, expect.any(AbortSignal))
+    await picker.findAll('button').find(item => item.text() === '加载更多')!.trigger('click')
+    await flushPromises()
+    expect(api.historyFilterOptions).toHaveBeenLastCalledWith('user', '星河', 2, expect.any(AbortSignal))
+    stale.resolve({ items: [{ id: '7', name: '旧名' }], page: 1, hasMore: false })
+    await flushPromises()
+    expect(picker.findAll('option').map(item => item.element.value)).toEqual(uids)
+    await picker.get('select').setValue(uids)
+    await wrapper.get('form.history-filters').trigger('submit')
+    await flushPromises()
+    expect(api.history).toHaveBeenLastCalledWith(1, 'user', expect.any(AbortSignal), { uids })
+    expect(wrapper.text()).toContain('没有符合筛选条件的历史分析')
+  })
+
+  it('历史请求将多选 ID 分别编码为查询参数', async () =>
+  {
+    const { OperationsAnalyticsAPI } = await vi.importActual<typeof import('../src/apis/OperationsAnalyticsAPI')>('../src/apis/OperationsAnalyticsAPI')
+    const fetch = vi.fn().mockImplementation(async () => Response.json(noHistory))
+    vi.stubGlobal('fetch', fetch)
+    const uids = ['9223372036854775807', '42']
+    await OperationsAnalyticsAPI.history(2, 'user', undefined, { uids, endDate: scope.endDate, status: 'InProgress' })
+    const url = new URL(fetch.mock.lastCall![0])
+    expect(url.searchParams.getAll('uids')).toEqual(uids)
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ page: '2', type: 'user', endDate: scope.endDate, status: 'InProgress' })
+    await OperationsAnalyticsAPI.historyFilterOptions('user', '月 + 星', 1)
+    const options = new URL(fetch.mock.lastCall![0])
+    expect(options.pathname).toBe('/api/operations-analytics/reports/filter-options')
+    expect(options.searchParams.get('q')).toBe('月 + 星')
+  })
+
+  it('确认删除筛选结果最后一页的快照后，沿用原条件回到有效页', async () =>
+  {
+    const filters = { status: 'Partial' } as const
+    const partial = { ...historyItem, status: 'Partial' }
+    api.history.mockResolvedValueOnce({ page: 2, pageSize: 24, items: [partial], total: 25 })
+      .mockResolvedValueOnce({ page: 2, pageSize: 24, items: [], total: 24 })
+      .mockResolvedValueOnce({ page: 1, pageSize: 24, items: [{ ...partial, id: 'remaining' }], total: 24 })
     api.remove.mockResolvedValue(undefined)
     const confirmation = defineComponent({ props: ['modelValue'], emits: ['confirm'],
       setup: (props, { emit }) => () => props.modelValue ? h('button', { onClick: () => emit('confirm') }, '确认删除') : null })
-    const wrapper = mount(OperationsHistoryList, { props: { roomIdentity: (id, saved) => ({ name: saved?.name ?? id }) },
-      global: { plugins: [i18n], stubs: { ...viewStubs, ConfirmDialog: confirmation } } })
+    const wrapper = mount(OperationsHistoryList, { props: { roomIdentity: (id, saved) => ({ name: saved?.name ?? id }),
+      initialState: { filters, page: 2, identities: [] } },
+      global: { plugins: [i18n], stubs: { ...viewStubs, ConfirmDialog: confirmation, VPagination: true } } })
     mounted.push(wrapper)
     await flushPromises()
     await wrapper.get('button[aria-label^="删除"]').trigger('click')
@@ -592,7 +723,9 @@ describe('运营分析报表', () =>
     await wrapper.findAll('button').find(element => element.text() === '确认删除')!.trigger('click')
     await flushPromises()
     expect(api.remove).toHaveBeenCalledWith('previous', expect.any(AbortSignal))
-    expect(wrapper.find('.history-entry').exists()).toBe(false)
+    expect(api.history.mock.calls.map(([page, , , applied]) => [page, applied])).toEqual([[2, filters], [2, filters], [1, filters]])
+    await wrapper.get('.history-entry-open').trigger('click')
+    expect(wrapper.emitted('open')).toEqual([['remaining']])
   })
 
   it('替换报表时中止旧报表轮询并忽略迟到响应', async () =>

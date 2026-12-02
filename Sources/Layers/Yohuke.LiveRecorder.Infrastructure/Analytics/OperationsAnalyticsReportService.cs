@@ -176,6 +176,10 @@ public sealed class OperationsAnalyticsReportService
         {
             return null;
         }
+        if (job.ReportQuery?.Uid == user.Detail.Uid)
+        {
+            return user.Detail with { UserName = job.ReportUserName };
+        }
         var names = await ResolveUserNamesAsync(job, [user], cancellationToken);
         return user.Detail with { UserName = names.GetValueOrDefault(user.Detail.Uid) };
     }
@@ -238,15 +242,17 @@ public sealed class OperationsAnalyticsReportService
         }
     }
 
-    private async Task<IReadOnlyDictionary<string, string>> ResolveUserNamesAsync(OperationsAnalyticsJob job,
-        IReadOnlyCollection<OperationsAnalyticsUserArtifact> users, CancellationToken cancellationToken)
+    internal async Task<IReadOnlyDictionary<string, string>> ResolveUserNamesAsync(OperationsAnalyticsJob job,
+        IReadOnlyCollection<OperationsAnalyticsUserArtifact> users, CancellationToken cancellationToken,
+        OperationsAnalyticsReportInput? input = null)
     {
         try
         {
-            var input = await ReadInputAsync(job, cancellationToken);
+            input ??= await ReadInputAsync(job, cancellationToken);
             return await userNames.ReadAsync(input, users, cancellationToken);
         }
-        catch (Exception error) when (error is IOException or JsonException or InvalidDataException or InfrastructureException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException
+            or InfrastructureException or MongoException)
         {
             logger.LogDebug("Operations report {ReportId} archived user names could not be read ({ErrorType}).", job.Id, error.GetType().Name);
             return new Dictionary<string, string>();
@@ -465,8 +471,7 @@ public sealed class OperationsAnalyticsReportService
         string.IsNullOrWhiteSpace(streamer.AvatarRelativePath) ? null : "/api/streamers/" + Uri.EscapeDataString(streamer.Id) + "/avatar";
 
     internal static string PublishedStatus(OperationsAnalyticsCoverage coverage) =>
-        coverage.MissingSessions > 0 || coverage.FailedSessions > 0 || coverage.MissingSourceCount > 0 || coverage.CoverageGaps > 0
-            ? "Partial" : "Completed";
+        OperationsAnalyticsHistoryFilters.IsPartial(coverage) ? "Partial" : "Completed";
 
     private static OperationsAnalyticsReportStatus Status(OperationsAnalyticsJob job, string status, double progress,
         OperationsAnalyticsReport? report = null) =>

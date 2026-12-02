@@ -34,7 +34,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             "--TranscodingControl:ListenAddress", "127.0.0.1", "--TranscodingControl:Port", ports.ControlPort.ToString(CultureInfo.InvariantCulture));
         await fixture.InstallAsync();
         var historical = await SeedAsync(fixture, closed: true);
-        var active = await SeedAsync(fixture, closed: false, roomId: 456);
+        var active = await SeedAsync(fixture, closed: false, roomId: 456, userName: "");
         var (worker, secret) = await CreateWorkerAsync(fixture);
         var settingsPath = Path.Combine(fixture.DirectoryPath, "analytics-worker.json");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(150));
@@ -109,6 +109,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             Assert.Equal(1, Assert.Single(Assert.IsType<OperationsAnalyticsActivityInsights>(report.ActivityInsights).CrossRoomOverlaps).Users);
             var published = await Jobs(fixture).Find(value => value.Id == id).SingleAsync(timeout.Token);
             Assert.Equal(report.Coverage, published.ReportCoverage);
+            Assert.Null(published.ReportUserName);
             var combinations = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsCombinationPage>(reportPath + "/combinations", timeout.Token))!;
             Assert.Equal(new[] { "123", "456" }, Assert.Single(combinations.Items).RoomIds);
             Assert.Empty((await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsCombinationPage>(reportPath + "/combinations?page=2", timeout.Token))!.Items);
@@ -142,6 +143,8 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             Assert.Equal("42", personalReport.Query.Uid);
             Assert.Equal(2, personalReport.Totals.DanmuCount);
             Assert.Empty(personalReport.Overlaps);
+            var personalJob = await Jobs(fixture).Find(value => value.Id == personalStatus.Id).SingleAsync(timeout.Token);
+            Assert.Equal("PrivateViewer", personalJob.ReportUserName);
             using var selected = await fixture.Admin.SendAsync(HttpMethod.Post, personalPath + "/users/lookup", new { uid = "42" });
             Assert.Equal(HttpStatusCode.OK, selected.StatusCode);
             Assert.Equal("PrivateViewer", (await selected.Content.ReadFromJsonAsync<OperationsAnalyticsUserDetail>(timeout.Token))?.UserName);
@@ -149,6 +152,22 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             Assert.Equal(HttpStatusCode.BadRequest, unselected.StatusCode);
             using var personalRanking = await fixture.Admin.Client.GetAsync(personalPath + "/users", timeout.Token);
             Assert.Equal(HttpStatusCode.BadRequest, personalRanking.StatusCode);
+
+            using var unnamedRequest = await fixture.Admin.SendAsync(HttpMethod.Post, "/api/operations-analytics/reports",
+                personalReport.Query with { RoomIds = ["456"] });
+            unnamedRequest.EnsureSuccessStatusCode();
+            var unnamed = (await unnamedRequest.Content.ReadFromJsonAsync<OperationsAnalyticsReportStatus>(timeout.Token))!;
+            var unnamedPath = "/api/operations-analytics/reports/" + unnamed.Id;
+            await WaitForReportAsync(fixture.Admin, unnamedPath, logs, timeout.Token);
+            using var unnamedLookup = await fixture.Admin.SendAsync(HttpMethod.Post, unnamedPath + "/users/lookup?snapshot=true", new { uid = "42" });
+            unnamedLookup.EnsureSuccessStatusCode();
+            var unnamedDetail = (await unnamedLookup.Content.ReadFromJsonAsync<OperationsAnalyticsUserDetail>(timeout.Token))!;
+            Assert.Equal("42", unnamedDetail.Uid);
+            Assert.Null(unnamedDetail.UserName);
+            var userHistory = (await fixture.Admin.Client.GetFromJsonAsync<OperationsAnalyticsHistoryPage>(
+                "/api/operations-analytics/reports?type=user", timeout.Token))!;
+            Assert.Equal("PrivateViewer", Assert.Single(userHistory.Items, item => item.Id == personalStatus.Id).UserName);
+            Assert.Null(Assert.Single(userHistory.Items, item => item.Id == unnamed.Id).UserName);
 
             await analyticsLifetime.CancelAsync();
             try
@@ -195,7 +214,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             var reused = await tools.ExecuteApprovedAsync(owner, "new-approval", "create_report", group, timeout.Token);
             Assert.True(reused["reused"]!.GetValue<bool>());
             Assert.Equal(groupResult["url"]!.ToString(), reused["url"]!.ToString());
-            Assert.Equal(2, await Jobs(fixture).CountDocumentsAsync(j => j.Kind == OperationsAnalyticsAssignment.BUILD_REPORT, cancellationToken: timeout.Token));
+            Assert.Equal(3, await Jobs(fixture).CountDocumentsAsync(j => j.Kind == OperationsAnalyticsAssignment.BUILD_REPORT, cancellationToken: timeout.Token));
             var forced = group.DeepClone().AsObject();
             forced["regenerate"] = true;
             var fresh = await tools.ExecuteApprovedAsync(owner, "fresh-approval", "create_report", forced, timeout.Token);
@@ -203,7 +222,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             Assert.NotEqual(id, fresh["reportId"]!.ToString());
             var freshRetry = await tools.ExecuteApprovedAsync(owner, "fresh-approval", "create_report", forced, timeout.Token);
             Assert.Equal(fresh["url"]!.ToString(), freshRetry["url"]!.ToString());
-            Assert.Equal(3, await Jobs(fixture).CountDocumentsAsync(j => j.Kind == OperationsAnalyticsAssignment.BUILD_REPORT, cancellationToken: timeout.Token));
+            Assert.Equal(4, await Jobs(fixture).CountDocumentsAsync(j => j.Kind == OperationsAnalyticsAssignment.BUILD_REPORT, cancellationToken: timeout.Token));
 
             await File.AppendAllTextAsync(ArchivePath(fixture, historical), "\n", timeout.Token);
             Assert.Empty((await Discover(group))["items"]!.AsArray());
@@ -224,6 +243,11 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             var historicalInsights = Assert.IsType<OperationsAnalyticsValueInsights>(historicalRanking.ValueInsights);
             Assert.Equal(valueInsights.InteractionToPayingRooms, historicalInsights.InteractionToPayingRooms);
             Assert.All(historicalInsights.PaymentMethods, method => Assert.Equal(0, method.Users));
+
+            File.Delete(fixture.App.Services.GetRequiredService<OperationsAnalyticsIndexStore>().ReportInputPath(personalJob));
+            using var historicalUser = await fixture.Admin.SendAsync(HttpMethod.Post, personalPath + "/users/lookup?snapshot=true", new { uid = "42" });
+            historicalUser.EnsureSuccessStatusCode();
+            Assert.Equal("PrivateViewer", (await historicalUser.Content.ReadFromJsonAsync<OperationsAnalyticsUserDetail>(timeout.Token))?.UserName);
         }
         finally
         {
@@ -397,7 +421,8 @@ public sealed class OperationsAnalyticsWorkerHttpTests
         return (await service.UpdateAsync(worker.Id, worker.Name, true, configuration, worker.ConfigurationRevision, CancellationToken.None), secret);
     }
 
-    private static async Task<BroadcastSession> SeedAsync(HttpServerFixture fixture, bool closed, bool archive = true, long roomId = 123)
+    private static async Task<BroadcastSession> SeedAsync(HttpServerFixture fixture, bool closed, bool archive = true, long roomId = 123,
+        string userName = "PrivateViewer")
     {
         var started = DateTime.UtcNow.Date.AddDays(-30);
         var session = new BroadcastSession
@@ -413,7 +438,7 @@ public sealed class OperationsAnalyticsWorkerHttpTests
             await File.WriteAllLinesAsync(path, [JsonSerializer.Serialize(new RecordedEventEnvelope
             {
                 Kind = "Danmu", Sequence = 1, EventId = "example-1", OffsetMs = 1000, UserId = "42",
-                UserName = "PrivateViewer", Text = "喜欢直播配乐 @PrivateViewer audience-private@example.test UID: 42"
+                UserName = userName, Text = "喜欢直播配乐 @PrivateViewer audience-private@example.test UID: 42"
             }, JsonFiles.Options)]);
         }
         await fixture.Context.Collection<RecordingSegment>("segments").InsertOneAsync(new()
