@@ -72,12 +72,16 @@ export interface AudienceMedalChange
   name?: string | null
 }
 
-export interface AudienceMedalSnapshot
+export interface AudienceMedalMarker
 {
   id: string
-  uid: string
   observedAtUtc: string
   status: 'Complete' | 'Partial' | 'WornOnly' | 'Hidden' | 'Failed'
+}
+
+export interface AudienceMedalSnapshot extends AudienceMedalMarker
+{
+  uid: string
   medals: AudienceMedal[]
   changes: AudienceMedalChange[]
   error?: string | null

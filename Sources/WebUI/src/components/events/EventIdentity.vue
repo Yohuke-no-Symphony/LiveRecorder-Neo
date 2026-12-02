@@ -5,7 +5,7 @@
       <div class="identity-name-line">
         <v-icon v-if="appearance" :icon="appearance.icon" :color="appearance.color" size="13"
                 :title="t(appearance.label)"/>
-        <span class="identity-name" :title="name">{{ name }}</span>
+        <AudienceUidCopy class="identity-name" :name="name" :user-id="uid"/>
         <EventBadges :event="event"/>
       </div>
     </div>
@@ -21,15 +21,21 @@ import {computed} from 'vue'
 import {useI18n} from 'vue-i18n'
 import type {RecordedEvent} from '@/models/media'
 import {formatDuration} from '@/utilities/format'
-import {eventAvatarSources} from '@/utilities/eventAssets'
+import {audienceUserId, eventAvatarSources} from '@/utilities/eventAssets'
+import {redPocketData, textValue} from '@/utilities/eventPresentation'
+import AudienceUidCopy from '@/components/common/AudienceUidCopy.vue'
 import EventAvatar from '@/components/events/EventAvatar.vue'
 import EventBadges from '@/components/events/EventBadges.vue'
 
 const props = defineProps<{ sessionId: string; event: RecordedEvent }>()
 defineEmits<{ seek: [offsetMs: number] }>()
 const {t} = useI18n()
-const name = computed(() => props.event.userName.trim() || t('components.events.guest'))
-const avatarSources = computed(() => eventAvatarSources(props.sessionId, props.event))
+const pocket = computed(() => props.event.kind === 'RedPocket' ? redPocketData(props.event) : undefined)
+const mystery = computed(() => pocket.value?.isMystery === true)
+const uid = computed(() => mystery.value ? undefined : audienceUserId(props.event.userId) ?? audienceUserId(pocket.value?.senderUid))
+const name = computed(() => mystery.value ? t('components.events.mystery')
+  : props.event.userName.trim() || textValue(pocket.value?.senderName).trim() || t('components.events.guest'))
+const avatarSources = computed(() => mystery.value ? [] : eventAvatarSources(props.sessionId, props.event, uid.value))
 const appearances: Record<string, { icon: string; color: string; label: string }> = {
   SuperChat: {icon: 'mdi-message-badge-outline', color: 'info', label: 'components.events.superChat'},
   Gift: {icon: 'mdi-gift-outline', color: 'primary', label: 'components.events.gift'},
@@ -63,7 +69,7 @@ const appearance = computed(() => appearances[props.event.kind])
   flex: 0 0 auto;
 }
 
-.identity-name {
+.identity-name-line :deep(.identity-name) {
   flex: 0 1 auto;
   min-width: 3em;
   overflow: hidden;

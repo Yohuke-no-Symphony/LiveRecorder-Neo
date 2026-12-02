@@ -20,16 +20,18 @@
     <v-virtual-scroll v-if="visibleEntries.length" ref="entryScroll" class="translation-scroll" :items="visibleEntries"
                       :item-height="88" item-key="sequence">
       <template #default="{ item }">
-        <button type="button" class="translation-entry"
-                :class="{ 'translation-entry-located': locatedSequence === item.sequence }"
-                :aria-current="locatedSequence === item.sequence ? 'true' : undefined"
+        <div class="translation-row" :class="{ 'translation-entry-located': locatedSequence === item.sequence }">
+          <div class="translation-meta">
+            <AudienceUidCopy class="translation-author" :name="item.userName || t('components.events.guest')" :user-id="item.userId"/>
+            <span class="translation-time mono">{{ formatDuration(item.offsetMs, true) }}</span>
+          </div>
+          <button type="button" class="translation-entry" :aria-current="locatedSequence === item.sequence ? 'true' : undefined"
                 :disabled="!canSeek(item.offsetMs)"
                 :aria-label="t('translations.jump', { time: formatDuration(item.offsetMs, true), message: item.text })"
                 @click="seek(item.offsetMs)">
-          <span class="translation-meta"><span class="translation-author">{{ item.userName }}</span><span
-            class="translation-time mono">{{ formatDuration(item.offsetMs, true) }}</span></span>
-          <span class="translation-text">{{ item.text }}</span>
-        </button>
+            {{ item.text }}
+          </button>
+        </div>
       </template>
     </v-virtual-scroll>
     <div v-else-if="!loading && !error" class="translation-empty">
@@ -46,6 +48,7 @@ import {useI18n} from 'vue-i18n'
 import {computed, nextTick, ref, watch} from 'vue'
 import {useAuthStore} from '@/stores/auth'
 import CardHeader from '@/components/common/CardHeader.vue'
+import AudienceUidCopy from '@/components/common/AudienceUidCopy.vue'
 import {useSessionTranslations} from '@/composables/useSessionTranslations'
 import {usePlaybackListSearch} from '@/composables/usePlaybackListSearch'
 import {formatDuration, formatNumber} from '@/utilities/format'
@@ -129,30 +132,32 @@ function seek(offsetMs: number): void {
   overscroll-behavior-y: contain;
 }
 
-.translation-entry {
+.translation-row {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 7px;
   width: 100%;
   padding: 14px var(--ui-card-padding);
-  border: 0;
   border-top: 1px solid rgba(var(--v-theme-on-surface), .06);
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
 }
 
-.translation-entry:hover:not(:disabled) {
+.translation-row:has(.translation-entry:hover:not(:disabled)) {
   background: rgba(var(--v-theme-primary), .06);
 }
 
-.translation-entry.translation-entry-located {
+.translation-entry-located {
   background: rgba(var(--v-theme-primary), .12);
   box-shadow: inset 3px 0 rgb(var(--v-theme-primary));
 }
 
-.translation-entry:focus-visible {
+.translation-entry::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.translation-entry:focus-visible::after {
   outline: 2px solid rgb(var(--v-theme-primary));
   outline-offset: -2px;
 }
@@ -172,22 +177,33 @@ function seek(offsetMs: number): void {
   font-size: .7rem;
 }
 
-.translation-author {
-  flex: 1;
+.translation-meta :deep(.translation-author) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.translation-meta :deep(button.translation-author) {
+  position: relative;
+  z-index: 1;
+}
+
 .translation-time {
+  margin-left: auto;
   flex-shrink: 0;
   color: rgb(var(--v-theme-primary));
   font-size: .65rem;
 }
 
-.translation-text {
+.translation-entry {
   width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: .86rem;

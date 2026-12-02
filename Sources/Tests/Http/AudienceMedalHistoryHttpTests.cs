@@ -70,13 +70,59 @@ public sealed class AudienceMedalHistoryHttpTests
             tools.ReadAsync(actor.Id, "read_fan_medal_history", future, cutoff, default))).StatusCode);
         var crossUser = await browser.Client.GetAsync("/api/operations-analytics/audience/42/medals/compare?beforeId=first&afterId=later");
         Assert.Equal(HttpStatusCode.NotFound, crossUser.StatusCode);
+        await VerifyTimelineAsync(fixture, browser.Client, url, first, later);
         await sessions.UpdateOneAsync(s => s.Id == session.Id, Builders<BroadcastSession>.Update.Set(s => s.IsHidden, true));
         Assert.False(await eligible.ContainsAsync(UID, default));
         using var hidden = await browser.Client.GetAsync(url);
         Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
+        using var hiddenTimeline = await browser.Client.GetAsync(url + "/timeline");
+        using var hiddenDetail = await browser.Client.GetAsync(url + "/observations/first");
+        Assert.Equal(HttpStatusCode.NotFound, hiddenTimeline.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, hiddenDetail.StatusCode);
         await accounts.UpdateOneAsync(user => user.Id == actor.Id, Builders<UserAccount>.Update.Set(user => user.Permissions,
             new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS])));
         Assert.Equal(403, (await Assert.ThrowsAsync<InfrastructureException>(() =>
             tools.ReadAsync(actor.Id, "read_fan_medal_history", args, now, default))).StatusCode);
+        using var forbiddenTimeline = await browser.Client.GetAsync(url + "/timeline");
+        using var forbiddenDetail = await browser.Client.GetAsync(url + "/observations/first");
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenTimeline.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenDetail.StatusCode);
+    }
+
+    private static async Task VerifyTimelineAsync(HttpServerFixture fixture, HttpClient client, string url,
+        AudienceMedalSnapshot first, AudienceMedalSnapshot later)
+    {
+        var snapshots = fixture.Context.Collection<AudienceMedalSnapshot>(AudienceMedalSnapshot.COLLECTION);
+        var failed = later with { Id = "failed", Status = "Failed", Medals = [], Error = "ApiError" };
+        var hidden = later with { Id = "hidden", Status = "Hidden", Medals = [] };
+        var future = later with { Id = "future", ObservedAtUtc = DateTime.UtcNow.AddDays(1) };
+        var worn = Enumerable.Range(0, 21).Select(index => first with
+        {
+            Id = $"worn-{index:D2}", ObservedAtUtc = first.ObservedAtUtc.AddSeconds(index + 1),
+            Status = "WornOnly", Medals = [first.Medals[1]]
+        }).ToArray();
+        await snapshots.InsertManyAsync([hidden, failed, future, .. worn]);
+
+        var timeline = await client.GetFromJsonAsync<JsonArray>(url + "/timeline");
+        Assert.NotNull(timeline);
+        Assert.Equal(new[] { first.Id }.Concat(worn.Select(item => item.Id)).Concat([failed.Id, hidden.Id, later.Id]),
+            timeline.Select(marker => marker!["id"]!.GetValue<string>()));
+        Assert.All(timeline, marker => Assert.Equal(new[] { "id", "observedAtUtc", "status" },
+            marker!.AsObject().Select(field => field.Key).Order(StringComparer.Ordinal)));
+
+        var detail = await client.GetFromJsonAsync<JsonObject>(url + "/observations/" + first.Id);
+        Assert.Equal(first.Uid, detail!["uid"]!.GetValue<string>());
+        Assert.Equal(5, detail["medals"]![0]!["level"]!.GetValue<int>());
+        Assert.DoesNotContain(first.AccountId, detail.ToJsonString());
+        var failure = await client.GetFromJsonAsync<JsonObject>(url + "/observations/" + failed.Id);
+        Assert.Equal("Failed", failure!["status"]!.GetValue<string>());
+        Assert.Equal("ApiError", failure["error"]!.GetValue<string>());
+        Assert.Empty(failure["medals"]!.AsArray());
+        var otherUser = "/api/operations-analytics/audience/42/medals";
+        Assert.Empty((await client.GetFromJsonAsync<JsonArray>(otherUser + "/timeline"))!);
+        using var otherDetail = await client.GetAsync(otherUser + "/observations/" + first.Id);
+        using var futureDetail = await client.GetAsync(url + "/observations/" + future.Id);
+        Assert.Equal(HttpStatusCode.NotFound, otherDetail.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, futureDetail.StatusCode);
     }
 }

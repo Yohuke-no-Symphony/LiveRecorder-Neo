@@ -13,6 +13,16 @@ public sealed class AudienceMedalHistoryService(IMongoContext context, AudienceM
     private const int PAGE_SIZE = 20;
     private IMongoCollection<AudienceMedalSnapshot> Snapshots => context.Collection<AudienceMedalSnapshot>(AudienceMedalSnapshot.COLLECTION);
 
+    /// <summary>按时间顺序读取指定观众截至查询时的观测标记。</summary>
+    public async Task<IReadOnlyList<AudienceMedalTimelineMarker>> ReadTimelineAsync(string uid, DateTime cutoffUtc, CancellationToken ct)
+    {
+        await RequireSourceAsync(uid, ct);
+        return await Snapshots.Find(item => item.Uid == uid && item.ObservedAtUtc <= cutoffUtc)
+            .SortBy(item => item.ObservedAtUtc).ThenBy(item => item.Id)
+            .Project(item => new AudienceMedalTimelineMarker(item.Id, item.ObservedAtUtc, item.Status))
+            .ToListAsync(ct);
+    }
+
     /// <summary>取指定观众的观测页，可按时间段与牌子所属主播筛选。</summary>
     public async Task<AudienceMedalHistoryPage> ReadAsync(string uid, int page, DateTime cutoffUtc,
         DateTime? fromUtc, DateTime? toUtc, string? streamerUid, CancellationToken ct)
@@ -68,7 +78,8 @@ public sealed class AudienceMedalHistoryService(IMongoContext context, AudienceM
         return new(before.Id, after.Id, before.ObservedAtUtc, after.ObservedAtUtc, AudienceMedalDifference.Compare(before, after), [source]);
     }
 
-    internal async Task<(AudienceMedalHistoryItem Item, string Source)> ReadObservationAsync(string uid,
+    /// <summary>读取指定观众可见的一次观测及其录像来源。</summary>
+    public async Task<(AudienceMedalHistoryItem Item, string Source)> ReadObservationAsync(string uid,
         string snapshotId, DateTime cutoffUtc, CancellationToken ct)
     {
         var source = await RequireSourceAsync(uid, ct);
@@ -81,7 +92,8 @@ public sealed class AudienceMedalHistoryService(IMongoContext context, AudienceM
 
     private static AudienceMedalHistoryItem ToItem(AudienceMedalSnapshot row, string? streamerUid) =>
         new(row.Id, row.Uid, row.ObservedAtUtc, row.Status, row.Medals.Where(item => streamerUid is null || item.TargetUid == streamerUid).ToArray(),
-            row.Changes.Where(change => streamerUid is null || change.TargetUid == streamerUid).ToArray());
+            row.Changes.Where(change => streamerUid is null || change.TargetUid == streamerUid).ToArray(),
+            row.Status == "Failed" ? row.Error : null);
 
     private async Task<string> RequireSourceAsync(string uid, CancellationToken ct)
     {

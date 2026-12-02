@@ -10,6 +10,7 @@ using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
 using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Library;
+using Yohuke.LiveRecorder.Server.Contracts;
 
 namespace Yohuke.LiveRecorder.Server.Endpoints;
 
@@ -67,13 +68,7 @@ public static class PlaybackEventSnapshotEndpoints
             {
                 snapshot.TranslationError = LocalizedText.Format(translationError, translationError);
             }
-            foreach (var item in snapshot.Items)
-            {
-                if (item.Kind == "Gap")
-                {
-                    item.Text = LocalizedText.Format(item.TextCode, item.Text, item.TextArguments);
-                }
-            }
+            PlaybackEventResponse.Prepare(snapshot.Items);
             return Results.Json(snapshot, SnapshotJsonOptions);
         }).RequireAuthorization(UserPermissionNames.VIEW_RECORDINGS);
         return endpoints;

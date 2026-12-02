@@ -1,156 +1,198 @@
 <template>
   <ContentCard :title="t('audienceMedals.history')">
     <template #header-actions>
-      <v-btn size="small" variant="text" :aria-expanded="opened" :loading="loading" @click="toggle">
-        {{ t(opened ? 'audienceMedals.collapse' : 'audienceMedals.openHistory') }}
-      </v-btn>
+      <v-btn :icon="expanded ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="small" variant="text"
+             :aria-expanded="expanded" :aria-controls="contentId" :aria-label="toggleLabel"
+             :title="toggleLabel" @click="expanded = !expanded"/>
     </template>
-    <div v-if="opened" class="form-stack">
-      <p class="text-caption text-medium-emphasis">{{ t('audienceMedals.historyHint') }}</p>
+    <div v-show="expanded" :id="contentId" class="medal-history">
+      <MedalObservationTimeline v-if="markers.length > 1" v-model="selectedIndex" :markers="markers" :time-zone="timeZone"/>
+      <div v-if="selected" class="observation-heading">
+        <time :datetime="selected.observedAtUtc">{{ t('audienceMedals.observedAt', { time: date(selected.observedAtUtc) }) }}</time>
+        <span class="observation-status" :class="{ 'text-error': selected.status === 'Failed' }">
+          {{ t('audienceMedals.status.' + selected.status) }}
+        </span>
+      </div>
+      <p v-if="failureReason" class="text-body-2 text-medium-emphasis">{{ medalFailureLabel(failureReason) }}</p>
       <v-alert v-if="error" type="error" role="alert">
-        {{ error }} <v-btn size="small" variant="text" @click="load(requestedPage)">{{ t('core.errors.retry') }}</v-btn>
+        {{ error }}
+        <v-btn size="small" variant="text" @click="retry">{{ t('core.errors.retry') }}</v-btn>
       </v-alert>
       <v-progress-linear v-if="loading" indeterminate :aria-label="t('audienceMedals.history')"/>
-      <p v-else-if="!items.length && !error" class="text-body-2">{{ t('audienceMedals.emptyHistory') }}</p>
-      <div v-for="snapshot in items" :key="snapshot.id" class="medal-observation">
-        <details>
-          <summary>{{ date(snapshot.observedAtUtc) }} · {{ t('audienceMedals.status.' + snapshot.status) }}</summary>
-          <p v-if="snapshot.error" class="text-body-2">{{ medalFailureLabel(snapshot.error) }}</p>
-          <OperationsDataTable v-if="snapshot.medals.length" :headers="medalHeaders" :rows="medalRows(snapshot)"
-                               :label="t('audienceMedals.visibleMedals')" :text-columns="[1,3]"/>
-          <p v-else-if="snapshot.status === 'Complete'" class="text-body-2">{{ t('audienceMedals.emptyWall') }}</p>
-          <MedalChangesTable v-if="snapshot.changes.length" :changes="snapshot.changes"/>
-        </details>
-        <div v-if="canCompare(snapshot)" class="d-flex flex-wrap ga-2">
-          <v-btn v-for="position in positions" :key="position" size="small" variant="text"
-                 :aria-pressed="selected[position]?.id === snapshot.id" :disabled="selected[position]?.id === snapshot.id"
-                 @click="choose(position, snapshot)">
-            {{ t('audienceMedals.select' + position) }}
-          </v-btn>
+      <p v-else-if="!selected && !error" class="text-body-2 text-medium-emphasis">{{ t('audienceMedals.emptyHistory') }}</p>
+      <template v-if="visible">
+        <div v-if="selected?.status === 'Failed'" class="observation-heading">
+          <time :datetime="visible.observedAtUtc">{{ t('audienceMedals.lastAvailable', { time: date(visible.observedAtUtc) }) }}</time>
+          <span class="observation-status">{{ t('audienceMedals.status.' + visible.status) }}</span>
         </div>
-      </div>
-      <v-pagination v-if="pages > 1" :model-value="page" :length="pages" :total-visible="5"
-                    :disabled="loading" @update:model-value="load"/>
-      <div v-if="selected.A || selected.B" class="form-stack">
-        <div v-for="position in positions" :key="position" class="text-body-2">
-          {{ t('audienceMedals.selected' + position, { time: selected[position] ? date(selected[position].observedAtUtc) : '—' }) }}
-        </div>
-        <v-alert v-if="comparisonError" type="error" role="alert">
-          {{ comparisonError }} <v-btn size="small" variant="text" @click="compare">{{ t('core.errors.retry') }}</v-btn>
-        </v-alert>
-        <v-progress-linear v-if="comparing" indeterminate :aria-label="t('audienceMedals.changes')"/>
-        <template v-if="comparison">
-          <h3 class="section-heading">{{ t('audienceMedals.comparisonRange', { from: date(comparison.beforeObservedAtUtc), to: date(comparison.afterObservedAtUtc) }) }}</h3>
-          <MedalChangesTable :changes="comparison.changes"/>
+        <ul v-if="visible.medals.length" class="medal-list" :aria-label="t('audienceMedals.visibleMedals')">
+          <li v-for="medal in visible.medals" :key="medal.targetUid">
+            <FanMedal :name="medal.name" :level="medal.level"/>
+            <span class="medal-streamer">{{ medal.targetName || medal.targetUid }}</span>
+            <span v-if="medal.targetName" class="medal-uid text-caption text-medium-emphasis">UID {{ medal.targetUid }}</span>
+            <span v-if="medal.wearing" class="medal-worn text-caption">{{ t('audienceMedals.worn') }}</span>
+          </li>
+        </ul>
+        <p v-else class="text-body-2 text-medium-emphasis">{{ emptyLabel }}</p>
+        <template v-if="visible.changes.length && selected?.status !== 'Failed'">
+          <h3 class="section-heading">{{ t('audienceMedals.sincePrevious') }}</h3>
+          <MedalChangesTable :changes="visible.changes"/>
         </template>
-      </div>
+      </template>
     </div>
   </ContentCard>
 </template>
+
 <script setup lang="ts">
-import { computed, onScopeDispose, reactive, ref, shallowRef } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AudienceMedalsAPI } from '@/apis/AudienceMedalsAPI'
 import ContentCard from '@/components/common/ContentCard.vue'
-import type { AudienceMedalSnapshot } from '@/models/audienceMedals'
-import { formatNumber } from '@/utilities/format'
-import OperationsDataTable from './OperationsDataTable.vue'
+import FanMedal from '@/components/common/FanMedal.vue'
+import type { AudienceMedalMarker, AudienceMedalSnapshot } from '@/models/audienceMedals'
 import MedalChangesTable from './MedalChangesTable.vue'
+import MedalObservationTimeline from './MedalObservationTimeline.vue'
 import { medalFailureLabel, reportingTime } from './reportDisplay'
 
 const props = defineProps<{ uid: string; timeZone: string }>()
 const { t, locale } = useI18n()
-const positions = ['A','B'] as const
-type Position = typeof positions[number]
-const opened = ref(false)
+const contentId = useId()
+const expanded = ref(true)
+const toggleLabel = computed(() => t(expanded.value ? 'audienceMedals.collapse' : 'audienceMedals.expand'))
+const markers = shallowRef<AudienceMedalMarker[]>([])
+const selectedIndex = ref(0)
+const selected = computed(() => markers.value[selectedIndex.value])
+const visible = shallowRef<AudienceMedalSnapshot>()
+const failureReason = ref('')
 const loading = ref(false)
-const page = ref(1)
-const requestedPage = ref(1)
-const pages = ref(0)
-const items = shallowRef<AudienceMedalSnapshot[]>([])
 const error = ref('')
-const selected = reactive<Partial<Record<Position, AudienceMedalSnapshot>>>({})
-const comparing = ref(false)
-const comparisonError = ref('')
-const comparison = shallowRef<Awaited<ReturnType<typeof AudienceMedalsAPI.compare>>>()
-let historyController: AbortController | undefined
-let comparisonController: AbortController | undefined
-onScopeDispose(() => { historyController?.abort(); comparisonController?.abort() })
-
+const cache = new Map<string, AudienceMedalSnapshot>()
 const date = (time: string) => reportingTime(time, locale.value, props.timeZone)
-const medalHeaders = computed(() => ['streamer','medalName','level','wearing'].map(key => t('audienceMedals.' + key)))
-const medalRows = (item: AudienceMedalSnapshot) => item.medals.map(medal => [
-  medal.targetName ? medal.targetName + ' · ' + medal.targetUid : medal.targetUid,
-  medal.name || '—', formatNumber(medal.level), medal.wearing ? t('audienceMedals.worn') : '—',
-])
-const canCompare = (item: AudienceMedalSnapshot) => ['Complete','Partial','WornOnly'].includes(item.status)
+const emptyLabel = computed(() => t(visible.value?.status === 'Complete' ? 'audienceMedals.emptyWall'
+  : visible.value?.status === 'WornOnly' ? 'audienceMedals.noWornMedal' : 'audienceMedals.noVisibleMedals'))
+let timelineRequest: AbortController | undefined
+let detailRequest: AbortController | undefined
 
-function toggle(): void
-{
-  opened.value = !opened.value
-  if (opened.value && !items.value.length) { void load(1) }
-}
+watch(() => props.uid, loadTimeline, { immediate: true })
+watch(selected, point => { if (point) { void loadSelection(point) } })
+onScopeDispose(() => { timelineRequest?.abort(); detailRequest?.abort() })
 
-async function load(target: number): Promise<void>
+async function loadTimeline(): Promise<void>
 {
-  historyController?.abort()
-  historyController = new AbortController()
-  const { signal } = historyController
-  requestedPage.value = target
+  timelineRequest?.abort()
+  detailRequest?.abort()
+  const controller = new AbortController()
+  timelineRequest = controller
+  markers.value = []
+  visible.value = undefined
+  failureReason.value = ''
+  cache.clear()
   loading.value = true
   error.value = ''
   try
   {
-    const result = await AudienceMedalsAPI.history(props.uid, target, signal)
-    if (!signal.aborted) {
-      items.value = result.items
-      page.value = result.page
-      pages.value = Math.ceil(result.total / result.pageSize)
-    }
+    const result = await AudienceMedalsAPI.timeline(props.uid, controller.signal)
+    if (controller.signal.aborted) { return }
+    selectedIndex.value = Math.max(0, result.length - 1)
+    markers.value = result
   }
-  catch (cause) { if (!signal.aborted) { error.value = cause instanceof Error ? cause.message : t('operationsAnalytics.loadFailed') } }
-  finally { if (!signal.aborted) { loading.value = false } }
+  catch (cause)
+  {
+    if (!controller.signal.aborted) { error.value = errorMessage(cause) }
+  }
+  finally
+  {
+    if (!controller.signal.aborted) { loading.value = false }
+  }
 }
 
-function choose(position: Position, snapshot: AudienceMedalSnapshot): void
+async function observation(id: string, signal: AbortSignal): Promise<AudienceMedalSnapshot>
 {
-  const other = position === 'A' ? 'B' : 'A'
-  if (selected[other]?.id === snapshot.id) { delete selected[other] }
-  selected[position] = snapshot
-  void compare()
+  const cached = cache.get(id)
+  if (cached) { return cached }
+  const item = await AudienceMedalsAPI.observation(props.uid, id, signal)
+  if (!signal.aborted)
+  {
+    if (cache.size >= 16) { cache.delete(cache.keys().next().value!) }
+    cache.set(id, item)
+  }
+  return item
 }
 
-async function compare(): Promise<void>
+async function loadSelection(point: AudienceMedalMarker): Promise<void>
 {
-  comparisonController?.abort()
-  comparisonController = new AbortController()
-  const { signal } = comparisonController
-  comparison.value = undefined
-  comparisonError.value = ''
-  comparing.value = false
-  if (!selected.A || !selected.B) { return }
-  const [before, after] = Date.parse(selected.A.observedAtUtc) <= Date.parse(selected.B.observedAtUtc)
-    ? [selected.A, selected.B] : [selected.B, selected.A]
-  comparing.value = true
+  detailRequest?.abort()
+  const controller = new AbortController()
+  const { signal } = controller
+  detailRequest = controller
+  visible.value = undefined
+  failureReason.value = ''
+  error.value = ''
+  loading.value = point.status !== 'Hidden'
+  if (point.status === 'Hidden') { return }
   try
   {
-    const result = await AudienceMedalsAPI.compare(props.uid, before.id, after.id, signal)
-    if (!signal.aborted) { comparison.value = result }
+    const item = await observation(point.id, signal)
+    if (signal.aborted) { return }
+    if (item.status === 'Failed')
+    {
+      failureReason.value = item.error ?? ''
+      for (let index = selectedIndex.value - 1; index >= 0; index--)
+      {
+        const previous = markers.value[index]!
+        if (previous.status === 'Hidden' || previous.status === 'Failed') { continue }
+        const fallback = await observation(previous.id, signal)
+        if (!signal.aborted) { visible.value = fallback }
+        break
+      }
+    }
+    else { visible.value = item }
   }
-  catch (cause) { if (!signal.aborted) { comparisonError.value = cause instanceof Error ? cause.message : t('operationsAnalytics.loadFailed') } }
-  finally { if (!signal.aborted) { comparing.value = false } }
+  catch (cause)
+  {
+    if (!signal.aborted) { error.value = errorMessage(cause) }
+  }
+  finally
+  {
+    if (!signal.aborted) { loading.value = false }
+  }
+}
+
+function errorMessage(cause: unknown): string
+{
+  return cause instanceof Error ? cause.message : t('operationsAnalytics.loadFailed')
+}
+
+function retry(): void
+{
+  if (selected.value) { void loadSelection(selected.value) }
+  else { void loadTimeline() }
 }
 </script>
+
 <style scoped>
-.medal-observation {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: start;
-  justify-content: space-between;
-  gap: 8px;
-  border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
-  padding-block-start: 8px;
+.medal-history { display: grid; gap: 10px; min-width: 0; container-type: inline-size; }
+.observation-heading, .medal-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.observation-heading { font-size: .875rem; font-variant-numeric: tabular-nums; }
+.observation-status {
+  padding: 1px 7px;
+  background: rgba(var(--v-theme-on-surface), .07);
+  border-radius: 4px;
+  font-size: .75rem;
 }
-.medal-observation details { flex: 1 1 20rem; min-width: 0; }
-.medal-observation summary { cursor: pointer; padding-block: 4px; }
+.medal-list { list-style: none; margin: 0; padding: 0; max-height: 22rem; overflow: auto; }
+.medal-list li { padding-block: 5px; font-size: .875rem; }
+.medal-list li + li { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
+.medal-streamer, .medal-uid { min-width: 0; overflow-wrap: anywhere; }
+.medal-worn { margin-inline-start: auto; color: rgb(var(--v-theme-primary)); }
+@container (max-width: 440px) {
+  .medal-list li {
+    display: grid;
+    grid-template-columns: fit-content(40%) minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+  .medal-streamer { grid-column: 2; }
+  .medal-worn { grid-area: 1 / 3; }
+  .medal-uid { grid-row: 2; grid-column: 2 / -1; }
+}
 </style>

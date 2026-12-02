@@ -23,5 +23,10 @@ public static class AudienceMedalHistoryEndpoints
         group.MapGet("/compare", async (string uid, string beforeId, string afterId, AudienceMedalHistoryService history,
             TimeProvider clock, CancellationToken ct) =>
             Results.Ok(await history.CompareAsync(uid, beforeId, afterId, clock.GetUtcNow().UtcDateTime, ct)));
+        group.MapGet("/timeline", async (string uid, AudienceMedalHistoryService history, TimeProvider clock, CancellationToken ct) =>
+            Results.Ok(await history.ReadTimelineAsync(uid, clock.GetUtcNow().UtcDateTime, ct)));
+        group.MapGet("/observations/{snapshotId}", async (string uid, string snapshotId, AudienceMedalHistoryService history,
+            TimeProvider clock, CancellationToken ct) =>
+            Results.Ok((await history.ReadObservationAsync(uid, snapshotId, clock.GetUtcNow().UtcDateTime, ct)).Item));
     }
 }

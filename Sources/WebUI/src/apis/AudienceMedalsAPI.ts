@@ -1,5 +1,5 @@
 import { post, query, request } from './APIBase'
-import type { AudienceMedalJob, AudienceMedalJobStatus, AudienceMedalReport, AudienceMedalSnapshot, AudienceMedalChange } from '@/models/audienceMedals'
+import type { AudienceMedalJob, AudienceMedalJobStatus, AudienceMedalReport, AudienceMedalSnapshot, AudienceMedalMarker, AudienceMedalChange } from '@/models/audienceMedals'
 
 const jobsPath = 'settings/audience-medals/jobs'
 const reportPath = (id: string) => 'operations-analytics/reports/' + encodeURIComponent(id) + '/medals'
@@ -14,6 +14,10 @@ export const AudienceMedalsAPI = {
   report: (id: string, signal?: AbortSignal) => request<AudienceMedalReport>(reportPath(id) + '?snapshot=true', { signal }),
   reportJob: (id: string, signal?: AbortSignal) => request<AudienceMedalJob | undefined>(reportPath(id) + '/sync?snapshot=true', { signal }),
   syncReport: (id: string) => post<AudienceMedalJob>(reportPath(id) + '/sync?snapshot=true'),
+  timeline: (uid: string, signal?: AbortSignal) =>
+    request<AudienceMedalMarker[]>(historyPath(uid) + '/timeline', { signal }),
+  observation: (uid: string, id: string, signal?: AbortSignal) =>
+    request<AudienceMedalSnapshot>(historyPath(uid) + '/observations/' + encodeURIComponent(id), { signal }),
   history: (uid: string, page: number, signal?: AbortSignal) => request<{
     items: AudienceMedalSnapshot[]; page: number; pageSize: number; total: number; nextPage?: number | null
   }>(historyPath(uid) + query({ page }), { signal }),

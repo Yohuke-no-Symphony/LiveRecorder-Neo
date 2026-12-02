@@ -9,30 +9,19 @@
         <span v-if="showUid" class="analytics-user-uid text-caption text-medium-emphasis">UID {{ userId }}</span>
       </span>
     </component>
-    <template v-if="uid && !displayOnly">
-      <v-btn ref="copyButton" :icon="copied ? 'mdi-check' : 'mdi-content-copy'" :color="copied ? 'success' : undefined"
+    <AudienceUidCopy v-if="uid && !displayOnly" :user-id="uid" v-slot="{ copied, copy, label }">
+      <v-btn :icon="copied ? 'mdi-check' : 'mdi-content-copy'" :color="copied ? 'success' : undefined"
              variant="text" size="x-small" type="button" class="analytics-user-copy"
-             :aria-label="`${copyLabel} ${uid}`" :title="copyLabel" @click.stop="copyUid"/>
-      <span class="d-sr-only" role="status">{{ copied ? t('views.analytics.uidCopied') : '' }}</span>
-    </template>
-    <v-dialog v-if="manualUid" :model-value="true" max-width="360" :aria-label="copyLabel" @update:model-value="closeManualCopy">
-      <ContentCard :title="copyLabel">
-        <v-text-field :model-value="manualUid" label="UID" readonly autofocus hide-details density="compact"/>
-        <p class="text-body-2 mt-2">{{ t('views.analytics.copyUidManually') }}</p>
-        <template #actions>
-          <v-btn variant="text" @click="closeManualCopy">{{ t('views.common.close') }}</v-btn>
-        </template>
-      </ContentCard>
-    </v-dialog>
+             :aria-label="`${label} ${uid}`" :title="label" @click.stop="copy"/>
+    </AudienceUidCopy>
   </span>
 </template>
 
 <script setup lang="ts">
-import {computed, nextTick, onScopeDispose, ref, useTemplateRef, type ComponentPublicInstance} from 'vue'
+import {computed} from 'vue'
 import {useI18n} from 'vue-i18n'
-import ContentCard from '@/components/common/ContentCard.vue'
+import AudienceUidCopy from '@/components/common/AudienceUidCopy.vue'
 import EventAvatar from '@/components/events/EventAvatar.vue'
-import {copyText} from '@/utilities/clipboard'
 import {audienceAvatarUrl, audienceProfileUrl, audienceUserId} from '@/utilities/eventAssets'
 
 defineOptions({inheritAttrs: false})
@@ -46,38 +35,6 @@ const avatarSources = computed(() => {
   const avatar = audienceAvatarUrl(props.userId)
   return avatar ? [avatar] : []
 })
-const copyLabel = computed(() => t('views.analytics.copyUid'))
-const copyButton = useTemplateRef<ComponentPublicInstance>('copyButton')
-const copiedUid = ref<string>()
-const copied = computed(() => copiedUid.value !== undefined && copiedUid.value === uid.value)
-const manualUid = ref<string>()
-let feedbackTimer: ReturnType<typeof setTimeout> | undefined
-
-async function copyUid(): Promise<void> {
-  const value = uid.value
-  if (!value) {
-    return
-  }
-  const success = await copyText(value)
-  if (!copyButton.value || uid.value !== value) {
-    return
-  }
-  clearTimeout(feedbackTimer)
-  copiedUid.value = success ? value : undefined
-  if (success) {
-    feedbackTimer = setTimeout(() => { copiedUid.value = undefined }, 2000)
-  } else {
-    manualUid.value = value
-  }
-}
-
-async function closeManualCopy(): Promise<void> {
-  manualUid.value = undefined
-  await nextTick()
-  copyButton.value?.$el.focus()
-}
-
-onScopeDispose(() => clearTimeout(feedbackTimer))
 </script>
 
 <style scoped>

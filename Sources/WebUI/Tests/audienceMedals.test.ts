@@ -206,32 +206,93 @@ describe('粉丝牌运营分析', () => {
     } finally { view.unmount() }
   })
 
-  it('比较跨页的两次可用观测，隐藏记录仅可查看', async () => {
-    const old: AudienceMedalSnapshot = { id: 'old', uid, observedAtUtc: '2026-10-01T01:00:00Z', status: 'WornOnly', medals: [], changes: [] }
-    const later: AudienceMedalSnapshot = { ...old, id: 'new', observedAtUtc: '2026-11-11T00:00:00Z', status: 'Complete' }
-    const hidden: AudienceMedalSnapshot = { ...later, id: 'hidden', status: 'Hidden' }
-    const failed: AudienceMedalSnapshot = { ...old, id: 'failed', status: 'Failed', error: 'ApiError' }
-    const history = vi.spyOn(AudienceMedalsAPI, 'history').mockImplementation(async (_, page) => ({
-      items: page === 1 ? [later, hidden, failed] : [old], page, pageSize: 3, total: 4,
+  it('时间轴默认显示最新记录，拖到两次采集之间时仅显示当时已知的牌子与变化', async () => {
+    const snapshots: AudienceMedalSnapshot[] = [1, 2, 5].map((day, index) => ({
+      id: 'day-' + day, uid, observedAtUtc: '2026-12-0' + day + 'T00:00:00Z', status: 'Complete',
+      medals: [{ targetName: '主播', targetUid: uid, name: '紫桃', level: index + 20, wearing: true }],
+      changes: index ? [{ targetUid: uid, kind: 'LevelChanged', previousLevel: index + 19, level: index + 20 }] : [],
     }))
-    const changes = [{ kind: 'FirstSeen' as const, targetUid: uid, level: 12 }]
-    const compare = vi.spyOn(AudienceMedalsAPI, 'compare').mockResolvedValue({ beforeId: 'old', afterId: 'new',
-      beforeObservedAtUtc: old.observedAtUtc, afterObservedAtUtc: later.observedAtUtc, changes })
-    const view = mount(OperationsMedalHistory, { props: { uid, timeZone: 'Asia/Shanghai' }, global: { plugins: [i18n],
-      stubs: { ...stubs, VPagination: { emits: ['update:modelValue'], template: '<button @click="$emit(\'update:modelValue\',2)">下一页</button>' } } } })
+    vi.spyOn(AudienceMedalsAPI, 'timeline').mockResolvedValue(snapshots)
+    const read = vi.spyOn(AudienceMedalsAPI, 'observation').mockImplementation(async (_, id) => snapshots.find(s => s.id === id)!)
+    const view = mount(OperationsMedalHistory, { props: { uid, timeZone: 'Asia/Shanghai' }, global: { plugins: [i18n], stubs } })
     try {
-      expect(history).not.toHaveBeenCalled()
-      await view.get('button').trigger('click')
       await flushPromises()
-      expect(view.findAll('.medal-observation')[1]!.findAll('button')).toHaveLength(0)
-      expect(view.findAll('.medal-observation')[2]!.get('details').text()).toContain('哔哩哔哩接口返回错误')
-      await view.findAll('button').find(b => b.text() === '选为观测 A')!.trigger('click')
-      await view.findAll('button').find(b => b.text() === '下一页')!.trigger('click')
+      expect(view.get('.medal').text()).toBe('紫桃22')
+      expect(read).toHaveBeenCalledTimes(1)
+      await view.get('[aria-label="收起粉丝牌"]').trigger('click')
+      expect(view.get<HTMLElement>('.medal-history').element.style.display).toBe('none')
+      await view.get('[aria-label="展开粉丝牌"]').trigger('click')
+      expect(view.get<HTMLElement>('.medal-history').element.style.display).not.toBe('none')
+      const slider = view.get<HTMLElement>('[role="slider"]')
+      slider.element.setPointerCapture = vi.fn()
+      vi.spyOn(slider.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 0, 400, 32))
+      slider.element.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, clientX: 410 }))
+      slider.element.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 310 }))
+      slider.element.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }))
       await flushPromises()
-      await view.findAll('button').find(b => b.text() === '选为观测 B')!.trigger('click')
+      expect(slider.attributes('aria-valuenow')).toBe('2')
+      expect(view.get('.timeline-cursor').text()).toContain('12/04')
+      expect(view.get('.observation-heading').text()).toContain('12/02')
+      expect(view.get('.medal').text()).toBe('紫桃21')
+      expect(view.get('.medal-list').text()).toContain('佩戴中')
+      expect(view.getComponent(MedalChangesTable).props('changes')).toEqual(snapshots[1]!.changes)
+      await slider.trigger('keydown', { key: 'End' })
       await flushPromises()
-      expect(compare).toHaveBeenCalledExactlyOnceWith(uid, 'old', 'new', expect.any(AbortSignal))
-      expect(view.getComponent(MedalChangesTable).props('changes')).toEqual(changes)
+      expect(view.get('.medal').text()).toBe('紫桃22')
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally { view.unmount() }
+  })
+
+  it('失败时标出上次可用记录的时间，隐藏记录单独展示，同一时间的采集可逐条查看', async () => {
+    const old: AudienceMedalSnapshot = { id: 'old', uid, observedAtUtc: '2026-12-01T00:00:00Z', status: 'WornOnly',
+      medals: [{ targetUid: uid, targetName: '', name: '小夜', level: 9, wearing: true }], changes: [] }
+    const hidden: AudienceMedalSnapshot = { ...old, id: 'hidden', status: 'Hidden', medals: [] }
+    const failed: AudienceMedalSnapshot = { ...old, observedAtUtc: '2026-12-06T00:00:00Z', id: 'failed', status: 'Failed', error: 'ApiError', medals: [] }
+    vi.spyOn(AudienceMedalsAPI, 'timeline').mockResolvedValue([old, hidden, failed])
+    const read = vi.spyOn(AudienceMedalsAPI, 'observation').mockImplementation(async (_, id) => id === failed.id ? failed : old)
+    const view = mount(OperationsMedalHistory, { props: { uid, timeZone: 'Asia/Shanghai' }, global: { plugins: [i18n], stubs } })
+    try {
+      await flushPromises()
+      expect(view.text()).toContain('哔哩哔哩接口返回错误')
+      expect(view.findAll('.observation-heading').map(row => row.text())).toEqual([
+        expect.stringContaining('12/06'), expect.stringContaining('12/01')])
+      expect(view.text()).toContain('上次可用记录')
+      expect(view.get('.medal').text()).toBe('小夜9')
+      const slider = view.get('[role="slider"]')
+      await slider.trigger('keydown', { key: 'ArrowLeft' })
+      expect(view.text()).toContain('不可见')
+      expect(view.find('.medal').exists()).toBe(false)
+      await slider.trigger('keydown', { key: 'ArrowLeft' })
+      await flushPromises()
+      expect(view.get('.medal').text()).toBe('小夜9')
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally { view.unmount() }
+  })
+
+  it('单次观测直接展示，切换观众和快速拖动时丢弃迟到的详情', async () => {
+    const base: AudienceMedalSnapshot = { id: 'one', uid, observedAtUtc: '2026-12-01T00:00:00Z', status: 'WornOnly', medals: [], changes: [] }
+    const two = { ...base, id: 'two' }
+    const three = { ...base, id: 'three' }
+    vi.spyOn(AudienceMedalsAPI, 'timeline').mockResolvedValueOnce([base, two, three]).mockResolvedValueOnce([base]).mockResolvedValueOnce([])
+    let resolveOld!: (value: AudienceMedalSnapshot) => void
+    const read = vi.spyOn(AudienceMedalsAPI, 'observation').mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+      .mockResolvedValueOnce({ ...two, status: 'Complete' }).mockResolvedValueOnce(base)
+    const view = mount(OperationsMedalHistory, { props: { uid, timeZone: 'Asia/Shanghai' }, global: { plugins: [i18n], stubs } })
+    try {
+      await flushPromises()
+      await view.get('[role="slider"]').trigger('keydown', { key: 'ArrowLeft' })
+      await flushPromises()
+      expect(read.mock.calls[0]![2]!.aborted).toBe(true)
+      expect(view.text()).toContain('本次完整牌墙为空')
+      await view.setProps({ uid: '123' })
+      await flushPromises()
+      expect(view.find('[role="slider"]').exists()).toBe(false)
+      resolveOld(three)
+      await flushPromises()
+      expect(view.text()).toContain('未观测到佩戴中的粉丝牌')
+      await view.setProps({ uid: '456' })
+      await flushPromises()
+      expect(view.text()).toContain('尚无该观众的粉丝牌观测')
     } finally { view.unmount() }
   })
 

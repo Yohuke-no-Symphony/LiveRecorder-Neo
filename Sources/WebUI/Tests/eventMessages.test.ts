@@ -10,6 +10,7 @@ import InlineEmoticons from '../src/components/events/InlineEmoticons.vue'
 import RedPocketContent from '../src/components/events/RedPocketContent.vue'
 
 const mounted: VueWrapper[] = []
+const stubs = { VIcon: true, VBtn: true, VTextField: true, VDialog: true }
 
 function event(patch: Partial<RecordedEvent> = {}): RecordedEvent
 {
@@ -18,12 +19,12 @@ function event(patch: Partial<RecordedEvent> = {}): RecordedEvent
 
 function mountRow(value: RecordedEvent): VueWrapper
 {
-  const wrapper = mount(EventMessageRow, { props: { event: value, sessionId: 'session-1' }, global: { plugins: [i18n], stubs: { VIcon: true } } })
+  const wrapper = mount(EventMessageRow, { props: { event: value, sessionId: 'session-1' }, global: { plugins: [i18n], stubs } })
   mounted.push(wrapper)
   return wrapper
 }
 
-afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); vi.restoreAllMocks() })
+afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('可信事件图片地址', () =>
 {
@@ -50,6 +51,67 @@ describe('可信事件图片地址', () =>
 
 describe('消息身份与行内内容', () =>
 {
+  it('点击发送者和被回复的姓名分别复制其完整 UID，时间仍能独立跳转', async () =>
+  {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const uid = '9223372036854775807'
+    const replyUid = '9007199254740995'
+    const wrapper = mountRow(event({ userId: uid, payload: { replyUid, replyUserName: '原发言者' } }))
+    await wrapper.get('button.identity-name').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('button.identity-name').text()).toContain('已复制 UID')
+    await wrapper.get('.reply-name button').trigger('click')
+    await flushPromises()
+    expect(writeText.mock.calls).toEqual([[uid], [replyUid]])
+    expect(wrapper.emitted('seek')).toBeUndefined()
+    await wrapper.get('.event-time').trigger('click')
+    expect(wrapper.emitted('seek')).toEqual([[65000]])
+  })
+
+  it('公开的红包发送者与中奖者可分别复制，神秘人、未知或不精确的 UID 不提供复制', async () =>
+  {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const winners = [
+      { uid: 42, userName: '中奖者' }, { uid: '43', userName: '隐藏姓名', isMystery: true },
+      { uid: 2 ** 53, userName: '精度未知' },
+    ]
+    const wrapper = mountRow(event({ kind: 'RedPocket', userId: '', userName: '', payload: { redPocket: {
+      hasResult: true, senderUid: '9007199254740999', senderName: '红包发送者', winners,
+    } } }))
+    expect(wrapper.get('.identity-name').text()).toBe('红包发送者')
+    await wrapper.get('button.identity-name').trigger('click')
+    await wrapper.get('button.winner-name').trigger('click')
+    expect(wrapper.findAll('button.winner-name')).toHaveLength(1)
+    expect(writeText.mock.calls).toEqual([['9007199254740999'], ['42']])
+    await wrapper.setProps({ event: event({ kind: 'RedPocket', payload: { redPocket: { isMystery: true } } }) })
+    expect(wrapper.find('button.identity-name').exists()).toBe(false)
+    expect(wrapper.find('.event-avatar img').exists()).toBe(false)
+    expect(wrapper.get('.identity-name').text()).toBe(i18n.global.t('components.events.mystery'))
+    await wrapper.setProps({ event: event({ userId: '0', payload: { replyUid: '12', replyIsMystery: true, replyUserName: '隐藏姓名' } }) })
+    expect(wrapper.find('button.identity-name').exists()).toBe(false)
+    expect(wrapper.find('.reply-name button').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('隐藏姓名')
+  })
+
+  it('等待剪贴板期间回收消息行时，旧用户的失败结果不能打开新用户的手动复制窗口', async () =>
+  {
+    let rejectWrite!: () => void
+    const writeText = vi.fn(() => new Promise<void>((_, reject) => { rejectWrite = () => reject(new Error('denied')) }))
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const wrapper = mountRow(event({ userId: '1' }))
+    await wrapper.get('button.identity-name').trigger('click')
+    await wrapper.setProps({ event: event({ userId: '2' }) })
+    rejectWrite()
+    await flushPromises()
+    expect(wrapper.find('v-dialog-stub').exists()).toBe(false)
+    await wrapper.get('button.identity-name').trigger('click')
+    rejectWrite()
+    await flushPromises()
+    expect(wrapper.get('v-dialog-stub').attributes('aria-label')).toBe('复制 UID')
+  })
+
   it('头像姓名成组、粉丝牌独立显示一次、时间在身份行右侧并可跳转', async () =>
   {
     const wrapper = mountRow(event({ payload: { isRoomAdmin: true, roomGuardLevel: 2, medalName: '紫桃', medalLevel: 27 } }))

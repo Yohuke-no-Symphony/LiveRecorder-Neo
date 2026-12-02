@@ -18,7 +18,8 @@
     <div v-if="hasResult && winners.length" class="pocket-winners">
       <div v-for="(winner, index) in winners" :key="index" class="pocket-winner">
         <EventAvatar :sources="winnerSources(winner)" :name="winnerName(winner)" class="winner-avatar"/>
-        <span class="winner-name">{{ winnerName(winner) }}</span><span>{{ winnerAward(winner) }}</span></div>
+        <AudienceUidCopy class="winner-name" :name="winnerName(winner)" :user-id="winner.isMystery === true ? undefined : winner.uid"/>
+        <span>{{ winnerAward(winner) }}</span></div>
     </div>
   </div>
 </template>
@@ -29,7 +30,8 @@ import {computed} from 'vue'
 import type {RecordedEvent} from '@/models/media'
 import {formatDate, formatNumber} from '@/utilities/format'
 import {numberValue, objectValue, redPocketData, safeImageUrl, textValue} from '@/utilities/eventPresentation'
-import {audienceAvatarUrl} from '@/utilities/eventAssets'
+import {audienceAvatarUrl, audienceUserId} from '@/utilities/eventAssets'
+import AudienceUidCopy from '@/components/common/AudienceUidCopy.vue'
 import EventAvatar from '@/components/events/EventAvatar.vue'
 import EventImage from '@/components/events/EventImage.vue'
 
@@ -48,7 +50,8 @@ const endTime = computed(() => {
 })
 
 function winnerName(winner: Record<string, unknown>): string {
-  return winner.isMystery === true ? t('components.events.mystery') : textValue(winner.userName) || (winner.uid ? `UID ${winner.uid}` : t('components.events.guest'))
+  const uid = audienceUserId(winner.uid)
+  return winner.isMystery === true ? t('components.events.mystery') : textValue(winner.userName) || (uid ? `UID ${uid}` : t('components.events.guest'))
 }
 
 function winnerSources(winner: Record<string, unknown>): string[] {
@@ -137,7 +140,7 @@ function winnerAward(winner: Record<string, unknown>): string {
   --event-avatar-size: 20px;
 }
 
-.winner-name {
+.pocket-winner :deep(.winner-name) {
   color: rgba(var(--v-theme-on-surface), .55);
   margin-right: auto;
 }</style>

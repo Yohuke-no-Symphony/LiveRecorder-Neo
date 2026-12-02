@@ -26,7 +26,7 @@ const virtualScroll = defineComponent({
     return () => h('div', (props.items as RecordedEvent[]).flatMap(item => slots.default?.({ item }) ?? []))
   },
 })
-const stubs = { VCard: container, VBtn: button, VAlert: container, VVirtualScroll: virtualScroll, VIcon: true, VProgressLinear: true }
+const stubs = { VCard: container, VBtn: button, VAlert: container, VVirtualScroll: virtualScroll, VIcon: true, VProgressLinear: true, VDialog: true, VTextField: true }
 
 function event(sequence: number, offsetMs = sequence * 1000, text = `译者【同传 ${sequence}】后缀`): RecordedEvent
 {
@@ -163,6 +163,28 @@ describe('同传列表和播放侧栏', () =>
       await nextTick()
       expect(wrapper.text()).toContain(title)
     }
+  })
+
+  it('初次加载与增量同传均可精确复制作者 UID，点击昵称不会跳转', async () =>
+  {
+    const uids = ['9223372036854775807', '9007199254740993']
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    vi.spyOn(MediaAPI, 'eventSnapshot')
+      .mockResolvedValueOnce(snapshot([{ ...event(1), userId: uids[0]! }]))
+      .mockResolvedValueOnce({ ...snapshot([{ ...event(2), userId: uids[1]! }]), reset: false, cursor: 'cursor-2' })
+    const wrapper = mount(SessionTranslationPanel, { props: { sessionId: 'session-1', durationMs: 180000, enabled: true, isLive: true }, global: { plugins: [i18n], stubs } })
+    mounted.push(wrapper)
+    await flushPromises()
+    await wrapper.get('button.translation-author').trigger('click')
+    await wrapper.get('[aria-label="刷新同传"]').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button.translation-author')[1]!.trigger('click')
+    expect(writeText.mock.calls).toEqual(uids.map(uid => [uid]))
+    expect(wrapper.find('button button').exists()).toBe(false)
+    expect(wrapper.emitted('seek')).toBeUndefined()
+    await wrapper.findAll('.translation-entry')[1]!.trigger('click')
+    expect(wrapper.emitted('seek')).toEqual([[2000]])
   })
 
   it('加载失败不显示成功空状态，未录制弹幕明确提示', async () =>

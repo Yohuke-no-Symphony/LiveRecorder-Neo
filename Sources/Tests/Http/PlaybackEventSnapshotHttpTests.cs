@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.WebUtilities;
 using MongoDB.Driver;
 using Xunit;
 using Yohuke.LiveRecorder.Application.Localization;
@@ -14,6 +15,51 @@ namespace Yohuke.LiveRecorder.Http.Tests;
 /// <summary>验证完整事件快照的权限、浏览器条件缓存及直播追加协议。</summary>
 public sealed class PlaybackEventSnapshotHttpTests
 {
+    /// <summary>旧档案的长 UID 在快照、窗口及分页中以精确字符串返回，旧版浏览器快照重新全量读取。</summary>
+    [MongoHttpFact]
+    public async Task PlaybackReadsPreserveExactNestedAudienceIdsAndResetLegacyCursors()
+    {
+        await using var fixture = await CreateFixtureAsync();
+        var session = await SeedSessionAsync(fixture);
+        await WriteAsync(fixture, session,
+            new() { OffsetMs = 1000, Payload = new() { ["replyUid"] = long.MaxValue } },
+            new()
+            {
+                Kind = "RedPocket", OffsetMs = 2000, Payload = new()
+                {
+                    ["redPocket"] = new JsonObject
+                    {
+                        ["senderUid"] = long.MaxValue - 1,
+                        ["winners"] = new JsonArray(new JsonObject { ["uid"] = long.MaxValue - 2 },
+                            new JsonObject { ["uid"] = "9007199254740993" })
+                    }
+                }
+            });
+        var events = $"/api/sessions/{session.Id}/events";
+        using var initial = await fixture.Admin.Client.GetAsync(events + "/snapshot");
+        var snapshot = (await initial.Content.ReadFromJsonAsync<JsonObject>())!;
+        var oldCursor = JsonNode.Parse(WebEncoders.Base64UrlDecode(snapshot["cursor"]!.GetValue<string>()))!;
+        oldCursor["schemaVersion"] = 3;
+        var encodedCursor = WebEncoders.Base64UrlEncode(JsonSerializer.SerializeToUtf8Bytes(oldCursor));
+        using var request = new HttpRequestMessage(HttpMethod.Get, events + "/snapshot?cursor=" + encodedCursor);
+        request.Headers.IfNoneMatch.Add(initial.Headers.ETag!);
+        using var response = await fixture.Admin.Client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var reset = (await response.Content.ReadFromJsonAsync<JsonObject>())!;
+        Assert.True(reset["reset"]!.GetValue<bool>());
+        var window = (await fixture.Admin.Client.GetFromJsonAsync<JsonObject>(events + "/playback?offsetMs=0"))!;
+        var page = (await fixture.Admin.Client.GetFromJsonAsync<JsonObject>(events))!;
+        foreach (var result in new[] { reset, window, page })
+        {
+            var items = result["items"]!.AsArray();
+            Assert.Equal("9223372036854775807", items[0]!["payload"]!["replyUid"]!.GetValue<string>());
+            var pocket = items[1]!["payload"]!["redPocket"]!;
+            Assert.Equal("9223372036854775806", pocket["senderUid"]!.GetValue<string>());
+            Assert.Equal("9223372036854775805", pocket["winners"]![0]!["uid"]!.GetValue<string>());
+            Assert.Equal("9007199254740993", pocket["winners"]![1]!["uid"]!.GetValue<string>());
+        }
+    }
+
     /// <summary>完整快照使用私有条件缓存，省略原始协议而保留展示负载及当前规则匹配结果。</summary>
     [MongoHttpFact]
     public async Task SnapshotIsPrivateConditionallyCacheableAndOmitsRawProtocol()

@@ -11,7 +11,7 @@ import {computed} from 'vue'
 import {useI18n} from 'vue-i18n'
 import type {RecordedEvent} from '@/models/media'
 import {guardLevelName, numberValue, textValue} from '@/utilities/eventPresentation'
-import FanMedal from '@/components/events/FanMedal.vue'
+import FanMedal from '@/components/common/FanMedal.vue'
 
 const props = defineProps<{ event: RecordedEvent }>()
 const {t} = useI18n()

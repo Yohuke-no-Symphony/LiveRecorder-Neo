@@ -29,14 +29,14 @@ export function audienceUserId(value: unknown): string | undefined
   return userId
 }
 
-export function eventAvatarSources(sessionId: string, event: RecordedEvent): string[]
+export function eventAvatarSources(sessionId: string, event: RecordedEvent, userId = event.userId): string[]
 {
   const sources: string[] = []
   if (sessionId && Number.isSafeInteger(event.sequence) && event.sequence > 0 && safeImageUrl(event.avatarUrl))
   {
     sources.push(getServerUrl(`/api/sessions/${encodeURIComponent(sessionId)}/events/${event.sequence}/avatar`))
   }
-  const audience = audienceAvatarUrl(event.userId)
+  const audience = audienceAvatarUrl(userId)
   if (audience)
   {
     sources.push(audience)

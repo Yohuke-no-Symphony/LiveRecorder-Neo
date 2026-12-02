@@ -23,6 +23,11 @@ const SNAPSHOT_FORMAT = 'events-v1'
 const LIVE_PERSIST_INTERVAL_MS = 60000
 const snapshotKey: InjectionKey<ReturnType<typeof createSessionEventSnapshot>> = Symbol('session-event-snapshot')
 
+function toTranslation({sequence, offsetMs, userId, userName, text}: RecordedEvent): TranslationDanmu
+{
+  return { sequence, offsetMs, userId, userName, text }
+}
+
 export function provideSessionEventSnapshot(options: SessionEventSnapshotOptions)
 {
   const state = createSessionEventSnapshot(options)
@@ -152,12 +157,12 @@ function createSessionEventSnapshot(options: SessionEventSnapshotOptions)
       else if (restoring)
       {
         const selected = new Set(sequences)
-        translations.value = items.filter(item => selected.has(item.sequence)).map(item => ({ sequence: item.sequence, offsetMs: item.offsetMs, userName: item.userName, text: item.text }))
+        translations.value = items.filter(item => selected.has(item.sequence)).map(toTranslation)
       }
       else if (additions.length)
       {
         const selected = new Set(response.translationSequences)
-        const translated = additions.filter(item => selected.has(item.sequence)).map(item => ({ sequence: item.sequence, offsetMs: item.offsetMs, userName: item.userName, text: item.text }))
+        const translated = additions.filter(item => selected.has(item.sequence)).map(toTranslation)
         translations.value = mergePlaybackEntries(translations.value, translated)
       }
       hasSnapshot.value = true
