@@ -2,11 +2,11 @@
   <section class="agent-workspace" :aria-label="t('agentChat.title')" @keydown.esc="closePanels">
     <AgentHistoryLayout v-model:open="historyOpen">
       <template #history>
+        <v-btn prepend-icon="mdi-square-edit-outline" class="agent-new" variant="text" :disabled="busy" @click="newChat">{{ t('agentChat.newChat') }}</v-btn>
         <header>
-          <v-btn prepend-icon="mdi-square-edit-outline" class="agent-new" variant="text" :disabled="busy" @click="newChat">{{ t('agentChat.newChat') }}</v-btn>
+          <h2 class="agent-history-title">{{ t('agentChat.history') }}</h2>
           <v-btn icon="mdi-close" size="small" variant="text" class="agent-mobile" :aria-label="t('agentChat.close')" @click="historyOpen = false"/>
         </header>
-        <h2 class="agent-history-title">{{ t('agentChat.history') }}</h2>
         <div class="agent-history-list">
           <ContentLoadError v-if="historyError" :message="historyError" @retry="loadHistory()"/>
           <div v-for="item in conversations" :key="item.id" class="agent-history-row" :class="{'is-selected':item.id === id}">
@@ -544,7 +544,7 @@ function removeChat(): void
 .agent-history header,.agent-top,.agent-edit { display: flex; align-items: center; gap: 6px; }
 .agent-history header { justify-content: space-between; }
 .agent-history-title { margin: 14px 10px 8px; color: rgba(var(--v-theme-on-surface), .65); font-size: .8rem; font-weight: 600; }
-.agent-new { justify-content: start; }
+.agent-new { flex: none; justify-content: start; }
 .agent-history-list { display: grid; align-content: start; min-height: 0; overflow-y: auto; }
 .agent-history-row { display: flex; align-items: center; min-width: 0; border-radius: 9px; }
 .agent-history-row:hover { background: rgba(var(--v-theme-on-surface), .08); }
