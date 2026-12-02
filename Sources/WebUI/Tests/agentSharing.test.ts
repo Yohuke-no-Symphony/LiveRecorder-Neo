@@ -216,7 +216,7 @@ describe('已有 Agent 会话', () => {
   })
 
   it('历史对话通过真实 composer 选择新供应商、模型与强度，只用于发送的新回合', async () => {
-    const send = vi.spyOn(AgentAPI,'send').mockResolvedValue(undefined)
+    const send = vi.spyOn(AgentAPI,'send').mockResolvedValue(turn('next','Queued'))
     const {wrapper,original} = await openHistory()
     await wrapper.get('.picker-trigger').trigger('click')
     await wrapper.get('.model-toggle').trigger('click')

@@ -15,7 +15,7 @@
       <button v-if="canCancel" type="button" class="agent-round" :aria-label="t('agentChat.stop')" :title="t('agentChat.stop')"
               :disabled="!!action" @click="emit('cancel')"><v-icon icon="mdi-stop" size="18"/></button>
       <button v-if="!canCancel || input.trim()" type="submit" class="agent-round" :aria-label="sendLabel" :title="sendLabel"
-              :disabled="!canCompose || !input.trim() || !!action"><v-icon icon="mdi-arrow-up" size="21"/></button>
+              :disabled="!canCompose || !input.trim() || !!action" @mousedown.prevent><v-icon icon="mdi-arrow-up" size="21"/></button>
     </div>
     <div v-if="activeQuery" class="agent-mention-menu">
       <ul :id="listId" role="listbox" :aria-label="t('agentChat.mentionCandidates')" :aria-busy="loading">

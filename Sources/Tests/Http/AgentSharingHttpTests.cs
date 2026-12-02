@@ -55,10 +55,17 @@ public sealed class AgentSharingHttpTests
         var digest = Digest("uid,count\n42,1");
         var file = new AgentArtifact { OwnerId = original.OwnerId, ConversationId = id, TurnId = turn.Id, Size = 14,
             Name = "example.csv", ContentType = "text/csv", Sha256 = digest };
+        const string report = "<title>观众</title><p>Audience total: 42</p>";
+        var html = new AgentArtifact
+        {
+            OwnerId = original.OwnerId, ConversationId = id, TurnId = turn.Id, Size = Encoding.UTF8.GetByteCount(report),
+            Name = "audience.html", ContentType = AgentArtifact.HTML_CONTENT_TYPE, Sha256 = Digest(report)
+        };
         var directory = Path.Combine(site.DataDirectory, "agent", "files", Digest(original.OwnerId));
         Directory.CreateDirectory(directory);
         await File.WriteAllTextAsync(Path.Combine(directory, digest), "uid,count\n42,1");
-        await site.Context.Collection<AgentArtifact>("agent_artifacts").InsertOneAsync(file);
+        await File.WriteAllTextAsync(Path.Combine(directory, html.Sha256), report);
+        await site.Context.Collection<AgentArtifact>("agent_artifacts").InsertManyAsync([file, html]);
         var url = "/api/agent/conversations/" + id;
         var grant = url + "/shares/" + account.Id;
         await Ok(site.Admin, HttpMethod.Put, grant, new { throughTurnId = turn.Id });
@@ -70,8 +77,10 @@ public sealed class AgentSharingHttpTests
         Assert.Equal(1, page["turns"]![0]!["guidanceActivityCounts"]![0]!.GetValue<int>());
         Assert.DoesNotContain("private-tool", page.ToJsonString());
         Assert.DoesNotContain("raw-private-transcript", page.ToJsonString());
-        var download = shareUrl + "/artifacts/" + file.Id;
-        Assert.Equal("uid,count\n42,1", await viewer.Client.GetStringAsync(download));
+        var download = shareUrl + "/artifacts/" + html.Id;
+        using var sharedHtml = await viewer.Client.GetAsync(download);
+        Assert.Equal("attachment", sharedHtml.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal(report, await sharedHtml.Content.ReadAsStringAsync());
 
         await turns.UpdateOneAsync(t => t.Id == turn.Id, Builders<AgentTurn>.Update.Set(t => t.Draft, "原会话已更新"));
         var future = new AgentTurn { ConversationId = id, OwnerId = original.OwnerId, State = "Completed", Draft = "新消息" };
@@ -109,8 +118,13 @@ public sealed class AgentSharingHttpTests
         Assert.Equal("有 42 位观众", Assert.Single(copied["turns"]!.AsArray())!["draft"]!.ToString());
         Assert.Null(copied["conversation"]!["parentId"]);
         Assert.Equal(1, copied["turns"]![0]!["guidanceActivityCounts"]![0]!.GetValue<int>());
-        var copiedFile = Assert.Single(copied["artifacts"]!.AsArray())!;
+        var copiedFiles = copied["artifacts"]!.AsArray();
+        var copiedFile = copiedFiles.Single(f => f!["name"]!.ToString() == file.Name)!;
         Assert.Equal("uid,count\n42,1", await viewer.Client.GetStringAsync(forkUrl + "/artifacts/" + copiedFile["id"]));
+        var copiedHtml = copiedFiles.Single(f => f!["name"]!.ToString() == html.Name)!;
+        using var forkedHtml = await viewer.Client.GetAsync(forkUrl + "/artifacts/" + copiedHtml["id"]);
+        Assert.Equal("attachment", forkedHtml.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal(report, await forkedHtml.Content.ReadAsStringAsync());
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         await using var model = builder.Build();
@@ -122,18 +136,18 @@ public sealed class AgentSharingHttpTests
             Assert.DoesNotContain("private-tool", history);
             if (Interlocked.Increment(ref rounds) == 1)
             {
-                Assert.Contains("shared/" + digest, history);
+                Assert.Contains("shared/" + html.Sha256, history);
                 return Results.Json(new { choices = new[] { new { finish_reason = "tool_calls", message = new { role = "assistant",
                     tool_calls = new[] { new { id = "read-import", type = "function", function = new { name = "read_file",
-                        arguments = JsonSerializer.Serialize(new { path = "shared/" + digest + ".csv" }) } } } } } } });
+                        arguments = JsonSerializer.Serialize(new { path = "shared/" + html.Sha256 + ".html" }) } } } } } } });
             }
-            Assert.Contains("42,1", history);
+            Assert.Contains("Audience total: 42", history);
             return Results.Json(new { choices = new[] { new { finish_reason = "stop", message = new { role = "assistant", content = "副本可读" } } } });
         });
         await model.StartAsync();
         await Ok(site.Admin, HttpMethod.Put, "/api/settings/agent", new AiSettings { Enabled = true, Provider = "Custom",
             Model = "shared-data", ApiKey = "local-test", BaseUrl = model.Urls.Single() + "/v1" });
-        var follow = await Json(viewer, HttpMethod.Post, forkUrl + "/turns", new { clientId = "next", question = "读取这份 CSV。" });
+        var follow = await Json(viewer, HttpMethod.Post, forkUrl + "/turns", new { clientId = "next", question = "读取这份 HTML 报告。" });
         var worker = await Json(site.Admin, HttpMethod.Post, "/api/transcoding/workers", new { name = "receiver-worker", kind = "Agent" });
         using var api = new HttpClient { BaseAddress = new Uri(site.Address, "/api/agent-worker/") };
         api.DefaultRequestHeaders.Add("X-Worker-Id", worker["worker"]!["id"]!.ToString());

@@ -30,7 +30,7 @@ function stateFor(doc: ReturnType<typeof messageDoc>)
 
 function attributes(): Record<string, string>
 {
-  const attributes: Record<string,string> = {role:'textbox', class:'agent-input', 'aria-label':props.label,
+  const attributes: Record<string,string> = {role:'textbox', tabindex:'0', class:'agent-input', 'aria-label':props.label,
     'aria-placeholder':props.placeholder, 'aria-multiline':'true', 'aria-autocomplete':'list', 'aria-readonly':String(!props.editable)}
   if (props.listId) { attributes['aria-controls'] = props.listId }
   if (props.activeOption) { attributes['aria-activedescendant'] = props.activeOption }

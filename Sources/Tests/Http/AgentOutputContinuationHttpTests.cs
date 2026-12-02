@@ -65,12 +65,12 @@ public sealed class AgentOutputContinuationHttpTests
             }
         });
         await provider.StartAsync();
-        var history = scenario is "stalled" or "near" ? new JsonArray(new JsonObject { ["question"] = "旧问题", ["answer"] = scenario == "near" ? new string('A', 19400) : "旧回答",
+        var history = scenario is "stalled" or "near" ? new JsonArray(new JsonObject { ["question"] = "旧问题", ["answer"] = scenario == "near" ? new string('A', 180_000) : "旧回答",
             ["operatorUpdates"] = new JsonArray("保留口径") }) : new JsonArray();
         var input = new
         {
             settings = new AiSettings { Model = "mock", Provider = "Custom", BaseUrl = provider.Urls.Single(),
-                MaxOutputTokens = 256, ContextWindowTokens = scenario == "near" ? 8192 : 0, MaxModelRequests = scenario == "limited" ? 1 : 0 }, apiKey = "",
+                MaxOutputTokens = 256, ContextWindowTokens = scenario == "near" ? 65_536 : 0, MaxModelRequests = scenario == "limited" ? 1 : 0 }, apiKey = "",
             tools = new[] { "read_metric", "read_room" }.Select(n => new { type = "function", function = new { name = n,
                 parameters = new { type = "object" } } }).ToArray(), question = "检查数据", asOfUtc = DateTime.UtcNow, timeZone = "Asia/Shanghai", history
         };

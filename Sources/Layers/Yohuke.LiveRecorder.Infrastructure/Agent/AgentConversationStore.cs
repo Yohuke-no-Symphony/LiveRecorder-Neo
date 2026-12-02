@@ -128,8 +128,19 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
     public async Task<AgentConversation> CreateAsync(string owner, JsonObject body, CancellationToken ct)
     {
         var conversation = new AgentConversation { OwnerId = owner, TitleState = "Pending", Title = Title(body["title"]?.ToString() ?? "") };
-        await Conversations.InsertOneAsync(conversation, cancellationToken: ct);
-        return conversation;
+        if (body.ContainsKey("clientId"))
+        {
+            conversation.Id = Hash(JsonSerializer.Serialize(new[] { "create", owner, Required(body, "clientId", 128) }));
+        }
+        try
+        {
+            await Conversations.InsertOneAsync(conversation, cancellationToken: ct);
+            return conversation;
+        }
+        catch (MongoWriteException error) when (body.ContainsKey("clientId") && error.WriteError.Category == ServerErrorCategory.DuplicateKey)
+        {
+            return await OwnedAsync(conversation.Id, owner, ct);
+        }
     }
 
     /// <summary>通过旧回合解析独立会话地址。</summary>

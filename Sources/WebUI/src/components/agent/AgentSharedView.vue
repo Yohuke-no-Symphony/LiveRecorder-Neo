@@ -9,15 +9,18 @@
     <div v-if="page" class="shared-scroll">
       <div class="shared-page">
         <v-btn v-if="page.nextBefore" variant="text" size="small" :loading="loading" @click="read(true)">{{ t('agentChat.more') }}</v-btn>
-        <article v-for="{turn, files, images} in sharedTurns" :key="turn.id">
+        <article v-for="{turn, attachments, linkedFiles, timeline} in sharedTurns" :key="turn.id">
           <p class="shared-question"><AgentMentionText :text="turn.question" :mentions="turn.mentions"/></p>
-          <template v-for="part in agentTimeline(turn)" :key="part.key">
+          <template v-for="part in timeline" :key="part.key">
             <p v-if="part.kind === 'guidance'" class="shared-question"><AgentMentionText :text="part.text" :mentions="part.mentions"/></p>
             <p v-else-if="part.kind === 'activity'" class="muted"><v-icon icon="mdi-tools" size="16"/> {{ activityLabel(part.activity) }}</p>
-            <AgentMarkdown v-else :text="part.text" :files="images" @file="previewId = $event.id"/>
+            <AgentHtmlPreview v-else-if="part.kind === 'report'" :id="reportElementId(turn.id, part.file.id)"
+                              :file="part.file" source="share" :source-id="shareId"/>
+            <AgentMarkdown v-else :block="part.block" :files="linkedFiles"
+                          @file="file => isHtmlReport(file) ? focusReport(turn.id, file.id) : previewId = file.id"/>
           </template>
           <p v-if="turn.state !== 'Completed'" class="muted">{{ t('agentChat.states.' + turn.state) }}</p>
-          <div v-for="file in files" :key="file.id" class="shared-file">
+          <div v-for="file in attachments" :key="file.id" class="shared-file">
             <button v-if="file.contentType === 'image/png'" type="button" class="shared-image" :aria-label="t('agentChat.preview') + ' · ' + file.name"
                     @click="previewId = file.id">
               <img :src="AgentAPI.sharedFile(shareId, file.id)" :alt="file.name" loading="lazy"/>
@@ -45,6 +48,8 @@ import {ApiError} from '@/apis/APIBase'
 import type {AgentConversation,AgentSharePage,AgentSharedTurn} from '@/models/agentChat'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import ContentLoading from '@/components/common/ContentLoading.vue'
+import AgentHtmlPreview from './AgentHtmlPreview.vue'
+import {focusReport, isHtmlReport, reportElementId, reportTimeline} from './agentReports'
 import AgentMarkdown from './AgentMarkdown.vue'
 import AgentImagePreview from './AgentImagePreview.vue'
 import {agentTimeline} from './agentTimeline'
@@ -59,7 +64,9 @@ const sharedTurns = computed(() => {
   const byId = new Map(page.value.files.map(file => [file.id, file]))
   return page.value.turns.map(turn => {
     const files = turn.artifactIds.map(id => byId.get(id)).filter(file => file !== undefined)
-    return {turn, files, images: files.filter(file => file.contentType === 'image/png')}
+    const linkedFiles = files.filter(file => isHtmlReport(file) || file.contentType === 'image/png')
+    return {turn, linkedFiles, attachments:files.filter(file => !isHtmlReport(file)),
+      timeline:reportTimeline(agentTimeline(turn), linkedFiles, true)}
   })
 })
 const controller = new AbortController()

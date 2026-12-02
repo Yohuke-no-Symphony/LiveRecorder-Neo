@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Yohuke.LiveRecorder.Domain;
 
 namespace Yohuke.LiveRecorder.Agent;
 
@@ -80,7 +81,7 @@ internal sealed class AgentWorkspace(string root, string turnId)
     private static string ImportPath(JsonNode item)
     {
         var extension = Path.GetExtension(item["name"]!.ToString()).ToLowerInvariant();
-        if (extension is not (".png" or ".csv" or ".json" or ".py" or ".txt" or ".md" or ".log"))
+        if (AgentArtifact.MediaTypeFor(item["name"]!.ToString()) is null)
         {
             throw new InvalidDataException("Invalid shared attachment type.");
         }
@@ -167,9 +168,9 @@ internal sealed class AgentWorkspace(string root, string turnId)
         [
           {"type":"function","function":{"name":"list_files","description":"List files in this conversation workspace with byte sizes.","parameters":{"type":"object","properties":{},"additionalProperties":false}}},
           {"type":"function","function":{"name":"read_file","description":"Read up to 16000 characters of UTF-8 text from a workspace file. offset is a character offset.","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["path"],"additionalProperties":false}}},
-          {"type":"function","function":{"name":"write_file","description":"Write a UTF-8 script, data or text file at a relative workspace path.","parameters":{"type":"object","properties":{"path":{"type":"string"},"text":{"type":"string"}},"required":["path","text"],"additionalProperties":false}}},
-          {"type":"function","function":{"name":"run_python","description":"Run an existing .py analysis script in the current workspace with native Python. Use relative paths, pandas and matplotlib with Agg, save charts as PNG. A later publish_file call displays the result.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}}},
-          {"type":"function","function":{"name":"publish_file","description":"Return a PNG chart, Python source, CSV, JSON or text file to the user. Generated charts should be published before answering.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}}}
+          {"type":"function","function":{"name":"write_file","description":"Write a UTF-8 HTML report, script, data or text file at a relative workspace path. For adaptive HTML use color-scheme: light dark and prefers-color-scheme CSS. Subscribe to matchMedia changes for canvas or ECharts and update the existing chart theme while keeping filters and selections. Honor explicit palette requests.","parameters":{"type":"object","properties":{"path":{"type":"string"},"text":{"type":"string"}},"required":["path","text"],"additionalProperties":false}}},
+          {"type":"function","function":{"name":"run_python","description":"Run an existing .py analysis script in the current workspace with native Python. Use relative paths to read cached data and generate offline HTML reports or requested exports. Publish the result with publish_file.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}}},
+          {"type":"function","function":{"name":"publish_file","description":"Publish a self-contained UTF-8 HTML report, PNG, CSV, JSON, Python or text attachment. HTML can use <!-- agent:echarts --> to embed the offline chart library. The final file including the library must fit in 16 MiB. Link the filename in your answer.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}}}
         ]
         """)!.AsArray();
 
@@ -204,9 +205,9 @@ internal sealed class AgentWorkspace(string root, string turnId)
             var python = Environment.GetEnvironmentVariable("YLR_AGENT_PYTHON") ?? throw new InvalidDataException("Python is not configured.");
             return await AgentPythonProcess.RunAsync(python, Files, path, ct);
         }
-        if (new FileInfo(path).Length > 16 * 1024 * 1024)
+        if (new FileInfo(path).Length > AgentArtifact.MAX_FILE_BYTES)
         {
-            throw new InvalidDataException("File exceeds the artifact limit.");
+            throw new InvalidDataException("The file exceeds 16 MiB. Reduce the number of detail rows or split the report into smaller files.");
         }
         if (name == "read_file")
         {
@@ -220,8 +221,11 @@ internal sealed class AgentWorkspace(string root, string turnId)
             throw new InvalidDataException("Unknown workspace tool.");
         }
         await using var stream = File.OpenRead(path);
-        using var content = new StreamContent(stream);
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        var mediaType = AgentArtifact.MediaTypeFor(path) ?? throw new InvalidDataException("Unsupported attachment type.");
+        using HttpContent content = mediaType == AgentArtifact.HTML_CONTENT_TYPE
+            ? new ByteArrayContent(await AgentHtmlReport.PrepareAsync(stream, ct))
+            : new StreamContent(stream);
+        content.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
         using var response = await client.PostAsync("artifacts?name=" + Uri.EscapeDataString(Path.GetFileName(path)), content, ct);
         response.EnsureSuccessStatusCode();
         return JsonNode.Parse(await response.Content.ReadAsStringAsync(ct))!;

@@ -12,7 +12,7 @@ interface TimelineTurn<A extends PositionedActivity>
 }
 
 type Event<A> = {kind:'activity'; key:string; activity:A} | {kind:'guidance'; key:string; text:string; mentions?:AgentMention[]}
-type TimelineItem<A> = Event<A> | {kind:'text'; key:string; text:string}
+export type TimelineItem<A> = Event<A> | {kind:'text'; key:string; text:string}
 
 export function agentTimeline<A extends PositionedActivity>(turn: TimelineTurn<A>): TimelineItem<A>[]
 {

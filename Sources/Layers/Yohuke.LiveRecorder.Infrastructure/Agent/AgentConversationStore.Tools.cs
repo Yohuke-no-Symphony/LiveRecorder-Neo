@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MongoDB.Driver;
@@ -172,14 +173,7 @@ public sealed partial class AgentConversationStore
         {
             throw Invalid();
         }
-        var type = Path.GetExtension(name).ToLowerInvariant() switch
-        {
-            ".png" => "image/png",
-            ".csv" => "text/csv",
-            ".json" => "application/json",
-            ".py" or ".txt" or ".md" or ".log" => "text/plain",
-            _ => throw Invalid()
-        };
+        var type = AgentArtifact.MediaTypeFor(name) ?? throw Invalid();
         var (initial, chat) = await LeaseAsync(worker, id, attempt, token, ct);
         if (chat.Deleted || initial.State != "Running" || initial.Kind != "chat")
         {
@@ -196,6 +190,8 @@ public sealed partial class AgentConversationStore
             await using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
             {
                 var buffer = new byte[65536];
+                var decoder = type == AgentArtifact.HTML_CONTENT_TYPE ? new UTF8Encoding(false, true).GetDecoder() : null;
+                var chars = decoder is null ? [] : new char[Encoding.UTF8.GetMaxCharCount(buffer.Length)];
                 int count;
                 while ((count = await input.ReadAsync(buffer, ct)) > 0)
                 {
@@ -204,13 +200,15 @@ public sealed partial class AgentConversationStore
                         Array.Copy(buffer, 0, signature, size, Math.Min(8 - size, count));
                     }
                     size += count;
-                    if (size > 16 * 1024 * 1024)
+                    if (size > AgentArtifact.MAX_FILE_BYTES)
                     {
                         throw Invalid();
                     }
+                    decoder?.GetChars(buffer, 0, count, chars, 0, flush: false);
                     hash.AppendData(buffer, 0, count);
                     await file.WriteAsync(buffer.AsMemory(0, count), ct);
                 }
+                decoder?.GetChars([], 0, 0, chars, 0, flush: true);
             }
             if (type == "image/png" && !signature.SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
             {
@@ -241,6 +239,10 @@ public sealed partial class AgentConversationStore
             }
             await Artifacts.ReplaceOneAsync(a => a.Id == entry.Id, entry, new ReplaceOptions { IsUpsert = true }, ct);
             return entry;
+        }
+        catch (DecoderFallbackException)
+        {
+            throw Invalid();
         }
         finally
         {

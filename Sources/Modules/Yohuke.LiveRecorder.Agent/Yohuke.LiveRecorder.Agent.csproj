@@ -1,6 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AgentEChartsVersion>6.1.0</AgentEChartsVersion>
+  </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Yohuke.LiveRecorder.Http.Tests" />
+    <EmbeddedResource Include="Resources/echarts-$(AgentEChartsVersion).html.gz" LogicalName="Agent.ECharts.html.gz" />
     <EmbeddedResource Include="AgentWindowsSandbox.py" LogicalName="AgentWindowsSandbox.py" />
     <ProjectReference Include="../../Layers/Yohuke.LiveRecorder.Application/Yohuke.LiveRecorder.Application.csproj" />
   </ItemGroup>
+  <Target Name="VerifyAgentEChartsVersion" BeforeTargets="PrepareForBuild">
+    <PropertyGroup>
+      <WebUILockfile>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../../WebUI/pnpm-lock.yaml'))</WebUILockfile>
+    </PropertyGroup>
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch($(WebUILockfile), '(?m)^      echarts:\s*\n        specifier: [^\n]+\n        version: $([System.Text.RegularExpressions.Regex]::Escape($(AgentEChartsVersion)))\s*$'))"
+           Text="Update AgentEChartsVersion and run node Resources/bundle-echarts.mjs with the frozen WebUI dependencies installed." />
+  </Target>
 </Project>

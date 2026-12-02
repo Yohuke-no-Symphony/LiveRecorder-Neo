@@ -6,16 +6,18 @@
         <summary>{{ t('agentChat.legacyOriginal') }}</summary>
         <AgentLegacyTurn :turn="legacy"/>
       </details>
-      <div class="agent-question"><AgentMentionText :text="turn.question" :mentions="turn.mentions"/></div>
+      <AgentQuestion :text="turn.question" :mentions="turn.mentions"/>
       <template v-for="item in timeline" :key="item.key">
-        <AgentMarkdown v-if="item.kind === 'text'" :text="item.text" :files="files" @file="emit('file', $event)"/>
-        <p v-else-if="item.kind === 'guidance'" class="agent-question"><span class="d-sr-only">{{ t('agentChat.guidance') }}</span><AgentMentionText :text="item.text" :mentions="item.mentions"/></p>
+        <AgentMarkdown v-if="item.kind === 'markdown'" :block="item.block" :files="files" @file="openFile"/>
+        <AgentHtmlPreview v-else-if="item.kind === 'report'" :id="reportElementId(turn.id, item.file.id)"
+                          :file="item.file" source="conversation" :source-id="conversationId"/>
+        <AgentQuestion v-else-if="item.kind === 'guidance'" :text="item.text" :mentions="item.mentions" :label="t('agentChat.guidance')"/>
         <AgentToolCall v-else :activity="item.activity" :active="active" :busy="busy"
                        @approve="allowed => emit('approve', item.activity.id, allowed)"/>
       </template>
       <p v-if="turn.compactionCount" class="agent-event"><v-icon size="17" icon="mdi-text-box-check-outline"/>{{ t('agentChat.compacted') }}</p>
-      <div v-if="files.length" class="agent-attachments">
-        <button v-for="file in files" :key="file.id" type="button" class="agent-attachment" @click="emit('file', file)">
+      <div v-if="attachments.length" class="agent-attachments">
+        <button v-for="file in attachments" :key="file.id" type="button" class="agent-attachment" @click="emit('file', file)">
           <img v-if="file.contentType === 'image/png'" :src="AgentAPI.artifactUrl(conversationId, file.id)" :alt="file.name" loading="lazy"/>
           <span><v-icon size="16" icon="mdi-paperclip"/> {{ file.name }}</span>
         </button>
@@ -38,12 +40,15 @@
 </template>
 
 <script setup lang="ts">
-import AgentMentionText from './AgentMentionText.vue'
+import AgentQuestion from './AgentQuestion.vue'
 import {computed} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {AgentAPI} from '@/apis/AgentAPI'
 import type {AgentArtifact, AgentBranchMode, AgentTurn} from '@/models/agentChat'
 import type {OperationsAiTurn} from '@/models/operationsAi'
+import AgentHtmlPreview from './AgentHtmlPreview.vue'
+import {focusReport, isHtmlReport, reportElementId, reportTimeline} from './agentReports'
+import {agentTurnActive} from '@/models/agentChat'
 import AgentMarkdown from './AgentMarkdown.vue'
 import AgentToolCall from './AgentToolCall.vue'
 import AgentLegacyTurn from './AgentLegacyTurn.vue'
@@ -68,13 +73,18 @@ const legacy = computed(() =>
   catch { /* Retain the saved question and answer when the legacy payload is unavailable. */ }
 })
 const status = (value: string) => te('agentChat.states.' + value) ? t('agentChat.states.' + value) : value
-const timeline = computed(() => agentTimeline(props.turn))
+const timeline = computed(() => reportTimeline(agentTimeline(props.turn), props.files, !agentTurnActive(props.turn.state)))
+const attachments = computed(() => props.files.filter(file => !isHtmlReport(file)))
+function openFile(file: AgentArtifact)
+{
+  if (isHtmlReport(file)) { focusReport(props.turn.id, file.id) }
+  else { emit('file', file) }
+}
 </script>
 
 <style scoped>
 .agent-turn { display: grid; gap: 10px; min-width: 0; }
 .agent-turn.agent-failed { row-gap: 4px; }
-.agent-question { justify-self: end; max-width: 82%; padding: 9px 15px; border-radius: 18px; background: var(--agent-question-bg); color: var(--agent-question-fg); margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-event { margin:0; display:flex; gap:8px; align-items:center; font-size:.85rem; color:rgba(var(--v-theme-on-surface), .67); }
 
 .agent-turn-model { font-size:.74rem; color:rgba(var(--v-theme-on-surface), .64); }

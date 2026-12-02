@@ -40,7 +40,8 @@ internal static class AgentSharingEndpoints
         h.Response.Headers.CacheControl = "private, no-store";
         h.Response.Headers.XContentTypeOptions = "nosniff";
         h.Response.Headers.ContentSecurityPolicy = "sandbox; default-src 'none'";
-        return Results.Stream(file.Content, file.Metadata.ContentType, h.Request.Query.ContainsKey("download") ? file.Metadata.Name : null);
+        var download = file.Metadata.ContentType == AgentArtifact.HTML_CONTENT_TYPE || h.Request.Query.ContainsKey("download");
+        return Results.Stream(file.Content, file.Metadata.ContentType, download ? file.Metadata.Name : null);
     }
 
     private static string User(HttpContext h) => h.User.FindFirstValue(ClaimTypes.NameIdentifier)!;

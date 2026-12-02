@@ -34,6 +34,24 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
   let stream: AbortController | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
   let paged = false
+  let created: {account: string; chat: AgentConversation} | undefined
+
+  async function openCreated(chat: AgentConversation, navigate: () => Promise<unknown>): Promise<void>
+  {
+    if (!owner.value) { return }
+    const handoff = {account: owner.value, chat}
+    created = handoff
+    remember(chat)
+    try { await navigate() }
+    finally { if (created === handoff) { created = undefined } }
+  }
+
+  function acceptFirstTurn(key: string, turn: AgentTurn): void
+  {
+    if (!conversation.value || conversation.value.id !== key) { return }
+    apply({conversation: conversation.value, turns: [turn], artifacts: []})
+    follow(key)
+  }
 
   function remember(item: AgentConversation): void
   {
@@ -46,13 +64,15 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
     historyReader?.abort()
     historyReader = new AbortController()
     const {signal} = historyReader
+    const knownIds = new Set(conversations.value.map(item => item.id))
     historyBusy.value = true
     historyError.value = ''
     try
     {
       const page = await AgentAPI.list(older ? nextHistory.value! : undefined, signal)
       if (signal.aborted) { return }
-      conversations.value = byDate(older ? conversations.value : [], page.items).sort((a, b) => b.updatedAtUtc.localeCompare(a.updatedAtUtc) || b.id.localeCompare(a.id))
+      const retained = older ? conversations.value : conversations.value.filter(item => !knownIds.has(item.id))
+      conversations.value = byDate(retained, page.items).sort((a, b) => b.updatedAtUtc.localeCompare(a.updatedAtUtc) || b.id.localeCompare(a.id))
       nextHistory.value = page.nextBefore
     }
     catch (reason) { if (!signal.aborted) { historyError.value = String(reason instanceof Error ? reason.message : reason) } }
@@ -173,9 +193,15 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
     nextBefore.value = undefined
     error.value = ''
     reconnecting.value = loading.value = loadingOlder.value = false
-    if (owner.value && id.value) { void load() }
+    const handoff = created
+    created = undefined
+    if (handoff && handoff.account === owner.value && handoff.chat.id === id.value)
+    {
+      conversation.value = handoff.chat
+    }
+    else if (owner.value && id.value) { void load() }
   }, {immediate: true, flush: 'sync'})
   onScopeDispose(() => { historyReader?.abort(); stop() })
   return { conversations, nextHistory, historyBusy, historyError, conversation, turns, artifacts, nextBefore, loading, loadingOlder,
-    error, reconnecting, active, load, loadHistory, remember }
+    error, reconnecting, active, load, loadHistory, remember, openCreated, acceptFirstTurn }
 }

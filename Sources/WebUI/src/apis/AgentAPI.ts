@@ -1,4 +1,4 @@
-import type { AgentMention, AgentMentionCandidate, AgentBranchMode, AgentConversation, AgentConversationSnapshot, AgentModelCatalog, AgentModelSelection, AgentSharePage, AgentShareItem } from '@/models/agentChat'
+import type { AgentMention, AgentMentionCandidate, AgentBranchMode, AgentConversation, AgentConversationSnapshot, AgentModelCatalog, AgentModelSelection, AgentSharePage, AgentShareItem, AgentTurn } from '@/models/agentChat'
 import { post, put, query, remove, request, requestResponse } from './APIBase'
 import { getServerUrl } from './ServerURL'
 
@@ -6,6 +6,8 @@ const conversations = 'agent/conversations'
 const conversation = (id: string) => conversations + '/' + encodeURIComponent(id)
 const turn = (id: string, turnId: string) => conversation(id) + '/turns/' + encodeURIComponent(turnId)
 const artifactPath = (id: string, fileId: string) => conversation(id) + '/artifacts/' + encodeURIComponent(fileId)
+
+const sharedArtifactPath = (id: string, fileId: string) => 'agent/shares/' + encodeURIComponent(id) + '/artifacts/' + encodeURIComponent(fileId)
 
 async function watchConversation(id: string, signal: AbortSignal, apply: (snapshot: AgentConversationSnapshot) => void): Promise<void>
 {
@@ -46,14 +48,14 @@ export const AgentAPI = {
   models: (signal?: AbortSignal) => request<AgentModelCatalog>('agent/models', {signal}),
   list: (before?: string, signal?: AbortSignal) =>
     request<{items: AgentConversation[]; nextBefore?: string | null}>(conversations + query({before}), {signal}),
-  create: (title?: string) => post<AgentConversation>(conversations, {title}),
+  create: (title?: string, clientId?: string) => post<AgentConversation>(conversations, {title, clientId}),
   read: (id: string, before?: string, signal?: AbortSignal) =>
     request<AgentConversationSnapshot>(conversation(id) + query({before}), {signal}),
   delete: (id: string) => remove(conversation(id)),
   mentions: (q: string, signal: AbortSignal) =>
     request<{items: AgentMentionCandidate[]}>('agent/mentions' + query({q}), {signal}),
   send: (id: string, clientId: string, question: string, mentions: AgentMention[], model?: string, selection?: AgentModelSelection) =>
-    post(conversation(id) + '/turns', {clientId, question, mentions, model, ...selection}),
+    post<AgentTurn>(conversation(id) + '/turns', {clientId, question, mentions, model, ...selection}),
   control: (id: string, turnId: string, action: 'stop' | 'continue' | 'steer', text?: string, mentions?: AgentMention[]) =>
     post(turn(id, turnId) + '/' + action, action === 'steer' ? {text, mentions} : {}),
   branch: (id: string, turnId: string, mode: AgentBranchMode, clientId: string, question?: string, mentions?: AgentMention[], model?: string, selection?: AgentModelSelection) =>
@@ -72,7 +74,8 @@ export const AgentAPI = {
   received: (before?: string, signal?: AbortSignal) => request<{items: AgentShareItem[]; nextBefore?: string | null}>('agent/shares' + query({before}), {signal}),
   sharedPage: (id: string, before?: string, signal?: AbortSignal) =>
     request<AgentSharePage>('agent/shares/' + encodeURIComponent(id) + query({before}), {signal}),
-  sharedFile: (id: string, file: string) => getServerUrl('/api/agent/shares/' + encodeURIComponent(id) + '/artifacts/' + encodeURIComponent(file)),
+  sharedFile: (id: string, file: string) => getServerUrl('/api/' + sharedArtifactPath(id, file)),
+  sharedArtifact: (id: string, fileId: string, signal?: AbortSignal) => requestResponse(sharedArtifactPath(id, fileId), {signal}, '*/*'),
   forkShared: (id: string, revision: string, clientId: string) =>
     post<AgentConversation>('agent/shares/' + encodeURIComponent(id) + '/fork', {revision,clientId}),
   watch: watchConversation,

@@ -26,7 +26,7 @@ const button = defineComponent({props:{type:String, icon:String, disabled:Boolea
   () => h('button',{type:props.type ?? 'button', disabled:props.disabled},slots.default?.())})
 const composer = defineComponent({
   props: {modelValue:String, label:String, sendLabel:String, canCancel:Boolean},
-  emits:['update:modelValue','submit','cancel'],
+  emits:['update:modelValue','update:mentions','submit','cancel'],
   setup:(props,{emit}) => () => h('form',{onSubmit:(event: Event) => {event.preventDefault(); emit('submit')}},[
     h('textarea',{value:props.modelValue,'aria-label':props.label,onInput:(e: Event) => emit('update:modelValue',(e.target as HTMLTextAreaElement).value)}),
     h('button',{type:'submit','aria-label':props.sendLabel}),
@@ -34,6 +34,12 @@ const composer = defineComponent({
   ]),
 })
 const mounted: (() => void)[] = []
+function deferred<T>()
+{
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(accept => { resolve = accept })
+  return {resolve,promise}
+}
 function mockEditorGeometry(): void
 {
   const createRange = document.createRange.bind(document)
@@ -41,14 +47,14 @@ function mockEditorGeometry(): void
     getClientRects:() => [], getBoundingClientRect:() => new DOMRect(),
   }))
 }
-async function setup(phase = 'Completed', initial = '/agent/a')
+async function setup(phase = 'Completed', initial = '/agent/a', pendingHistory?: Promise<{items: AgentConversation[]}>)
 {
   const threads = [chat('a'), chat('b')]
   vi.spyOn(AgentAPI, 'models').mockResolvedValue({defaultModel:'model-a',models:['model-a','model-b']})
   const state = turn(phase)
   const events: ((page: AgentConversationSnapshot) => void)[] = []
   const read = vi.spyOn(AgentAPI,'read').mockImplementation(async id => ({conversation:chat(id), turns:id === 'a' ? [state] : [], artifacts:[]}))
-  vi.spyOn(AgentAPI,'list').mockResolvedValue({items:threads})
+  vi.spyOn(AgentAPI,'list').mockReturnValue(pendingHistory ?? Promise.resolve({items:threads}))
   vi.spyOn(AgentAPI,'watch').mockImplementation((_,signal,apply) => new Promise(resolve =>
   {
     events.push(apply)
@@ -106,7 +112,7 @@ describe('独立 Agent 对话工作台',() =>
   it('新对话提交失败保存草稿和请求标识，再次提交沿用同一会话',async () =>
   {
     const create = vi.spyOn(AgentAPI,'create').mockResolvedValue(chat('new'))
-    const send = vi.spyOn(AgentAPI,'send').mockRejectedValueOnce(new Error('服务离线')).mockResolvedValue(undefined)
+    const send = vi.spyOn(AgentAPI,'send').mockRejectedValueOnce(new Error('服务离线')).mockResolvedValue(turn('Queued'))
     const {wrapper,router} = await setup('Completed','/agent')
     await wrapper.get('textarea').setValue('分析这场直播')
     await wrapper.get('form').trigger('submit')
@@ -118,6 +124,86 @@ describe('独立 Agent 对话工作台',() =>
     expect(create).toHaveBeenCalledTimes(1)
     expect(send).toHaveBeenCalledTimes(2)
     expect(send.mock.calls[0]).toEqual(send.mock.calls[1])
+  })
+
+  it('首句从发送到首个快照持续可见，保留编辑器、提及和历史位置', async () =>
+  {
+    const created = deferred<AgentConversation>()
+    const sent = deferred<AgentTurn>()
+    const history = deferred<{items: AgentConversation[]}>()
+    const create = vi.spyOn(AgentAPI,'create').mockReturnValue(created.promise)
+    const send = vi.spyOn(AgentAPI,'send').mockReturnValue(sent.promise)
+    const {wrapper,router,events,read} = await setup('Completed','/agent',history.promise)
+    const input = wrapper.get('textarea').element
+    const queued = turn('Queued')
+    await wrapper.get('textarea').setValue(queued.question)
+    wrapper.findComponent(composer).vm.$emit('update:mentions',queued.mentions)
+    const replace = vi.spyOn(router,'replace')
+    await wrapper.get('form').trigger('submit')
+    await wrapper.get('form').trigger('submit')
+    const check = () => {
+      expect(wrapper.get('.agent-question').text()).toBe(queued.question)
+      expect(wrapper.get('.agent-mention-badge').attributes('title')).toBe(queued.mentions![0]!.id)
+      expect(wrapper.find('.agent-welcome,.agent-fill').exists()).toBe(false)
+      expect(wrapper.get('textarea').element).toBe(input)
+    }
+    check()
+    created.resolve(chat('new'))
+    await flushPromises()
+    check()
+    expect(replace).toHaveBeenCalledTimes(1)
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(read).not.toHaveBeenCalled()
+    history.resolve({items:[chat('a')]})
+    await flushPromises()
+    expect(wrapper.get('.agent-history-row.is-selected a').text()).toBe('new')
+    sent.resolve(queued)
+    await flushPromises()
+    check()
+    expect(wrapper.get('[data-turn-id]').attributes('data-turn-id')).toBe(queued.id)
+    events[0]!({conversation:chat('new'),turns:[],artifacts:[]})
+    await flushPromises()
+    check()
+    expect(wrapper.findAll('.agent-question')).toHaveLength(1)
+  })
+
+  it('创建响应丢失后保留首句草稿和建会话标识', async () =>
+  {
+    const create = vi.spyOn(AgentAPI,'create').mockRejectedValueOnce(new Error('连接中断')).mockResolvedValue(chat('new'))
+    const send = vi.spyOn(AgentAPI,'send').mockResolvedValue(turn('Queued'))
+    const {wrapper,router} = await setup('Completed','/agent')
+    await wrapper.get('textarea').setValue('首句')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/agent')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('首句')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(create.mock.calls[0]![1]).toEqual(expect.any(String))
+    expect(create.mock.calls[1]).toEqual(create.mock.calls[0])
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it.each(['create','send','account'])('首句 %s 阶段切走后迟到响应不能取代当前页面', async phase =>
+  {
+    const created = deferred<AgentConversation>()
+    const sent = deferred<AgentTurn>()
+    vi.spyOn(AgentAPI,'create').mockReturnValue(created.promise)
+    vi.spyOn(AgentAPI,'send').mockReturnValue(sent.promise)
+    const {wrapper,router,auth} = await setup('Completed','/agent')
+    await wrapper.get('textarea').setValue('正在新建')
+    await wrapper.get('form').trigger('submit')
+    if (phase === 'send') { created.resolve(chat('new')); await flushPromises() }
+    if (phase === 'account') { auth.user = {...auth.user!,id:'other'} }
+    else { await router.push('/agent/a') }
+    created.resolve(chat('new'))
+    sent.resolve(turn('Queued'))
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe(phase === 'account' ? '/agent' : '/agent/a')
+    expect(wrapper.text()).not.toContain('正在新建')
+    if (phase === 'account') { expect(AgentAPI.send).not.toHaveBeenCalled() }
+    else { expect(AgentAPI.send).toHaveBeenCalledOnce() }
   })
 
   it('按 Markdown 节点呈现输出，仅已发布文件可打开工作台预览',async () =>

@@ -47,12 +47,13 @@
         <ContentLoading v-else-if="loading || resolving" class="agent-fill"/>
         <ContentLoadError v-else-if="error && !conversation || legacyError" class="agent-fill" :message="legacyError || error" @retry="retryLoad"/>
         <template v-else>
-          <div ref="log" class="agent-log" :class="{'is-empty':!turns.length}">
-            <div v-if="turns.length" class="agent-page">
+          <div ref="log" class="agent-log" :class="{'is-empty':!turns.length && !firstSend}">
+            <div v-if="turns.length || firstSend" class="agent-page">
               <v-btn v-if="nextBefore" variant="text" size="small" :loading="loadingOlder" @click="older">{{ t('agentChat.more') }}</v-btn>
               <AgentTurnView v-for="turn in turns" :key="turn.id" :conversation-id="id!" :turn="turn" :files="byTurn.get(turn.id) ?? []"
                 :active="agentTurnActive(turn.state)" :busy="busy" :can-continue="!turn.sharedCopy && !active && turn.id === turns.at(-1)?.id && ['Stopped','Interrupted','Failed'].includes(turn.state)"
                 @branch="branch(turn, $event)" @resume="command(turn, 'continue')" @approve="(activity, allowed) => approve(turn, activity, allowed)" @file="openFile"/>
+              <AgentQuestion v-if="firstSend" :text="firstSend.text" :mentions="firstSend.mentions" aria-busy="true"/>
             </div>
             <div v-else class="agent-welcome"><v-icon icon="mdi-waveform" aria-hidden="true"/><h2>{{ t('agentChat.emptyTitle') }}</h2></div>
           </div>
@@ -60,7 +61,8 @@
             <div v-if="editing" class="agent-edit"><span>{{ t('agentChat.editing') }}</span><v-btn size="small" variant="text" @click="cancelEdit">{{ t('agentChat.cancelEdit') }}</v-btn></div>
             <p v-if="actionError || (error && conversation)" role="alert" class="text-error">{{ actionError || error }}</p>
             <p v-if="reconnecting" role="status" class="muted">{{ t('agentChat.reconnecting') }}</p>
-            <AgentComposer :key="id ?? 'new'" v-model="draft.text" v-model:mentions="draft.mentions" v-model:model="draft.model"
+            <AgentComposer :key="draft.editorKey" :model-value="firstSend ? '' : draft.text" :mentions="firstSend ? [] : draft.mentions"
+              @update:model-value="draft.text = $event" @update:mentions="draft.mentions = $event" v-model:model="draft.model"
               v-model:provider-id="draft.providerId" v-model:reasoning-effort="draft.reasoningEffort"
               :providers="providers" :default-provider-id="active?.providerId || defaultProviderId"
               :default-reasoning-effort="active?.reasoningEffort || defaultReasoningEffort"
@@ -100,7 +102,7 @@
 </template>
 
 <script setup lang="ts">
-import {computed, nextTick, onScopeDispose, reactive, ref, watch} from 'vue'
+import {computed, nextTick, onScopeDispose, reactive, ref, shallowRef, watch} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 import {useI18n} from 'vue-i18n'
 import {AgentAPI} from '@/apis/AgentAPI'
@@ -116,6 +118,7 @@ import AgentSharedView from '@/components/agent/AgentSharedView.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
 import type {AgentModelProvider,AgentModelSelection} from '@/models/agentChat'
 import AgentComposer from '@/components/agent/AgentComposer.vue'
+import AgentQuestion from '@/components/agent/AgentQuestion.vue'
 import AgentTurnView from '@/components/agent/AgentTurn.vue'
 import AgentFiles from '@/components/agent/AgentFiles.vue'
 import AgentImagePreview from '@/components/agent/AgentImagePreview.vue'
@@ -127,7 +130,7 @@ const auth = useAuthStore()
 const owner = computed(() => auth.canUseAgent ? auth.user?.id : undefined)
 const id = computed(() => typeof route.params.conversationId === 'string' ? route.params.conversationId || undefined : undefined)
 const {conversations, conversation, turns, artifacts, active, error, historyError, loading, historyBusy, loadingOlder, nextBefore,
-  nextHistory, reconnecting, remember, load, loadHistory} = useAgentConversation(owner, id)
+  nextHistory, reconnecting, remember, load, loadHistory, openCreated, acceptFirstTurn} = useAgentConversation(owner, id)
 const chatRoute = (key?: string) => ({name:'agent-chat', params:{conversationId:key ?? ''}})
 const shareId = computed(() => typeof route.query.share === 'string' && !id.value ? route.query.share : undefined)
 const received = ref(Boolean(shareId.value))
@@ -144,7 +147,9 @@ const titleInput = ref('')
 const renameOpen = computed({get: () => !!renameTarget.value, set: open => { if (!open) { renameTarget.value = undefined } }})
 watch(shareId, key => { if (key) { received.value = true; historyOpen.value = false } })
 const actionError = ref('')
-const busy = ref(false)
+const actionBusy = ref(false)
+const firstSend = shallowRef<{text: string; mentions: AgentMention[]; draft: Draft; origin: string; destination?: string}>()
+const busy = computed(() => actionBusy.value || !!firstSend.value)
 const deleteTarget = ref<AgentConversation>()
 const confirmOpen = computed({get:() => !!deleteTarget.value, set:(open: boolean) => { if (!open) { deleteTarget.value = undefined } }})
 const historyOpen = ref(false)
@@ -153,15 +158,17 @@ const selectedFile = ref<AgentArtifact>()
 const imageFile = computed(() => selectedFile.value?.contentType === 'image/png' ? selectedFile.value : undefined)
 const log = ref<HTMLElement>()
 const editing = ref<AgentTurn>()
-interface Draft extends AgentModelSelection { text: string; model?: string; mentions: AgentMention[]; key?: string; clientId?: string }
+interface Draft extends AgentModelSelection { text: string; model?: string; mentions: AgentMention[]; key?: string; clientId?: string; editorKey: number; creationId?: string }
+let editorSequence = 0
 const drafts = reactive(new Map<string, Draft>())
 const draft = computed(() =>
 {
   const key = id.value ?? ''
-  if (!drafts.has(key)) { drafts.set(key, {text:'', mentions:[]}) }
+  if (!drafts.has(key)) { drafts.set(key, {text:'', mentions:[], editorKey:++editorSequence}) }
   return drafts.get(key)!
 })
 let originalDraft: Draft | undefined
+let accountRevision = 0
 const byTurn = computed(() =>
 {
   const files = new Map<string, AgentArtifact[]>()
@@ -230,7 +237,25 @@ watch([owner, () => route.query.legacy, legacyRevision], async ([account, legacy
   finally { if (!controller.signal.aborted) { resolving.value = false } }
 }, {immediate:true})
 
-watch(owner, () => { shareDialog.value = shareBusy.value = false; renameTarget.value = undefined; drafts.clear(); deleteTarget.value = undefined; busy.value = false; originalDraft = undefined })
+watch(owner, () =>
+{
+  accountRevision++
+  shareDialog.value = shareBusy.value = false
+  renameTarget.value = deleteTarget.value = undefined
+  drafts.clear()
+  actionBusy.value = false
+  actionError.value = ''
+  firstSend.value = undefined
+  originalDraft = undefined
+}, {flush:'sync'})
+watch(() => route.fullPath, path => {
+  const request = firstSend.value
+  if (request && path !== request.origin && path !== request.destination)
+  {
+    firstSend.value = undefined
+    if (drafts.get('') === request.draft) { drafts.delete('') }
+  }
+}, {flush:'sync'})
 watch(id, (_, previous) =>
 {
   shareDialog.value = shareBusy.value = false
@@ -314,9 +339,13 @@ function identifier(value: Draft, key: string): string
   if (value.key !== key || !value.clientId)
   {
     value.key = key
-    value.clientId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('')
+    value.clientId = requestId()
   }
   return value.clientId
+}
+function requestId(): string
+{
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('')
 }
 async function older(): Promise<void>
 {
@@ -332,16 +361,62 @@ async function act(operation: (valid: () => boolean) => Promise<void>): Promise<
 {
   if (busy.value || !owner.value) { return }
   const account = owner.value
-  busy.value = true
+  actionBusy.value = true
   actionError.value = ''
   const valid = () => mounted && owner.value === account
   try { await operation(valid) }
   catch (reason) { if (valid()) { actionError.value = message(reason) } }
-  finally { if (valid()) { busy.value = false } }
+  finally { if (valid()) { actionBusy.value = false } }
+}
+async function sendFirst(value: Draft, clientId: string, mentions: AgentMention[], choice: [AgentModelSelection] | []): Promise<void>
+{
+  const revision = accountRevision
+  const sameAccount = () => mounted && revision === accountRevision
+  const text = value.text
+  const model = value.model || undefined
+  const request: NonNullable<typeof firstSend.value> = {origin:route.fullPath, draft:value, text, mentions}
+  firstSend.value = request
+  actionError.value = ''
+  let key = id.value
+  try
+  {
+    if (!key)
+    {
+      const created = await AgentAPI.create(text.trim().slice(0, 80), value.creationId)
+      if (!sameAccount()) { return }
+      key = created.id
+      drafts.set(key, value)
+      if (firstSend.value === request)
+      {
+        const next = chatRoute(key)
+        request.destination = router.resolve(next).fullPath
+        await openCreated(created, () => router.replace(next))
+        if (!sameAccount()) { return }
+      }
+      else { remember(created) }
+      if (drafts.get('') === value && id.value === key) { drafts.delete('') }
+    }
+    const turn = await AgentAPI.send(key, clientId, text, mentions, model, ...choice)
+    if (!sameAccount()) { return }
+    if (id.value === key) { acceptFirstTurn(key, turn) }
+    if (value.text === text && value.clientId === clientId)
+    {
+      value.text = ''
+      value.mentions = []
+      value.clientId = value.creationId = undefined
+    }
+  }
+  catch (reason)
+  {
+    if (!sameAccount()) { return }
+    if (firstSend.value === request) { actionError.value = message(reason) }
+    else if (!key && !drafts.has('')) { drafts.set('', value) }
+  }
+  finally { if (firstSend.value === request) { firstSend.value = undefined } }
 }
 async function submit(): Promise<void>
 {
-  if (!draft.value.text.trim()) { return }
+  if (!owner.value || busy.value || !draft.value.text.trim()) { return }
   const source = id.value
   const value = draft.value
   const text = value.text
@@ -351,27 +426,22 @@ async function submit(): Promise<void>
     ? [{providerId:value.providerId, reasoningEffort:value.reasoningEffort}] : []
   const editingTurn = editing.value
   const running = active.value
-  const clientId = identifier(value, JSON.stringify([source, editingTurn?.id, running?.id, text, references, model, ...choice]))
+  if (!source) { value.creationId ??= requestId() }
+  const clientId = identifier(value, JSON.stringify([value.creationId ?? source, editingTurn?.id, running?.id, text, references, model, ...choice]))
+  if (value.creationId && !running && !editingTurn)
+  {
+    await sendFirst(value, clientId, references, choice)
+    return
+  }
+  if (!source) { return }
   await act(async valid =>
   {
-    let key = source
-    if (editingTurn && key)
+    const key = source
+    if (editingTurn)
     {
       const fork = await AgentAPI.branch(key, editingTurn.id, 'edit', clientId, text, references, model, ...choice)
       if (valid() && id.value === key) { remember(fork); cancelEdit(); await router.push(chatRoute(fork.id)) }
       return
-    }
-    if (!key)
-    {
-      const created = await AgentAPI.create(text.trim().slice(0, 80))
-      if (!valid() || id.value) { return }
-      key = created.id
-      drafts.set(key, value)
-      drafts.delete('')
-      remember(created)
-      await router.push(chatRoute(key))
-      if (!valid() || id.value !== key) { return }
-      value.key = JSON.stringify([key, undefined, undefined, text, references, model, ...choice])
     }
     if (running) { await AgentAPI.control(key, running.id, 'steer', text, references) }
     else { await AgentAPI.send(key, clientId, text, references, model, ...choice) }
@@ -388,7 +458,7 @@ function branch(turn: AgentTurn, mode: AgentBranchMode): void
     cancelEdit()
     originalDraft = {...draft.value, mentions:[...draft.value.mentions]}
     editing.value = turn
-    drafts.set(id.value, {text:turn.question, model:turn.model ?? undefined, providerId:turn.providerId, reasoningEffort:turn.reasoningEffort, mentions:turn.mentions?.map(item => ({...item})) ?? []})
+    drafts.set(id.value, {editorKey:++editorSequence, text:turn.question, model:turn.model ?? undefined, providerId:turn.providerId, reasoningEffort:turn.reasoningEffort, mentions:turn.mentions?.map(item => ({...item})) ?? []})
     void nextTick(() => document.querySelector<HTMLElement>('.agent-compose [contenteditable=true]')?.focus())
     return
   }

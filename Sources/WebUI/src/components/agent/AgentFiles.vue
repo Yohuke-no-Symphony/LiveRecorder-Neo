@@ -9,7 +9,8 @@
       </CardHeader>
     </header>
     <div class="agent-file-body">
-      <template v-if="selected">
+      <AgentHtmlPreview v-if="selected && isHtmlReport(selected)" :file="selected" source="conversation" :source-id="conversationId"/>
+      <template v-else-if="selected">
         <a class="agent-download" :href="AgentAPI.artifactUrl(conversationId, selected.id) + '?download=1'" :download="selected.name">
           <v-icon size="16" icon="mdi-download-outline"/> {{ t('agentChat.download') }}
         </a>
@@ -35,6 +36,8 @@ import {computed, ref, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {AgentAPI} from '@/apis/AgentAPI'
 import type {AgentArtifact} from '@/models/agentChat'
+import AgentHtmlPreview from './AgentHtmlPreview.vue'
+import {isHtmlReport} from './agentReports'
 import CardHeader from '@/components/common/CardHeader.vue'
 import ContentLoading from '@/components/common/ContentLoading.vue'
 const props = defineProps<{conversationId: string; files: AgentArtifact[]}>()
@@ -52,7 +55,7 @@ watch([() => props.conversationId, selected], async ([id, file], _, onCleanup) =
 {
   content.value = error.value = ''
   busy.value = truncated.value = false
-  if (!file || !textFile.value) { return }
+  if (!file || isHtmlReport(file) || !textFile.value) { return }
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   busy.value = true

@@ -15,6 +15,26 @@ namespace Yohuke.LiveRecorder.Http.Tests;
 public sealed class AgentConversationHttpTests
 {
     [MongoHttpFact]
+    public async Task ConcurrentCreationRetriesReturnOneConversationAndPreserveItsTitle()
+    {
+        await using var site = await HttpServerFixture.CreateAsync();
+        await site.InstallAsync();
+        await site.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        const string ROUTE = "/api/agent/conversations";
+        var body = new { clientId = "first-question", title = "最初的标题" };
+        var chats = await Task.WhenAll(PostAsync(site.Admin, ROUTE, body), PostAsync(site.Admin, ROUTE, body));
+        var id = chats[0]["id"]!.ToString();
+        Assert.Equal(id, chats[1]["id"]!.ToString());
+        var retry = await PostAsync(site.Admin, ROUTE, new { body.clientId, title = "重试的标题" });
+        Assert.Equal(body.title, retry["title"]!.ToString());
+        Assert.Equal(id, retry["id"]!.ToString());
+        var history = await site.Admin.Client.GetFromJsonAsync<JsonObject>(ROUTE);
+        Assert.Single(history!["items"]!.AsArray());
+        var independent = await PostAsync(site.Admin, ROUTE, new { clientId = "another-question", body.title });
+        Assert.NotEqual(id, independent["id"]!.ToString());
+    }
+
+    [MongoHttpFact]
     public async Task StreamsToolCallsResumesApprovalAndForksPersistedFiles()
     {
         await using var site = await HttpServerFixture.CreateAsync();
