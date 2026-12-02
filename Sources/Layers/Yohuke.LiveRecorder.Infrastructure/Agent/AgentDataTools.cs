@@ -171,7 +171,11 @@ public sealed class AgentDataTools
                 var input = await reports.ReadInputAsync(job, ct);
                 var uid = AgentRecordingReads.Uid(args);
                 var data = uid is null ? AgentRecordingReads.Json(report) : AgentRecordingReads.Json(await reports.LookupAsync(reportId, ownerId, uid, ct, true));
-                result = AgentRecordingReads.Json(new { data, sourceSessionIds = input.Sources.Select(source => source.SessionId) });
+                result = AgentRecordingReads.Json(new
+                {
+                    job.Title, input.Query.StartDate, input.Query.EndDate, input.TimeZone,
+                    data, sourceSessionIds = input.Sources.Select(source => source.SessionId)
+                });
                 break;
             case "list_clips":
                 result = await ClipsAsync(ownerId, args, asOfUtc, ct);

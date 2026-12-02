@@ -38,7 +38,7 @@
           <v-btn v-if="conversation" icon="mdi-pencil-outline" size="small" variant="text" :aria-label="t('agentChat.rename')" :title="t('agentChat.rename')" :disabled="busy" @click="startRename(conversation)"/>
           <v-btn v-if="conversation && turns.some(t => !agentTurnActive(t.state))" icon="mdi-share-variant-outline" size="small" variant="text" :aria-label="t('agentChat.share')" :title="t('agentChat.share')" @click="shareDialog = true"/>
           <v-btn v-if="conversation?.parentId" :to="chatRoute(conversation.parentId)" icon="mdi-source-branch" size="small" variant="text" :aria-label="t('agentChat.openParent')" :title="t('agentChat.openParent')"/>
-          <v-btn v-if="artifacts.length" icon="mdi-folder-outline" size="small" variant="text" :aria-label="t('agentChat.files')" :title="t('agentChat.files')" :aria-expanded="filesOpen" @click="filesOpen = !filesOpen"/>
+          <v-btn v-if="artifacts.length" icon="mdi-folder-outline" size="small" variant="text" :aria-label="t('agentChat.files')" :title="t('agentChat.files')" :aria-expanded="filesOpen" @click="openFile()"/>
         </header>
         <template v-if="shareId && owner">
           <v-btn class="agent-mobile align-self-start" icon="mdi-history" size="small" variant="text" :aria-label="t('agentChat.history')" @click="historyOpen = true"/>
@@ -71,8 +71,14 @@
           </div>
         </template>
       </div>
-      <v-dialog v-model="filesOpen" max-width="780" scrollable :aria-label="t('agentChat.files')">
-        <AgentFiles v-if="filesOpen && id" v-model="selectedFile" class="agent-file-panel" :conversation-id="id" :files="artifacts" @close="filesOpen = false"/>
+      <v-dialog v-model="filesOpen" :width="imageFile ? 'auto' : undefined" :max-width="imageFile ? 'calc(100% - 48px)' : 780"
+                :scrollable="!imageFile" :aria-label="selectedFile?.name ?? t('agentChat.files')">
+        <template v-if="filesOpen && id">
+          <AgentImagePreview v-if="imageFile" :key="imageFile.id" :name="imageFile.name" :src="AgentAPI.artifactUrl(id, imageFile.id)"
+                             :download-url="AgentAPI.artifactUrl(id, imageFile.id) + '?download=1'" show-back
+                             @back="selectedFile = undefined" @close="filesOpen = false"/>
+          <AgentFiles v-else v-model="selectedFile" class="agent-file-panel" :conversation-id="id" :files="artifacts" @close="filesOpen = false"/>
+        </template>
       </v-dialog>
     </div>
     <v-dialog v-model="shareDialog" :persistent="shareBusy" max-width="520" :aria-label="t('agentChat.share')">
@@ -112,6 +118,7 @@ import type {AgentModelProvider,AgentModelSelection} from '@/models/agentChat'
 import AgentComposer from '@/components/agent/AgentComposer.vue'
 import AgentTurnView from '@/components/agent/AgentTurn.vue'
 import AgentFiles from '@/components/agent/AgentFiles.vue'
+import AgentImagePreview from '@/components/agent/AgentImagePreview.vue'
 
 const {t} = useI18n()
 const router = useRouter()
@@ -143,6 +150,7 @@ const confirmOpen = computed({get:() => !!deleteTarget.value, set:(open: boolean
 const historyOpen = ref(false)
 const filesOpen = ref(false)
 const selectedFile = ref<AgentArtifact>()
+const imageFile = computed(() => selectedFile.value?.contentType === 'image/png' ? selectedFile.value : undefined)
 const log = ref<HTMLElement>()
 const editing = ref<AgentTurn>()
 interface Draft extends AgentModelSelection { text: string; model?: string; mentions: AgentMention[]; key?: string; clientId?: string }
@@ -293,7 +301,7 @@ function newChat(): void
 }
 function message(reason: unknown): string { return reason instanceof Error ? reason.message : String(reason) }
 function retryLoad(): void { if (route.query.legacy) { legacyRevision.value++ } else { void load() } }
-function openFile(file: AgentArtifact): void { selectedFile.value = file; filesOpen.value = true }
+function openFile(file?: AgentArtifact): void { selectedFile.value = file; filesOpen.value = true }
 function closePanels(): void { historyOpen.value = filesOpen.value = false }
 function cancelEdit(): void
 {

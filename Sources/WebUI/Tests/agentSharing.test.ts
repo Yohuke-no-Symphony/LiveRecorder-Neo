@@ -48,7 +48,7 @@ function page():AgentSharePage
   return {id:'s',revision:'r1',title:'一份共享快照',publishedAtUtc:'2026-12-02',nextBefore:'older',files:[
     {id:'file',name:'统计图.png',contentType:'image/png',size:120},
     {id:'other',name:'不在此回合的附件',contentType:'text/plain',size:20},
-  ],turns:[{...turn('t1'),question:'比较 @星星',mentions:[{kind:'user',id:'27',start:3,length:3}],model:'m',guidance:['仅晚场'],
+  ],turns:[{...turn('t1'),draft:'答复 [统计图](sandbox:/统计图.png)',question:'比较 @星星',mentions:[{kind:'user',id:'27',start:3,length:3}],model:'m',guidance:['仅晚场'],
     guidanceOffsets:[2],activities:[{name:'read_statistics',state:'Completed',draftOffset:2}],artifactIds:['file']}]}
 }
 
@@ -114,7 +114,16 @@ describe('Agent 会话授权和快照', () => {
     expect(wrapper.text()).toContain('汇总直播数据')
     expect(wrapper.find('textarea, [contenteditable], summary').exists()).toBe(false)
     expect(wrapper.findAll('a').map(a => a.attributes('href'))).toEqual([expect.stringMatching(/\/api\/agent\/shares\/s\/artifacts\/file\?download=1$/u)])
-    expect(wrapper.find('a img').attributes('alt')).toBe('统计图.png')
+    const thumbnail = wrapper.get('button.shared-image')
+    expect(thumbnail.get('img').attributes('alt')).toBe('统计图.png')
+    await thumbnail.trigger('click')
+    const preview = wrapper.get('[role="dialog"]')
+    expect(preview.get('img').attributes('src')).toMatch(/\/api\/agent\/shares\/s\/artifacts\/file$/u)
+    await preview.get('button[aria-label="关闭"]').trigger('click')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    await wrapper.get('.agent-file-link').trigger('click')
+    expect(wrapper.get('[role="dialog"] img').attributes('alt')).toBe('统计图.png')
+    await wrapper.get('[role="dialog"] button[aria-label="关闭"]').trigger('click')
     await action(wrapper,'分支到我的会话').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('暂时离线')

@@ -50,8 +50,7 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
     {
         var page = query.Page();
         var rows = await Sessions(query, asOfUtc).Skip((page - 1) * PAGE_SIZE).Limit(PAGE_SIZE + 1).ToListAsync(ct);
-        var items = rows.Take(PAGE_SIZE).Select(s => new { s.Id, s.Title, RoomId = s.RoomId.ToString(CultureInfo.InvariantCulture),
-            s.StreamerId, s.StartedAtUtc, EndedAtUtc = s.EndedAtUtc <= asOfUtc ? s.EndedAtUtc : null, s.MediaRevision }).ToArray();
+        var items = await DescribeAsync(rows.Take(PAGE_SIZE).ToArray(), asOfUtc, ct);
         return Json(new { items, asOfUtc, nextPage = rows.Count > PAGE_SIZE ? page + 1 : (int?)null, sourceSessionIds = items.Select(s => s.Id) });
     }
 
@@ -90,7 +89,8 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
                 }
             }
         }
-        return Json(new { items = items.Take(PAGE_SIZE), nextPage = items.Count > PAGE_SIZE ? page + 1 : (int?)null,
+        var recordings = await DescribeAsync([detail.Session], asOfUtc, ct);
+        return Json(new { recordings, items = items.Take(PAGE_SIZE), nextPage = items.Count > PAGE_SIZE ? page + 1 : (int?)null,
             asOfUtc, sourceSessionIds = new[] { sessionId }, sourceId = pinned.Id });
     }
 
@@ -125,7 +125,12 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
                 evidence = Event(pinned, index, item, offset, kind);
             }
         }
-        return Json(new { item = evidence ?? throw AgentToolArguments.Invalid(), pinned.AsOfUtc, sourceSessionIds = new[] { pinned.SessionId } });
+        if (evidence is null)
+        {
+            throw AgentToolArguments.Invalid();
+        }
+        var recordings = await DescribeAsync([detail.Session], pinned.AsOfUtc, ct);
+        return Json(new { recordings, item = evidence, pinned.AsOfUtc, sourceSessionIds = new[] { pinned.SessionId } });
     }
 
     internal async Task<JsonNode> StatsAsync(string ownerId, AgentToolArguments query, DateTime asOfUtc, CancellationToken ct, string? turnId)
@@ -138,6 +143,7 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
         var redPackets = 0L;
         var amount = 0m;
         var sessions = new List<string>();
+        var citedSessions = new List<BroadcastSession>();
         var missingArchives = 0;
         var gaps = 0L;
         var users = new HashSet<string>(StringComparer.Ordinal);
@@ -156,6 +162,10 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
                 var result = await archives.MetricsAsync(pinned, start, end, ct);
                 var report = result.Report;
                 sessions.Add(session.Id);
+                if (citedSessions.Count < PAGE_SIZE)
+                {
+                    citedSessions.Add(session);
+                }
                 missingArchives += pinned.Sources.Count(source => source.Length == 0);
                 gaps += report.CoverageGaps;
                 if (uid is not null)
@@ -184,9 +194,26 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
                 }
             }
         }
+        var recordings = await DescribeAsync(citedSessions, asOfUtc, ct);
         return Json(new { uid, asOfUtc, sessions = sessions.Count, missingArchives, coverageGaps = gaps, danmuCount = danmu,
             giftCount = gifts, guardCount = guard, superChatCount = sc, redPocketCount = redPackets, observedAmount = amount,
-            interactionUsers = users.Count, payingUsers = payers.Count, sourceSessionIds = sessions });
+            interactionUsers = users.Count, payingUsers = payers.Count, recordings, sourceSessionIds = sessions });
+    }
+
+    private async Task<AgentRecordingReference[]> DescribeAsync(IReadOnlyList<BroadcastSession> sessions, DateTime asOfUtc, CancellationToken ct)
+    {
+        if (sessions.Count == 0)
+        {
+            return [];
+        }
+        var streamerIds = sessions.Select(session => session.StreamerId).Distinct().ToArray();
+        var streamers = await context.Collection<Streamer>("streamers").Find(streamer => streamerIds.Contains(streamer.Id))
+            .Project(streamer => new { streamer.Id, streamer.Name }).ToListAsync(ct);
+        var names = streamers.ToDictionary(streamer => streamer.Id, streamer => streamer.Name);
+        return sessions.Select(session => new AgentRecordingReference(
+            session.Id, session.Title, session.RoomId.ToString(CultureInfo.InvariantCulture), session.StreamerId,
+            names.GetValueOrDefault(session.StreamerId), session.StartedAtUtc,
+            session.EndedAtUtc <= asOfUtc ? session.EndedAtUtc : null, session.MediaRevision)).ToArray();
     }
 
     internal static string? Uid(AgentToolArguments query) => query.Text("uid") is { } id ? Normalize(id) ?? throw AgentToolArguments.Invalid() : null;

@@ -9,27 +9,36 @@
     <div v-if="page" class="shared-scroll">
       <div class="shared-page">
         <v-btn v-if="page.nextBefore" variant="text" size="small" :loading="loading" @click="read(true)">{{ t('agentChat.more') }}</v-btn>
-        <article v-for="turn in page.turns" :key="turn.id">
+        <article v-for="{turn, files, images} in sharedTurns" :key="turn.id">
           <p class="shared-question"><AgentMentionText :text="turn.question" :mentions="turn.mentions"/></p>
           <template v-for="part in agentTimeline(turn)" :key="part.key">
             <p v-if="part.kind === 'guidance'" class="shared-question"><AgentMentionText :text="part.text" :mentions="part.mentions"/></p>
             <p v-else-if="part.kind === 'activity'" class="muted"><v-icon icon="mdi-tools" size="16"/> {{ activityLabel(part.activity) }}</p>
-            <AgentMarkdown v-else :text="part.text"/>
+            <AgentMarkdown v-else :text="part.text" :files="images" @file="previewId = $event.id"/>
           </template>
           <p v-if="turn.state !== 'Completed'" class="muted">{{ t('agentChat.states.' + turn.state) }}</p>
-          <a v-for="file in page.files.filter(x => turn.artifactIds.includes(x.id))" :key="file.id" class="shared-file"
-              :href="AgentAPI.sharedFile(shareId,file.id) + '?download=1'" :download="file.name">
-            <img v-if="file.contentType === 'image/png'" :src="AgentAPI.sharedFile(shareId,file.id)" :alt="file.name" loading="lazy"/>
-            <v-icon icon="mdi-download" size="16"/> {{ file.name }}
-          </a>
+          <div v-for="file in files" :key="file.id" class="shared-file">
+            <button v-if="file.contentType === 'image/png'" type="button" class="shared-image" :aria-label="t('agentChat.preview') + ' · ' + file.name"
+                    @click="previewId = file.id">
+              <img :src="AgentAPI.sharedFile(shareId, file.id)" :alt="file.name" loading="lazy"/>
+            </button>
+            <a :href="AgentAPI.sharedFile(shareId,file.id) + '?download=1'" :download="file.name">
+              <v-icon icon="mdi-download" size="16"/> {{ file.name }}
+            </a>
+          </div>
         </article>
       </div>
     </div>
+    <v-dialog v-if="preview" :model-value="true" width="auto" max-width="calc(100% - 48px)" :aria-label="preview.name"
+              @update:model-value="open => { if (!open) previewId = undefined }">
+      <AgentImagePreview :key="preview.id" :name="preview.name" :src="AgentAPI.sharedFile(shareId, preview.id)"
+                         :download-url="AgentAPI.sharedFile(shareId, preview.id) + '?download=1'" @close="previewId = undefined"/>
+    </v-dialog>
   </div>
 </template>
 <script setup lang="ts">
 import AgentMentionText from './AgentMentionText.vue'
-import {onMounted, onScopeDispose, ref} from 'vue'
+import {computed, onMounted, onScopeDispose, ref} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {AgentAPI} from '@/apis/AgentAPI'
 import {ApiError} from '@/apis/APIBase'
@@ -37,11 +46,22 @@ import type {AgentConversation,AgentSharePage,AgentSharedTurn} from '@/models/ag
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import ContentLoading from '@/components/common/ContentLoading.vue'
 import AgentMarkdown from './AgentMarkdown.vue'
+import AgentImagePreview from './AgentImagePreview.vue'
 import {agentTimeline} from './agentTimeline'
 const props = defineProps<{shareId:string}>()
 const emit = defineEmits<{fork:[item:AgentConversation]}>()
 const {t,te} = useI18n()
 const page = ref<AgentSharePage>(), loading = ref(false), forking = ref(false), error = ref('')
+const previewId = ref<string>()
+const preview = computed(() => page.value?.files.find(file => file.id === previewId.value && file.contentType === 'image/png'))
+const sharedTurns = computed(() => {
+  if (!page.value) { return [] }
+  const byId = new Map(page.value.files.map(file => [file.id, file]))
+  return page.value.turns.map(turn => {
+    const files = turn.artifactIds.map(id => byId.get(id)).filter(file => file !== undefined)
+    return {turn, files, images: files.filter(file => file.contentType === 'image/png')}
+  })
+})
 const controller = new AbortController()
 let forkId = ''
 async function read(older: boolean) {
@@ -55,7 +75,7 @@ async function read(older: boolean) {
       result.turns.push(...previous.turns)
       result.files.push(...previous.files)
     }
-    if (previous?.revision !== result.revision) { forkId = '' }
+    if (previous?.revision !== result.revision) { forkId = ''; previewId.value = undefined }
     page.value = result
   } catch(e) {
     report(e)
@@ -63,7 +83,7 @@ async function read(older: boolean) {
 }
 function report(e: unknown) {
   error.value = (e as Error).message
-  if (e instanceof ApiError && [401,403,404].includes(e.status)) { page.value = undefined; forkId = '' }
+  if (e instanceof ApiError && [401,403,404].includes(e.status)) { page.value = undefined; forkId = ''; previewId.value = undefined }
 }
 async function fork() {
   if (!page.value || forking.value) { return }
@@ -91,6 +111,8 @@ h1 { font-size:1rem; flex:1; overflow:hidden; text-overflow:ellipsis; white-spac
 .shared-page { max-width:780px; padding:18px; margin:auto; }
 article { display:grid; gap:8px; margin-block-end:26px; }
 .shared-question { justify-self:end; max-width:88%; padding:8px 14px; border-radius:14px; color:var(--agent-question-fg); background:var(--agent-question-bg); white-space:pre-wrap; overflow-wrap:anywhere; }
-.shared-file { justify-self:start; color:inherit; overflow-wrap:anywhere; }
-.shared-file img { display:block; max-width:100%; max-height:340px; }
+.shared-file { display:grid; max-width:100%; justify-self:start; justify-items:start; gap:4px; overflow-wrap:anywhere; }
+.shared-file a { color:inherit; }
+.shared-image { display:block; max-width:100%; padding:0; border:0; background:transparent; cursor:zoom-in; }
+.shared-image img { display:block; width:auto; height:auto; max-width:100%; max-height:340px; }
 </style>

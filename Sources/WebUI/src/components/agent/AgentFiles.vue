@@ -2,16 +2,18 @@
   <aside class="agent-files" :aria-label="t('agentChat.files')">
     <header>
       <v-btn v-if="selected" icon="mdi-arrow-left" size="small" variant="text" :aria-label="t('agentChat.back')" @click="selected = undefined"/>
-      <h2>{{ selected?.name ?? t('agentChat.files') }}</h2>
-      <v-btn icon="mdi-close" size="small" variant="text" :aria-label="t('agentChat.close')" @click="emit('close')"/>
+      <CardHeader embedded :title="selected?.name ?? t('agentChat.files')">
+        <template #actions>
+          <v-btn icon="mdi-close" size="small" variant="text" :aria-label="t('agentChat.close')" @click="emit('close')"/>
+        </template>
+      </CardHeader>
     </header>
     <div class="agent-file-body">
       <template v-if="selected">
-        <a class="agent-download" :href="AgentAPI.artifactUrl(conversationId, selected.id)" :download="selected.name">
+        <a class="agent-download" :href="AgentAPI.artifactUrl(conversationId, selected.id) + '?download=1'" :download="selected.name">
           <v-icon size="16" icon="mdi-download-outline"/> {{ t('agentChat.download') }}
         </a>
-        <img v-if="selected.contentType === 'image/png'" class="agent-image" :src="AgentAPI.artifactUrl(conversationId, selected.id)" :alt="selected.name"/>
-        <p v-else-if="error" role="alert">{{ error }}</p>
+        <p v-if="error" role="alert">{{ error }}</p>
         <template v-else-if="textFile">
           <ContentLoading v-if="busy"/>
           <pre v-else tabindex="0">{{ content }}</pre>
@@ -33,6 +35,7 @@ import {computed, ref, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {AgentAPI} from '@/apis/AgentAPI'
 import type {AgentArtifact} from '@/models/agentChat'
+import CardHeader from '@/components/common/CardHeader.vue'
 import ContentLoading from '@/components/common/ContentLoading.vue'
 const props = defineProps<{conversationId: string; files: AgentArtifact[]}>()
 const selected = defineModel<AgentArtifact>()
@@ -83,12 +86,11 @@ watch([() => props.conversationId, selected], async ([id, file], _, onCleanup) =
 
 <style scoped>
 .agent-files { display: flex; flex-direction: column; min-height: 0; min-width: 0; height: 100%; background: rgb(var(--v-theme-surface)); }
-.agent-files header { display: flex; align-items: center; gap: 4px; padding: 5px 8px; border-bottom: 1px solid rgba(var(--v-theme-on-surface), .12); }
-.agent-files h2 { flex: 1; font-size: 1rem; overflow-wrap: anywhere; }
-.agent-file-body { overflow: auto; padding: 12px; display: grid; align-content: start; gap: 12px; }
+.agent-files header { display: flex; align-items: center; gap: 4px; padding: var(--ui-card-header-padding) var(--ui-card-padding); border-bottom: 1px solid rgba(var(--v-theme-on-surface), .12); }
+.agent-files .card-header { flex: 1; min-width: 0; flex-wrap: nowrap; }
+.agent-file-body { overflow: auto; padding: var(--ui-card-padding); display: grid; align-content: start; gap: 12px; }
 .agent-file-body ul { list-style: none; padding: 0; }
 .agent-file-body li button { display: flex; width: 100%; align-items: center; padding: 7px; gap: 8px; text-align: start; overflow-wrap: anywhere; }
 .agent-file-body pre { overflow: auto; font-size: .82rem; }
-.agent-image { width: 100%; object-fit: contain; }
 .agent-download { color: rgb(var(--v-theme-primary)); }
 </style>

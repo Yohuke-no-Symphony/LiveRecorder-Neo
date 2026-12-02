@@ -8,12 +8,12 @@ internal static class AgentToolDefinitions
     internal static readonly IReadOnlyDictionary<string, (string Description, string[] Fields, string[] Required, string[] Permissions)> Tools =
         new Dictionary<string, (string, string[], string[], string[])>(StringComparer.Ordinal)
         {
-            ["list_sessions"] = ("List visible recordings, including recording in progress. Dates are UTC half-open boundaries.", ["fromUtc", "toUtc", "roomId", "page"], [], []),
+            ["list_sessions"] = ("List visible recordings, including those in progress. Look up a sessionId for its title, streamer name, room number and start time. Dates are UTC half-open boundaries.", ["sessionId", "fromUtc", "toUtc", "roomId", "page"], [], []),
             ["read_events"] = ("Read a page of one recording's committed events by time, UID, kind or substring. Returns evidence IDs. Continue with nextPage.", ["sessionId", "fromUtc", "toUtc", "uid", "kind", "query", "page"], ["sessionId"], []),
             ["read_evidence"] = ("Read the original event for an evidence ID returned by read_events.", ["evidenceId"], ["evidenceId"], []),
             ["search_audience"] = ("Find archived usernames and UIDs by substring. Repeated names may identify different UIDs.", ["query", "fromUtc", "toUtc", "roomId", "page"], [], [PermissionIds.VIEW_OPERATIONS_ANALYTICS]),
             ["get_session_metrics"] = ("Read metrics for a single visible session and optional UTC interval and viewer UID.", ["sessionId", "fromUtc", "toUtc", "uid"], ["sessionId"], [PermissionIds.VIEW_ANALYTICS]),
-            ["read_statistics"] = ("Aggregate visible recordings in a UTC interval. Pass a UID to inspect one viewer. Distinct counts are over the whole scope.", ["sessionId", "fromUtc", "toUtc", "roomId", "uid"], [], [PermissionIds.VIEW_OPERATIONS_ANALYTICS]),
+            ["read_statistics"] = ("Aggregate visible recordings in a UTC interval. Pass a UID to inspect one viewer. Counts cover all matched recordings. The recordings field describes up to the first 32 sources.", ["sessionId", "fromUtc", "toUtc", "roomId", "uid"], [], [PermissionIds.VIEW_OPERATIONS_ANALYTICS]),
             ["list_reports"] = ("List the current operator's existing operations reports.", ["page"], [], [PermissionIds.VIEW_OPERATIONS_ANALYTICS]),
             ["read_report"] = ("Read an existing report snapshot by ID. With uid, read that report's individual user detail.", ["reportId", "uid"], ["reportId"], [PermissionIds.VIEW_OPERATIONS_ANALYTICS]),
             ["list_clips"] = ("List the operator's available clips, optionally for one recording.", ["sessionId", "page"], [], []),

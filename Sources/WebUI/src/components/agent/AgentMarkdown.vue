@@ -15,12 +15,12 @@
   </div>
 </template>
 
-<script setup lang="ts">
+<script setup lang="ts" generic="TFile extends Pick<AgentArtifact, 'id' | 'name'>">
 import {computed, h} from 'vue'
 import type {AgentArtifact} from '@/models/agentChat'
 
-const props = defineProps<{text: string; files?: AgentArtifact[]}>()
-const emit = defineEmits<{file: [file: AgentArtifact]}>()
+const props = defineProps<{text: string; files?: TFile[]}>()
+const emit = defineEmits<{file: [file: TFile]}>()
 type Block = {kind: 'heading' | 'code' | 'paragraph'; value: string} | {kind: 'list' | 'ordered'; items: string[]}
   | {kind: 'table'; head: string[]; rows: string[][]}
 const listItem = /^(\s*)([-*]|\d+[.)])\s+(.+)$/u

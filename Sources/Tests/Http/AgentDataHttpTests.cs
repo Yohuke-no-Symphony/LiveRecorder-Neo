@@ -104,11 +104,11 @@ public sealed class AgentDataHttpTests
             PermissionIds.VIEW_ANALYTICS, PermissionIds.GENERATE_ANALYTICS, PermissionIds.GENERATE_LIVE_MARKERS, PermissionIds.CREATE_CLIPS]);
         await fixture.Context.Collection<UserAccount>("users").UpdateOneAsync(u => u.Id == user.Id,
             Builders<UserAccount>.Update.Set(u => u.Permissions, permissions));
-        await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(settings =>
-        {
-            settings.Ai = new() { Enabled = true, Provider = "Custom", BaseUrl = "http://127.0.0.1:1", Model = "queue-only" };
-            return settings;
-        });
+        await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        var settings = (await fixture.Admin.Client.GetFromJsonAsync<ServerSettings>("/api/settings", JsonFiles.Options))!;
+        settings.Ai = new() { Enabled = true, Provider = "Custom", BaseUrl = "http://127.0.0.1:1", Model = "queue-only", ApiKey = "test-key" };
+        using var configured = await fixture.Admin.SendAsync(HttpMethod.Put, "/api/settings", settings);
+        configured.EnsureSuccessStatusCode();
         var start = DateTime.UtcNow.AddHours(-1);
         var session = new BroadcastSession
         {
@@ -151,7 +151,13 @@ public sealed class AgentDataHttpTests
             PermissionIds.VIEW_OPERATIONS_ANALYTICS, PermissionIds.GENERATE_ANALYTICS]);
         var accounts = fixture.Context.Collection<UserAccount>("users");
         await accounts.UpdateOneAsync(u => u.Id == user.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, permissions));
-        var session = new BroadcastSession { RoomId = 123, DirectoryPath = "agent-trace", StartedAtUtc = DateTime.UtcNow.AddHours(-1) };
+        var streamer = new Streamer { RoomId = 123, Name = "主播甲" };
+        await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(streamer);
+        var session = new BroadcastSession
+        {
+            StreamerId = streamer.Id, RoomId = streamer.RoomId, Title = "午间歌回",
+            DirectoryPath = "agent-trace", StartedAtUtc = DateTime.UtcNow.AddHours(-1)
+        };
         await fixture.Context.Collection<BroadcastSession>("sessions").InsertOneAsync(session);
         var path = Path.Combine(fixture.StoragePath, session.DirectoryPath, "弹幕", "事件.jsonl");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -164,15 +170,27 @@ public sealed class AgentDataHttpTests
         var now = DateTime.UtcNow;
         var ct = CancellationToken.None;
         var args = new JsonObject { ["sessionId"] = session.Id, ["uid"] = "42" };
+        var listed = await tools.ReadAsync(user.Id, "list_sessions", new JsonObject { ["sessionId"] = session.Id }, now, ct);
+        var recording = Assert.Single(listed["items"]!.AsArray());
+        Assert.Equal("主播甲", recording!["streamerName"]!.GetValue<string>());
+        Assert.Equal("午间歌回", recording["title"]!.GetValue<string>());
+        Assert.Equal("123", recording["roomId"]!.GetValue<string>());
+        Assert.Equal(new DateTimeOffset(session.StartedAtUtc).ToUnixTimeMilliseconds(),
+            new DateTimeOffset(recording["startedAtUtc"]!.GetValue<DateTime>()).ToUnixTimeMilliseconds());
         var page = await tools.ReadAsync(user.Id, "read_events", args, now, ct);
+        Assert.True(JsonNode.DeepEquals(recording, Assert.Single(page["recordings"]!.AsArray())));
         var first = Assert.Single(page["items"]!.AsArray());
         Assert.Equal("甲的内容", first!["text"]!.GetValue<string>());
         var evidence = new JsonObject { ["evidenceId"] = first["evidenceId"]!.GetValue<string>() };
         await File.AppendAllTextAsync(path, Line(3, "42", "之后追加", "新昵称"));
         Assert.Single((await tools.ReadAsync(user.Id, "read_events", args, now, ct))["items"]!.AsArray());
-        Assert.Equal("甲的内容", (await tools.ReadAsync(user.Id, "read_evidence", evidence, now, ct))["item"]!["text"]!.GetValue<string>());
+        var original = await tools.ReadAsync(user.Id, "read_evidence", evidence, now, ct);
+        Assert.Equal("甲的内容", original["item"]!["text"]!.GetValue<string>());
+        Assert.Equal(1000, original["item"]!["offsetMs"]!.GetValue<double>());
+        Assert.True(JsonNode.DeepEquals(recording, Assert.Single(original["recordings"]!.AsArray())));
         var metrics = await tools.ReadAsync(user.Id, "read_statistics", args, now, ct);
         Assert.Equal(1, metrics["danmuCount"]!.GetValue<long>());
+        Assert.True(JsonNode.DeepEquals(recording, Assert.Single(metrics["recordings"]!.AsArray())));
         var indexer = fixture.App.Services.GetRequiredService<AgentIdentityIndexer>();
         await indexer.RefreshSessionAsync(session.Id, ct);
         var archiveReads = indexer.ArchiveReads;
@@ -180,12 +198,12 @@ public sealed class AgentDataHttpTests
         Assert.Equal(new[] { "42", "43" }, candidates.Select(item => item!["id"]!.GetValue<string>()).ToArray());
         var renamed = (await tools.MentionsAsync(user.Id, "新昵称", ct))["items"]!.AsArray();
         Assert.Equal("42", Assert.Single(renamed)!["id"]!.GetValue<string>());
-        await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(config =>
+        await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        using var configured = await fixture.Admin.SendAsync(HttpMethod.Put, "/api/settings/agent", new AiSettings
         {
-            config.Agent.Enabled = true;
-            config.Agent.Model = "bind-only-model";
-            return config;
+            Enabled = true, Provider = "Custom", BaseUrl = "http://agent.test/v1", Model = "bind-only-model", ApiKey = "test-key"
         });
+        configured.EnsureSuccessStatusCode();
         var member = fixture.NewBrowser();
         await member.LoginAsync(user.Email, HttpServerFixture.USER_PASSWORD);
         using var chat = await member.SendAsync(HttpMethod.Post, "/api/agent/conversations", new { title = "身份绑定" });
@@ -226,7 +244,6 @@ public sealed class AgentDataHttpTests
         var lateRead = await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(user.Id, "read_events", args, stored.CreatedAtUtc, ct, stored.Id));
         Assert.Equal(404, lateRead.StatusCode);
         var reportArgs = new JsonObject { ["roomIds"] = new JsonArray("123"), ["startDate"] = "2026-01-15", ["endDate"] = "2026-01-16" };
-        await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(new Streamer { RoomId = 123, Name = "房间" });
         var created = await tools.ExecuteApprovedAsync(user.Id, "approved-action", "create_report", reportArgs, ct);
         var replay = await tools.ExecuteApprovedAsync(user.Id, "approved-action", "create_report", reportArgs, ct);
         Assert.Equal(created["reportId"]!.GetValue<string>(), replay["reportId"]!.GetValue<string>());
