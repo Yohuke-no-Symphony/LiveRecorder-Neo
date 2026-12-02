@@ -54,6 +54,25 @@ export interface AgentConversation
   updatedAtUtc: string
 }
 
+export type AgentUserInputSubmission =
+  | {kind: 'option'; optionIndex: number}
+  | {kind: 'text'; text: string}
+  | {kind: 'skip'}
+
+export interface AgentUserInputAnswer
+{
+  kind: AgentUserInputSubmission['kind'] | 'cancelled'
+  text?: string | null
+  optionIndex?: number | null
+}
+
+export interface AgentUserInput
+{
+  question: string
+  options?: {label: string; description?: string | null; recommended?: boolean}[] | null
+  answer?: AgentUserInputAnswer | null
+}
+
 export interface AgentActivity
 {
   id: string
@@ -62,6 +81,7 @@ export interface AgentActivity
   arguments?: string | null
   output?: string | null
   state: string
+  userInput?: AgentUserInput | null
 }
 
 export interface AgentTurn extends AgentModelSelection
@@ -107,7 +127,7 @@ export type AgentBranchMode = 'fork' | 'edit' | 'redo'
 
 export function agentTurnActive(state: string): boolean
 {
-  return state === 'Queued' || state === 'Running' || state === 'AwaitingApproval'
+  return state === 'Queued' || state === 'Running' || state === 'AwaitingApproval' || state === 'AwaitingUserInput'
 }
 
 export function createAgentRequestId(): string
@@ -128,7 +148,9 @@ export interface AgentSharedTurn
   guidanceMentions?: AgentMention[][]
   guidance: string[]
   guidanceOffsets: number[]
-  activities: {name: string; state: string; draftOffset: number}[]
+  activities: {name: string; state: string; draftOffset: number; userInput?: {
+    question: string; answer?: Omit<AgentUserInputAnswer, 'optionIndex'> | null
+  } | null}[]
   artifactIds: string[]
 }
 

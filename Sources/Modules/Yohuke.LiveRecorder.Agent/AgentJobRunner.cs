@@ -71,7 +71,7 @@ public static class AgentJobRunner
             state["messages"] = new JsonArray();
             state["history"] = input["history"]!.DeepClone();
             var saved = input["initialDraft"]?.ToString() ?? "";
-            if (saved.Length != 0 && input["migrated"]?.GetValue<bool>() != true)
+            if (input["requiresJournal"]?.GetValue<bool>() == true || saved.Length != 0 && input["migrated"]?.GetValue<bool>() != true)
             {
                 throw new InvalidDataException("The worker could not find the journal for this turn. Check the configured workspace directory.");
             }
@@ -146,6 +146,23 @@ public static class AgentJobRunner
                 {
                     ["draft"] = draft
                 }, ct);
+                if (calls.Count > 1 && calls.Any(call => call?["function"]?["name"]?.ToString() == AgentUserInput.TOOL_NAME))
+                {
+                    foreach (var rejected in calls)
+                    {
+                        var callId = rejected?["id"]?.ToString() ?? throw new InvalidDataException("Missing tool call ID.");
+                        messages.Add(new JsonObject
+                        {
+                            ["role"] = "tool",
+                            ["tool_call_id"] = callId,
+                            ["content"] = """{"error":"No tools in this batch were executed. Call request_user_input alone, then decide the next action after the operator answers."}"""
+                        });
+                    }
+                    state["toolCount"] = (state["toolCount"]?.GetValue<int>() ?? 0) + 1;
+                    state.Remove("completion");
+                    await Save();
+                    continue;
+                }
                 var index = state["nextTool"]?.GetValue<int>() ?? 0;
                 while (index < calls.Count)
                 {
@@ -171,6 +188,10 @@ public static class AgentJobRunner
                         }
                         var request = new JsonObject { ["name"] = name, ["arguments"] = args };
                         var receipt = await CallAsync(api, callKey, request, ct);
+                        if (receipt["state"]?.ToString() == "AwaitingUserInput")
+                        {
+                            return;
+                        }
                         if (receipt["state"]?.ToString() == "AwaitingApproval")
                         {
                             await ProgressAsync(api, new()
@@ -207,7 +228,7 @@ public static class AgentJobRunner
                             receipt = await CallAsync(api, callKey, request, ct);
                         }
                         value = receipt["value"]?.DeepClone();
-                        if (!AgentWorkspace.IsLocal(name) && receipt["state"]?.ToString() == "Completed")
+                        if (name != AgentUserInput.TOOL_NAME && !AgentWorkspace.IsLocal(name) && receipt["state"]?.ToString() == "Completed")
                         {
                             var file = await workspace.CacheAsync(callKey, value, ct);
                             value = CacheReference(file, value);
@@ -219,7 +240,7 @@ public static class AgentJobRunner
                             {
                                 reference["cacheFile"] = file.DeepClone();
                             }
-                            completedTools[signature] = reference;
+                            completedTools[signature] = name == AgentUserInput.TOOL_NAME ? value?.DeepClone() : reference;
                         }
                     }
                     catch (Exception e) when (e is JsonException or InvalidOperationException or InvalidDataException or FormatException ||
@@ -451,6 +472,10 @@ public static class AgentJobRunner
             {
                 entry["cacheFiles"] = new JsonArray(evidence.TakeLast(4).Select(item => item?["cacheFile"]?.DeepClone()).ToArray());
             }
+            if (prior["userInputs"] is JsonArray { Count: > 0 } inputs)
+            {
+                entry["userInputs"] = new JsonArray(inputs.TakeLast(4).Select(SummarizeUserInput).ToArray());
+            }
             history.RemoveAt(0);
             summaries.Add(entry);
             if (summaries.Count > 16)
@@ -521,6 +546,21 @@ public static class AgentJobRunner
             }
         }
         return new JsonObject { ["parts"] = result };
+    }
+
+    private static JsonObject SummarizeUserInput(JsonNode? input)
+    {
+        var question = input?["question"]?.ToString() ?? "";
+        var answer = input?["answer"]?["text"]?.ToString() ?? "";
+        return new()
+        {
+            ["question"] = question[..Math.Min(question.Length, 320)],
+            ["answer"] = new JsonObject
+            {
+                ["kind"] = input?["answer"]?["kind"]?.DeepClone(),
+                ["text"] = answer[..Math.Min(answer.Length, 500)]
+            }
+        };
     }
 
     private static Task<JsonObject> ProgressAsync(HttpClient api, JsonObject body, CancellationToken ct) => PostAsync(api, "progress", body, ct);

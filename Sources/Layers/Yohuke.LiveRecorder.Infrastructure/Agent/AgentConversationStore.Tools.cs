@@ -40,6 +40,10 @@ public sealed partial class AgentConversationStore
                 throw Conflict();
             }
             await OwnedAsync(chat.Id, chat.OwnerId, ct);
+            if (name == AgentUserInput.TOOL_NAME)
+            {
+                return await RequestUserInputAsync(turn, callId, args, arguments, ct);
+            }
             if (!local)
             {
                 if (!AgentDataTools.Describe().Any(d => d!["function"]!["name"]!.ToString() == name))

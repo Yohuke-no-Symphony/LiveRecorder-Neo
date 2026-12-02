@@ -46,11 +46,11 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
     finally { if (created === handoff) { created = undefined } }
   }
 
-  function acceptFirstTurn(key: string, turn: AgentTurn): void
+  function acceptTurn(key: string, turn: AgentTurn): void
   {
     if (!conversation.value || conversation.value.id !== key) { return }
-    apply({conversation: conversation.value, turns: [turn], artifacts: []})
-    follow(key)
+    apply({conversation: conversation.value, turns: [turn], artifacts: [], nextBefore: nextBefore.value})
+    if (!stream || stream.signal.aborted) { follow(key) }
   }
 
   function remember(item: AgentConversation): void
@@ -113,10 +113,12 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
     {
       try
       {
+        const current = active.value
+        const watchTurnId = current?.activities.some(activity => activity.userInput) ? current.id : undefined
         await AgentAPI.watch(key, signal, snapshot =>
         {
           if (!signal.aborted) { reconnecting.value = false; apply(snapshot) }
-        })
+        }, watchTurnId)
       }
       catch (reason)
       {
@@ -203,5 +205,5 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
   }, {immediate: true, flush: 'sync'})
   onScopeDispose(() => { historyReader?.abort(); stop() })
   return { conversations, nextHistory, historyBusy, historyError, conversation, turns, artifacts, nextBefore, loading, loadingOlder,
-    error, reconnecting, active, load, loadHistory, remember, openCreated, acceptFirstTurn }
+    error, reconnecting, active, load, loadHistory, remember, openCreated, acceptTurn }
 }

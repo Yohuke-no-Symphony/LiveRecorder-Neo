@@ -23,6 +23,7 @@ export const agentChatZh = {
   referencedEvent: '引用的弹幕或事件', eventUnavailable: '这条记录已不在当前录像中。', openPlayback: '打开引用的回放',
   tools: {
     list_sessions: "查找直播场次",
+    request_user_input: '向你提问',
     read_events: "读取直播事件",
     read_evidence: "查看原始证据",
     create_playback_link: "生成回放跳转链接",
@@ -67,9 +68,13 @@ export const agentChatZh = {
   zoomIn: '放大', zoomOut: '缩小', fitImage: '适应窗口', imageLoadFailed: '图片加载失败',
   back: '返回', close: '关闭', openParent: '打开原对话', emptyTitle: '今天想分析哪位主播？',
   approval: '等待你确认此操作', approve: '允许本次操作', decline: '拒绝', arguments: '参数', output: '结果',
+  userInput: {
+    reopen: '回答问题', collapse: '收起问题', recommended: '推荐', write: '输入自己的回答',
+    submit: '提交回答', skip: '跳过', skipped: '已跳过', answer: '你的回答',
+  },
   guidance: '补充指引', unavailable: '此对话暂时无法加载。', retry: '重试', reconnecting: '正在重连',
   model: 'Agent 模型', enabled: '启用 Agent', requests: '每轮模型请求上限（0 不限）', toolLimit: '每轮工具调用上限（0 不限）',
-  states: { Queued: '排队中', Running: '思考中', AwaitingApproval: '等待确认', Completed: '已完成', Interrupted: '已中断', Failed: '失败', Stopped: '已停止', Approved: '已允许', Declined: '已拒绝' },
+  states: { Queued: '排队中', Running: '思考中', AwaitingApproval: '等待确认', AwaitingUserInput: '等待你回答', Completed: '已完成', Interrupted: '已中断', Failed: '失败', Stopped: '已停止', Approved: '已允许', Declined: '已拒绝', Cancelled: '已取消' },
 }
 export const agentChatEn: MessageSchema<typeof agentChatZh> = {
   resetEffort: 'Reset reasoning effort', share: 'Share chat', shareThrough: 'Include through turn',
@@ -94,6 +99,7 @@ export const agentChatEn: MessageSchema<typeof agentChatZh> = {
   referencedEvent: 'Referenced chat or event', eventUnavailable: 'This event is no longer available in this recording.', openPlayback: 'Open referenced playback',
   tools: {
     list_sessions: "Find recordings",
+    request_user_input: 'Ask you a question',
     read_events: "Read recording events",
     read_evidence: "Read source evidence",
     create_playback_link: "Create playback link",
@@ -138,9 +144,13 @@ export const agentChatEn: MessageSchema<typeof agentChatZh> = {
   zoomIn: 'Zoom in', zoomOut: 'Zoom out', fitImage: 'Fit to window', imageLoadFailed: 'Unable to load this image',
   back: 'Back', close: 'Close', openParent: 'Open original chat', emptyTitle: 'Which streamer would you like to analyze?',
   approval: 'This action needs your approval', approve: 'Allow this action', decline: 'Decline', arguments: 'Arguments', output: 'Result',
+  userInput: {
+    reopen: 'Answer question', collapse: 'Collapse question', recommended: 'Recommended', write: 'Write your own answer',
+    submit: 'Submit answer', skip: 'Skip', skipped: 'Skipped', answer: 'Your answer',
+  },
   guidance: 'Guidance', unavailable: 'This chat could not be loaded.', retry: 'Retry', reconnecting: 'Reconnecting',
   model: 'Agent model', enabled: 'Enable agent', requests: 'Model calls per turn (0 for unlimited)', toolLimit: 'Tool calls per turn (0 for unlimited)',
-  states: { Queued: 'Queued', Running: 'Thinking', AwaitingApproval: 'Awaiting approval', Completed: 'Completed', Interrupted: 'Interrupted', Failed: 'Failed', Stopped: 'Stopped', Approved: 'Approved', Declined: 'Declined' },
+  states: { Queued: 'Queued', Running: 'Thinking', AwaitingApproval: 'Awaiting approval', AwaitingUserInput: 'Waiting for your answer', Completed: 'Completed', Interrupted: 'Interrupted', Failed: 'Failed', Stopped: 'Stopped', Approved: 'Approved', Declined: 'Declined', Cancelled: 'Cancelled' },
 }
 export const agentChatJa: MessageSchema<typeof agentChatZh> = {
   resetEffort: '推論強度を既定値に戻す',
@@ -166,6 +176,7 @@ export const agentChatJa: MessageSchema<typeof agentChatZh> = {
   referencedEvent: '引用されたコメント・イベント', eventUnavailable: 'このイベントは現在の録画にはありません。', openPlayback: '引用された録画を開く',
   tools: {
     list_sessions: "配信を検索",
+    request_user_input: '質問する',
     read_events: "配信イベントを取得",
     read_evidence: "元の記録を確認",
     create_playback_link: "再生リンクを作成",
@@ -210,7 +221,11 @@ export const agentChatJa: MessageSchema<typeof agentChatZh> = {
   zoomIn: '拡大', zoomOut: '縮小', fitImage: 'ウィンドウに合わせる', imageLoadFailed: '画像を読み込めませんでした',
   back: '戻る', close: '閉じる', openParent: '元のチャットを開く', emptyTitle: 'どの配信者を分析しますか？',
   approval: 'この操作には確認が必要です', approve: '今回の操作を許可', decline: '拒否', arguments: '引数', output: '結果',
+  userInput: {
+    reopen: '質問に回答', collapse: '質問を折りたたむ', recommended: 'おすすめ', write: '自分の回答を入力',
+    submit: '回答を送信', skip: 'スキップ', skipped: 'スキップ済み', answer: 'あなたの回答',
+  },
   guidance: '追加指示', unavailable: 'チャットを読み込めませんでした。', retry: '再試行', reconnecting: '再接続中',
   model: 'Agent モデル', enabled: 'Agent を有効にする', requests: '各ターンのモデル呼び出し上限（0 は無制限）', toolLimit: '各ターンのツール呼び出し上限（0 は無制限）',
-  states: { Queued: '待機中', Running: '思考中', AwaitingApproval: '確認待ち', Completed: '完了', Interrupted: '中断', Failed: '失敗', Stopped: '停止', Approved: '許可済み', Declined: '拒否済み' },
+  states: { Queued: '待機中', Running: '思考中', AwaitingApproval: '確認待ち', AwaitingUserInput: '回答待ち', Completed: '完了', Interrupted: '中断', Failed: '失敗', Stopped: '停止', Approved: '許可済み', Declined: '拒否済み', Cancelled: 'キャンセル済み' },
 }

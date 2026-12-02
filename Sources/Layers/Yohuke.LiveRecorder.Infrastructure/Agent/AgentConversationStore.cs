@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.AI.Contracts;
 using Yohuke.LiveRecorder.Application;
+using Yohuke.LiveRecorder.Application.Agent;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
@@ -92,18 +93,40 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
     }
 
     /// <summary>读取一页历史和已发布文件。</summary>
-    public async Task<object> PageAsync(string owner, string id, string? before, CancellationToken ct)
+    public async Task<AgentConversationPage> PageAsync(string owner, string id, string? before, CancellationToken ct, string? watchTurnId = null)
     {
         var conversation = await OwnedAsync(id, owner, ct);
-        var filter = Builders<AgentTurn>.Filter.Where(t => t.ConversationId == id && t.OwnerId == owner && t.Kind == "chat");
+        var f = Builders<AgentTurn>.Filter;
+        var filter = f.Where(t => t.ConversationId == id && t.OwnerId == owner && t.Kind == "chat");
+        FilterDefinition<AgentTurn> EarlierThan(AgentTurn anchor) => f.Lt(t => t.CreatedAtUtc, anchor.CreatedAtUtc) |
+            f.Eq(t => t.CreatedAtUtc, anchor.CreatedAtUtc) & f.Lt(t => t.Id, anchor.Id);
         if (before is not null)
         {
-            var anchor = await Turns.Find(filter & Builders<AgentTurn>.Filter.Eq(t => t.Id, before)).FirstOrDefaultAsync(ct) ?? throw Missing();
-            filter &= Builders<AgentTurn>.Filter.Lt(t => t.CreatedAtUtc, anchor.CreatedAtUtc) |
-                Builders<AgentTurn>.Filter.Eq(t => t.CreatedAtUtc, anchor.CreatedAtUtc) & Builders<AgentTurn>.Filter.Lt(t => t.Id, anchor.Id);
+            var anchor = await Turns.Find(filter & f.Eq(t => t.Id, before)).FirstOrDefaultAsync(ct) ?? throw Missing();
+            filter &= EarlierThan(anchor);
         }
         var rows = await Turns.Find(filter).SortByDescending(t => t.CreatedAtUtc).ThenByDescending(t => t.Id).Limit(PAGE_SIZE + 1).ToListAsync(ct);
-        foreach (var turn in rows)
+        var page = rows.Take(PAGE_SIZE).ToList();
+        var nextBefore = rows.Count > PAGE_SIZE ? page[^1].Id : null;
+        if (before is null && nextBefore is not null && page.All(t => t.State != "AwaitingUserInput"))
+        {
+            var waiting = rows[PAGE_SIZE].State == "AwaitingUserInput" ? rows[PAGE_SIZE] :
+                await Turns.Find(filter & EarlierThan(page[^1]) & f.Eq(t => t.State, "AwaitingUserInput")).FirstOrDefaultAsync(ct);
+            if (waiting is not null)
+            {
+                page.Add(waiting);
+            }
+        }
+        if (before is null && nextBefore is not null && !string.IsNullOrEmpty(watchTurnId) && page.All(t => t.Id != watchTurnId))
+        {
+            var watched = rows[PAGE_SIZE].Id == watchTurnId ? rows[PAGE_SIZE] :
+                await Turns.Find(filter & f.Eq(t => t.Id, watchTurnId)).FirstOrDefaultAsync(ct);
+            if (watched is not null)
+            {
+                page.Add(watched);
+            }
+        }
+        foreach (var turn in page)
         {
             turn.Error = turn.Error switch
             {
@@ -114,13 +137,8 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
             };
         }
         var artifacts = await Artifacts.Find(a => a.ConversationId == id && a.OwnerId == owner).SortBy(a => a.CreatedAtUtc).ToListAsync(ct);
-        return new
-        {
-            conversation,
-            turns = rows.Take(PAGE_SIZE).Reverse(),
-            artifacts,
-            nextBefore = rows.Count > PAGE_SIZE ? rows[PAGE_SIZE - 1].Id : null
-        };
+        var ordered = page.OrderBy(t => t.CreatedAtUtc).ThenBy(t => t.Id, StringComparer.Ordinal).ToArray();
+        return new(conversation, ordered, artifacts, nextBefore);
     }
 
     /// <summary>创建空会话，第一次提问时按问题命名。</summary>
@@ -327,7 +345,7 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
             .SortBy(t => t.CreatedAtUtc).ThenBy(t => t.Id).ToListAsync(ct);
         var count = history.FindIndex(t => t.Id == turnId) + (mode == "fork" ? 1 : 0);
         var prefix = history.Take(count).ToArray();
-        if (prefix.Any(t => t.State is "Running" or "Queued" or "AwaitingApproval"))
+        if (prefix.Any(t => ActiveStates.Contains(t.State)))
         {
             throw Conflict();
         }

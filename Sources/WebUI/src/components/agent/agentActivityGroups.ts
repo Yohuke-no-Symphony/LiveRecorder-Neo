@@ -1,11 +1,12 @@
-import type {AgentActivity} from '@/models/agentChat'
+import type {AgentActivity, AgentUserInput} from '@/models/agentChat'
 import type {ReportItem} from './agentReports'
 import type {TimelineItem} from './agentTimeline'
 
-type ActivitySummary = Pick<AgentActivity, 'name' | 'state'>
+type ActivitySummary = Pick<AgentActivity, 'name' | 'state' | 'userInput'>
 export type ActivityEntry<A = ActivitySummary> = Extract<TimelineItem<A>, {kind:'activity'}>
 type ActivityGroup<A> = {kind:'activityGroup'; key:string; items:ActivityEntry<A>[]}
 type GroupedItem<A, F> = Exclude<ReportItem<A, F>, {kind:'activity'}> | ActivityGroup<A>
+  | {kind:'userInput'; key:string; input:AgentUserInput; state:string}
 
 export function groupAgentActivities<A extends ActivitySummary, F>(timeline: readonly ReportItem<A, F>[]): GroupedItem<A, F>[]
 {
@@ -16,6 +17,12 @@ export function groupAgentActivities<A extends ActivitySummary, F>(timeline: rea
     if (item.kind !== 'activity')
     {
       result.push(item)
+      adjacent = undefined
+      continue
+    }
+    if (item.activity.name === 'request_user_input' && item.activity.userInput)
+    {
+      result.push({kind:'userInput', key:item.key, input:item.activity.userInput, state:item.activity.state})
       adjacent = undefined
       continue
     }

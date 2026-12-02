@@ -41,7 +41,7 @@ public sealed partial class AgentConversationStore
                         GuidanceActivityCounts = row.GuidanceActivityCounts, GuidanceMentions = row.GuidanceMentions, GuidanceOffsets = row.GuidanceOffsets, Mentions = row.Mentions, Model = row.Model, State = row.State, SharedCopy = true,
                         Activities = row.Activities.Select((a, i) => new AgentActivity
                         {
-                            Id = row.Id + "-" + i, Name = a.Name, State = a.State, DraftOffset = a.DraftOffset
+                            Id = row.Id + "-" + i, Name = a.Name, State = a.State, DraftOffset = a.DraftOffset, UserInput = a.UserInput
                         }).ToList()
                     };
                     await Turns.ReplaceOneAsync(t => t.Id == turn.Id, turn, new ReplaceOptions { IsUpsert = true }, ct);

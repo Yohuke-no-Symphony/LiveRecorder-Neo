@@ -43,6 +43,9 @@ internal static class AgentEndpoints
             (HttpContext h, string id, string turnId, string actionId, JsonObject body, AgentConversationStore s, CancellationToken ct) =>
                 body["approved"] is JsonValue choice && choice.TryGetValue<bool>(out var approved)
                     ? s.ApproveAsync(Owner(h), id, turnId, actionId, approved, ct) : throw new BadHttpRequestException("Missing approval decision."));
+        conversations.MapPost("/{id}/turns/{turnId}/user-input/{activityId}",
+            (HttpContext h, string id, string turnId, string activityId, JsonObject body, AgentConversationStore s, CancellationToken ct) =>
+                s.AnswerUserInputAsync(Owner(h), id, turnId, activityId, body, ct));
         conversations.MapPost("/{id}/turns/{turnId}/{command}",
             (HttpContext h, string id, string turnId, string command, JsonObject? body, AgentConversationStore s, CancellationToken ct) =>
                 s.ControlAsync(Owner(h), id, turnId, command, body ?? [], ct));
@@ -50,11 +53,11 @@ internal static class AgentEndpoints
         {
             return AgentSharingEndpoints.FileResult(h, await s.OpenAsync(Owner(h), id, artifactId, ct));
         });
-        conversations.MapGet("/{id}/events", async (HttpContext h, string id, AgentConversationStore s, IIdentityService identity, CancellationToken ct) =>
+        conversations.MapGet("/{id}/events", async (HttpContext h, string id, string? watchTurnId, AgentConversationStore s, IIdentityService identity, CancellationToken ct) =>
         {
             var owner = Owner(h);
             var version = UserPrincipalFactory.GetSessionVersion(h.User)!.Value;
-            var page = await s.PageAsync(owner, id, null, ct);
+            var page = await s.PageAsync(owner, id, null, ct, watchTurnId);
             h.Response.ContentType = "text/event-stream";
             h.Response.Headers.CacheControl = "no-store";
             h.Response.Headers["X-Accel-Buffering"] = "no";
@@ -70,12 +73,14 @@ internal static class AgentEndpoints
                     previous = json;
                     lastSent = DateTime.UtcNow;
                 }
+                watchTurnId = page.Turns.LastOrDefault(t => t.State == "AwaitingUserInput")?.Id ??
+                    page.Turns.FirstOrDefault(t => t.Id == watchTurnId && t.State is ("Queued" or "Running" or "AwaitingApproval"))?.Id;
                 await Task.Delay(1000, ct);
                 if (await identity.ValidateSessionAsync(owner, version, ct) is null)
                 {
                     return;
                 }
-                page = await s.PageAsync(owner, id, null, ct);
+                page = await s.PageAsync(owner, id, null, ct, watchTurnId);
             }
         });
         var workers = app.MapGroup("/api/agent-worker").AllowAnonymous().WithMetadata(new WorkerApiEndpointMetadata());

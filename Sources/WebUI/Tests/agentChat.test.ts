@@ -5,13 +5,14 @@ import {createPinia} from 'pinia'
 import {createMemoryHistory, createRouter, RouterView} from 'vue-router'
 import {defineComponent, h} from 'vue'
 import {AgentAPI} from '../src/apis/AgentAPI'
+import {ApiError} from '../src/apis/APIBase'
 import {useAuthStore} from '../src/stores/auth'
 import {i18n} from '../src/plugins/i18n'
 import AgentView from '../src/views/AgentView.vue'
 import AgentTurnView from '../src/components/agent/AgentTurn.vue'
 import AgentComposer from '../src/components/agent/AgentComposer.vue'
 import AgentMarkdown from '../src/components/agent/AgentMarkdown.vue'
-import type {AgentConversation, AgentConversationSnapshot, AgentTurn} from '../src/models/agentChat'
+import type {AgentConversation, AgentConversationSnapshot, AgentTurn, AgentUserInput} from '../src/models/agentChat'
 
 function chat(id: string): AgentConversation
 {
@@ -21,6 +22,12 @@ function turn(state: string): AgentTurn
 {
   return {id:'t1', question:'@同名用户 的统计', draft:'这是结果', state, activities:[], guidance:[],
     mentions:[{kind:'user', id:'9007199254740998', start:0, length:5}], createdAtUtc:'2026-12-01', updatedAtUtc:'2026-12-02'}
+}
+function waitingTurn(source: AgentTurn, input: AgentUserInput): AgentTurn
+{
+  return {...source, state:'AwaitingUserInput', activities:[{
+    id:'ask1', name:'request_user_input', state:'AwaitingUserInput', userInput:input,
+  }]}
 }
 const button = defineComponent({props:{type:String, icon:String, disabled:Boolean, prependIcon:String}, setup:(props,{slots}) =>
   () => h('button',{type:props.type ?? 'button', disabled:props.disabled},slots.default?.())})
@@ -116,6 +123,136 @@ describe('独立 Agent 对话工作台',() =>
     await allowed.trigger('click')
     await flushPromises()
     expect(approve).toHaveBeenCalledWith('a','t1','tool1',true)
+  })
+
+  it('提问替换底部输入框，选项立即且只提交一次，同轮恢复后保留原草稿', async () =>
+  {
+    const result = deferred<AgentTurn>()
+    const answer = vi.spyOn(AgentAPI,'answerUserInput').mockReturnValue(result.promise)
+    const control = vi.spyOn(AgentAPI,'control')
+    const {wrapper,events,state} = await setup('Running')
+    await wrapper.get('textarea').setValue('原来的补充指引')
+    const userInput = {question:'要统计哪些观众？',options:[{label:'全部观众'},{label:'互动观众',description:'发过弹幕的观众',recommended:true}]}
+    const waiting = waitingTurn(state,userInput)
+    const snapshot = (turn: AgentTurn) => ({conversation:chat('a'),turns:[turn],artifacts:[]})
+    events.at(-1)!(snapshot(waiting))
+    await flushPromises()
+    const options = wrapper.findAll('.input-option')
+    expect(options.map(choice => choice.get('strong').text())).toEqual(['全部观众','互动观众'])
+    expect(options[0]!.find('.option-recommended').exists()).toBe(false)
+    expect(options[1]!.get('.option-recommended').text()).toBe('推荐')
+    expect(options[1]!.get('.option-description').text()).toBe('发过弹幕的观众')
+    expect(wrapper.findComponent(composer).exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="从此处分支"]').exists()).toBe(false)
+    await options[1]!.trigger('click')
+    await options[0]!.trigger('click')
+    expect(answer.mock.calls).toEqual([['a','t1','ask1',{kind:'option',optionIndex:1}]])
+    expect(control).not.toHaveBeenCalled()
+    result.resolve({...waiting,state:'Queued',updatedAtUtc:'2026-12-03',activities:[{
+      ...waiting.activities[0]!,state:'Completed',userInput:{...userInput,answer:{kind:'option',optionIndex:1,text:'互动观众'}},
+    }]})
+    await flushPromises()
+    events.at(-1)!(snapshot(waiting))
+    await flushPromises()
+    expect(wrapper.find('.input-panel').exists()).toBe(false)
+    expect(wrapper.get('.agent-input-transcript').text()).toContain('互动观众')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('原来的补充指引')
+  })
+
+  it('自由回答可收起再编辑，输入法确认回车不会发送，失败后能重试原答案', async () =>
+  {
+    const answer = vi.spyOn(AgentAPI,'answerUserInput').mockRejectedValueOnce(new Error('连接中断')).mockResolvedValue(turn('Running'))
+    const {wrapper,events,state} = await setup('Running')
+    const waiting = waitingTurn(state,{question:'要统计的日期是哪天？'})
+    events.at(-1)!({conversation:chat('a'),turns:[waiting],artifacts:[]})
+    await flushPromises()
+    const field = wrapper.get<HTMLTextAreaElement>('.input-footer textarea')
+    await field.setValue('明天')
+    await wrapper.get('[aria-label="收起问题"]').trigger('click')
+    expect(wrapper.get<HTMLElement>('.input-panel').element.hidden).toBe(true)
+    expect(answer).not.toHaveBeenCalled()
+    await wrapper.get('.input-reopen').trigger('click')
+    expect(field.element.value).toBe('明天')
+    expect(wrapper.get<HTMLElement>('.input-panel').element.hidden).toBe(false)
+    function dispatch(event: Event, time: number): void
+    {
+      Object.defineProperty(event,'timeStamp',{value:time})
+      field.element.dispatchEvent(event)
+    }
+    const enter = () => new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})
+    dispatch(new CompositionEvent('compositionstart',{bubbles:true}),1000)
+    dispatch(enter(),1100)
+    dispatch(new CompositionEvent('compositionend',{bubbles:true}),1210)
+    dispatch(enter(),1205)
+    expect(answer).not.toHaveBeenCalled()
+    dispatch(enter(),1420)
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toBe('连接中断')
+    expect(field.element.value).toBe('明天')
+    await wrapper.get('.input-footer').trigger('submit')
+    await flushPromises()
+    expect(answer.mock.calls).toEqual(Array(2).fill(['a','t1','ask1',{kind:'text',text:'明天'}]))
+    expect(wrapper.findComponent(composer).exists()).toBe(true)
+  })
+
+  it('跳过返回跳过结果，多端已答冲突时刷新为同轮的最终回答', async () =>
+  {
+    const answer = vi.spyOn(AgentAPI,'answerUserInput').mockRejectedValue(new ApiError(409,'回答已提交'))
+    const {wrapper,events,state,read} = await setup('Running')
+    const input = {question:'使用哪个区间？',options:[{label:'最近一周',recommended:true}]}
+    const waiting = waitingTurn(state,input)
+    events.at(-1)!({conversation:chat('a'),turns:[waiting],artifacts:[]})
+    await flushPromises()
+    read.mockResolvedValue({conversation:chat('a'),turns:[{...waiting,state:'Queued',activities:[{
+      ...waiting.activities[0]!,state:'Completed',userInput:{...input,answer:{kind:'text',text:'最近一个月'}},
+    }]}],artifacts:[]})
+    await wrapper.findAll('.input-footer button').find(button => button.text() === '跳过')!.trigger('click')
+    await flushPromises()
+    expect(answer.mock.calls).toEqual([['a','t1','ask1',{kind:'skip'}]])
+    expect(wrapper.get('.agent-input-transcript').text()).toContain('最近一个月')
+    expect(wrapper.find('.input-panel,[role=alert]').exists()).toBe(false)
+  })
+
+  it('首次订阅及重连都追踪仍在执行的提问回合，结束后移除追踪', async () =>
+  {
+    const {state,read,router} = await setup('Running')
+    const watch = vi.mocked(AgentAPI.watch)
+    expect(watch.mock.lastCall?.[3]).toBeUndefined()
+    const waiting = waitingTurn(state,{question:'需要哪些记录？'})
+    const snapshot = (turn: AgentTurn) => ({conversation:chat('b'),turns:[turn],artifacts:[]})
+    read.mockResolvedValue(snapshot(waiting))
+    const first = deferred<void>(), second = deferred<void>()
+    watch.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    await router.push('/agent/b')
+    await flushPromises()
+    expect(watch.mock.lastCall?.[3]).toBe(waiting.id)
+    vi.useFakeTimers()
+    const answered = {...waiting,state:'Queued',activities:[{...waiting.activities[0]!,state:'Completed',
+      userInput:{question:'需要哪些记录？',answer:{kind:'skip' as const}}}]}
+    watch.mock.lastCall![2](snapshot(answered))
+    first.resolve()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(600)
+    expect(watch.mock.lastCall?.[3]).toBe(waiting.id)
+    watch.mock.lastCall![2](snapshot({...answered,state:'Completed'}))
+    second.resolve()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(watch.mock.lastCall?.[3]).toBeUndefined()
+  })
+
+  it('收起待回答卡片仍能停止当前回合', async () =>
+  {
+    const answer = vi.spyOn(AgentAPI,'answerUserInput')
+    const control = vi.spyOn(AgentAPI,'control').mockResolvedValue(undefined)
+    const {wrapper,events,state} = await setup('Running')
+    events.at(-1)!({conversation:chat('a'),turns:[waitingTurn(state,{question:'需要哪些记录？'})],artifacts:[]})
+    await flushPromises()
+    await wrapper.get('[aria-label="收起问题"]').trigger('click')
+    await wrapper.findAll('.input-collapsed button').find(button => button.text() === '停止')!.trigger('click')
+    await flushPromises()
+    expect(control).toHaveBeenCalledWith('a','t1','stop')
+    expect(answer).not.toHaveBeenCalled()
   })
 
   it('新对话提交失败保存草稿和请求标识，再次提交沿用同一会话',async () =>
@@ -226,7 +363,7 @@ describe('独立 Agent 对话工作台',() =>
     expect(view.emitted('file')).toEqual([[file]])
     view.unmount()
   })
-  it('保留跨 UTF-8 分片的 SSE 快照，并忽略保活事件', async () =>
+  it.each([undefined,'turn /42'])('SSE 保留跨 UTF-8 分片的快照，忽略保活事件并按需传递关注回合 %s', async watchTurnId =>
   {
     const snapshots = [{conversation:chat('a'), turns:[turn('Running')], artifacts:[]}]
     const wire = new TextEncoder().encode(': ping\r\n\r\nevent: snapshot\r\ndata: ' + JSON.stringify(snapshots[0]) + '\r\n\r\n')
@@ -237,9 +374,11 @@ describe('独立 Agent 对话工作台',() =>
     const fetcher = vi.fn().mockResolvedValue(new Response(bytes))
     vi.stubGlobal('fetch', fetcher)
     const received: AgentConversationSnapshot[] = []
-    await AgentAPI.watch('a', new AbortController().signal, value => received.push(value))
+    await AgentAPI.watch('a', new AbortController().signal, value => received.push(value), watchTurnId)
     expect(received).toEqual(snapshots)
-    expect(fetcher.mock.calls[0]?.[0]).toContain('/api/agent/conversations/a/events')
+    const url = new URL(fetcher.mock.calls[0]![0])
+    expect(url.pathname).toBe('/api/agent/conversations/a/events')
+    expect(url.searchParams.get('watchTurnId')).toBe(watchTurnId ?? null)
   })
 
   it('迁移回合沿用存档的主播名称和状态，继续后展示新输出并可展开原文', async () =>

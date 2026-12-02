@@ -9,7 +9,7 @@ namespace Yohuke.LiveRecorder.Infrastructure.Agent;
 
 public sealed partial class AgentConversationStore
 {
-    private static readonly string[] ActiveStates = ["Queued", "Running", "AwaitingApproval"];
+    private static readonly string[] ActiveStates = ["Queued", "Running", "AwaitingApproval", "AwaitingUserInput"];
 
     private Task SaveAsync(AgentTurn turn, CancellationToken ct)
     {
@@ -26,7 +26,7 @@ public sealed partial class AgentConversationStore
         var turn = await Turns.Find(t => t.ConversationId == id && t.Id == turnId && t.OwnerId == owner && t.Kind == "chat").FirstOrDefaultAsync(ct) ?? throw Missing();
         switch (command)
         {
-            case "steer" when ActiveStates.Contains(turn.State):
+            case "steer" when turn.State is "Queued" or "Running" or "AwaitingApproval":
                 var text = Required(body, "text");
                 await BindSourcesAsync(conversation, guidance!, ct);
                 while (turn.GuidanceActivityCounts.Count < turn.Guidance.Count)
@@ -53,6 +53,12 @@ public sealed partial class AgentConversationStore
                 foreach (var a in turn.Activities.Where(a => a.State is "AwaitingApproval" or "Approved"))
                 {
                     a.State = "Declined";
+                }
+                foreach (var activity in turn.Activities.Where(a => a.State == "AwaitingUserInput"))
+                {
+                    var input = activity.UserInput!;
+                    activity.UserInput = input with { Answer = new("cancelled") };
+                    activity.State = "Cancelled";
                 }
                 break;
             case "continue" when !turn.SharedCopy && turn.State is ("Stopped" or "Interrupted" or "Failed"):
@@ -127,7 +133,7 @@ public sealed partial class AgentConversationStore
                     continue;
                 }
                 if (await Turns.Find(t => t.ConversationId == conversation.Id && t.Id != turn.Id &&
-                    (t.State == "Running" || t.State == "AwaitingApproval" || t.LeaseUntilUtc > now)).AnyAsync(ct))
+                    (t.State == "Running" || t.State == "AwaitingApproval" || t.State == "AwaitingUserInput" || t.LeaseUntilUtc > now)).AnyAsync(ct))
                 {
                     continue;
                 }
@@ -209,7 +215,7 @@ public sealed partial class AgentConversationStore
             throw Conflict();
         }
         var model = turn.ModelSnapshot ?? AiProviderCatalogs.Effective(config, true, model: string.IsNullOrEmpty(turn.Model) ? null : turn.Model);
-        var definitions = new JsonArray();
+        var definitions = new JsonArray(UserInputTool.DeepClone());
         var authorized = new HashSet<string>(StringComparer.Ordinal);
         foreach (var tool in AgentDataTools.Describe())
         {
@@ -237,6 +243,7 @@ public sealed partial class AgentConversationStore
             turn.ResumeCount,
             guidance = AgentModelMessage.Guidance(turn),
             initialDraft = turn.Draft,
+            requiresJournal = turn.Activities.Any(a => a.UserInput is not null),
             migrated = turn.LegacyJson is not null,
             history = past.AsEnumerable().Reverse().Select(t => new
             {
@@ -244,6 +251,7 @@ public sealed partial class AgentConversationStore
                 asOfUtc = t.CreatedAtUtc,
                 operatorUpdates = AgentModelMessage.Guidance(t),
                 answer = t.Draft,
+                userInputs = t.Activities.Where(a => a.UserInput is not null).Select(a => a.UserInput!.ToTranscript()),
                 evidence = t.Activities.Where(a => !t.SharedCopy && a.State == "Completed" && authorized.Contains(a.Name))
                     .TakeLast(8).Select(a => new { tool = a.Name, query = a.Arguments, cacheFile = $"cache/{t.SourceTurnId ?? t.Id}/{a.Id}.json" })
             }),

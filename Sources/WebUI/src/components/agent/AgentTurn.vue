@@ -12,6 +12,7 @@
         <AgentHtmlPreview v-else-if="item.kind === 'report'" :id="reportElementId(turn.id, item.file.id)"
                           :file="item.file" source="conversation" :source-id="conversationId"/>
         <AgentQuestion v-else-if="item.kind === 'guidance'" :text="item.text" :mentions="item.mentions" :label="t('agentChat.guidance')"/>
+        <AgentUserInputTranscript v-else-if="item.kind === 'userInput'" :input="item.input" :state="item.state"/>
         <AgentActivityGroup v-else :items="item.items" :active="active" :initially-open="openTools[item.key]">
           <AgentToolCall v-for="entry in item.items" :key="entry.key" v-model:open="openTools[entry.key]"
                          :activity="entry.activity" :active="active" :busy="busy"
@@ -25,7 +26,7 @@
           <span><v-icon size="16" icon="mdi-paperclip"/> {{ file.name }}</span>
         </button>
       </div>
-      <p v-if="turn.state !== 'Completed' && turn.state !== 'AwaitingApproval'" role="status" class="agent-event" :class="{'text-error': turn.state === 'Failed'}">
+      <p v-if="!['Completed','AwaitingApproval','AwaitingUserInput'].includes(turn.state)" role="status" class="agent-event" :class="{'text-error': turn.state === 'Failed'}">
         <v-icon v-if="active" size="17" icon="mdi-dots-horizontal-circle-outline"/>
         <span :class="{'agent-shimmer': active}">{{ status(turn.state) }}<template v-if="turn.error"> · {{ errorLabel }}</template></span>
       </p>
@@ -56,6 +57,7 @@ import {focusReport, isHtmlReport, reportElementId, reportTimeline} from './agen
 import {agentTurnActive} from '@/models/agentChat'
 import AgentMarkdown from './AgentMarkdown.vue'
 import AgentToolCall from './AgentToolCall.vue'
+import AgentUserInputTranscript from './AgentUserInputTranscript.vue'
 import AgentLegacyTurn from './AgentLegacyTurn.vue'
 import {agentTimeline} from './agentTimeline'
 const props = defineProps<{conversationId: string; turn: AgentTurn; files: AgentArtifact[]; active: boolean; busy: boolean; canContinue: boolean}>()

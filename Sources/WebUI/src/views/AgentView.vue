@@ -46,10 +46,13 @@
             <div v-else class="agent-welcome"><v-icon icon="mdi-waveform" aria-hidden="true"/><h2>{{ t('agentChat.emptyTitle') }}</h2></div>
           </div>
           <div class="agent-compose">
-            <div v-if="editing" class="agent-edit"><span>{{ t('agentChat.editing') }}</span><v-btn size="small" variant="text" @click="cancelEdit">{{ t('agentChat.cancelEdit') }}</v-btn></div>
+            <div v-if="editing && !pendingInput" class="agent-edit"><span>{{ t('agentChat.editing') }}</span><v-btn size="small" variant="text" @click="cancelEdit">{{ t('agentChat.cancelEdit') }}</v-btn></div>
             <p v-if="actionError || (error && conversation)" role="alert" class="text-error">{{ actionError || error }}</p>
             <p v-if="reconnecting" role="status" class="muted">{{ t('agentChat.reconnecting') }}</p>
-            <AgentComposer :key="draft.editorKey" :model-value="firstSend ? '' : draft.text" :mentions="firstSend ? [] : draft.mentions"
+            <AgentUserInputCard v-if="pendingInput" :key="id + '/' + pendingInput.turn.id + '/' + pendingInput.activityId"
+              :activity-id="pendingInput.activityId" :input="pendingInput.input" :busy="busy"
+              @answer="answerUserInput" @stop="command(pendingInput.turn, 'stop')"/>
+            <AgentComposer v-else :key="draft.editorKey" :model-value="firstSend ? '' : draft.text" :mentions="firstSend ? [] : draft.mentions"
               @update:model-value="draft.text = $event" @update:mentions="draft.mentions = $event" v-model:model="draft.model"
               v-model:provider-id="draft.providerId" v-model:reasoning-effort="draft.reasoningEffort"
               :providers="providers" :default-provider-id="active?.providerId || defaultProviderId"
@@ -100,6 +103,7 @@ import {computed, nextTick, onScopeDispose, reactive, ref, shallowRef, watch} fr
 import {useRoute, useRouter} from 'vue-router'
 import {useI18n} from 'vue-i18n'
 import {AgentAPI} from '@/apis/AgentAPI'
+import {ApiError} from '@/apis/APIBase'
 import {useAgentConversation} from '@/composables/useAgentConversation'
 import {agentTurnActive, createAgentRequestId, type AgentArtifact, type AgentBranchMode, type AgentConversation, type AgentTurn, type AgentMention} from '@/models/agentChat'
 import {useAuthStore} from '@/stores/auth'
@@ -108,11 +112,12 @@ import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import ContentLoading from '@/components/common/ContentLoading.vue'
 import AgentShareDialog from '@/components/agent/AgentShareDialog.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
-import type {AgentModelProvider,AgentModelSelection} from '@/models/agentChat'
+import type {AgentModelProvider,AgentModelSelection,AgentUserInputSubmission} from '@/models/agentChat'
 import AgentPresetControls from '@/components/agent/AgentPresetControls.vue'
 import AgentComposer from '@/components/agent/AgentComposer.vue'
 import AgentHistoryLayout from '@/components/agent/AgentHistoryLayout.vue'
 import AgentQuestion from '@/components/agent/AgentQuestion.vue'
+import AgentUserInputCard from '@/components/agent/AgentUserInputCard.vue'
 import AgentTurnView from '@/components/agent/AgentTurn.vue'
 import AgentFiles from '@/components/agent/AgentFiles.vue'
 import AgentImagePreview from '@/components/agent/AgentImagePreview.vue'
@@ -124,7 +129,13 @@ const auth = useAuthStore()
 const owner = computed(() => auth.canUseAgent ? auth.user?.id : undefined)
 const id = computed(() => typeof route.params.conversationId === 'string' ? route.params.conversationId || undefined : undefined)
 const {conversations, conversation, turns, artifacts, active, error, historyError, loading, historyBusy, loadingOlder, nextBefore,
-  nextHistory, reconnecting, remember, load, loadHistory, openCreated, acceptFirstTurn} = useAgentConversation(owner, id)
+  nextHistory, reconnecting, remember, load, loadHistory, openCreated, acceptTurn} = useAgentConversation(owner, id)
+const pendingInput = computed(() => {
+  const turn = active.value
+  if (turn?.state !== 'AwaitingUserInput' || turn.sharedCopy) { return }
+  const activity = turn.activities.find(item => item.name === 'request_user_input' && item.state === 'AwaitingUserInput')
+  if (activity?.userInput && !activity.userInput.answer) { return {turn, activityId:activity.id, input:activity.userInput} }
+})
 const chatRoute = (key?: string) => ({name:'agent-chat', params:{conversationId:key ?? ''}})
 const shareDialog = ref(false)
 const shareBusy = ref(false)
@@ -379,7 +390,7 @@ async function sendFirst(value: Draft, clientId: string, mentions: AgentMention[
     }
     const turn = await AgentAPI.send(key, clientId, text, mentions, model, ...choice)
     if (!sameAccount()) { return }
-    if (id.value === key) { acceptFirstTurn(key, turn) }
+    if (id.value === key) { acceptTurn(key, turn) }
     if (value.text === text && value.clientId === clientId)
     {
       value.text = ''
@@ -397,7 +408,7 @@ async function sendFirst(value: Draft, clientId: string, mentions: AgentMention[
 }
 async function submit(): Promise<void>
 {
-  if (!owner.value || busy.value || presetBusy.value || !draft.value.text.trim()) { return }
+  if (!owner.value || busy.value || pendingInput.value || presetBusy.value || !draft.value.text.trim()) { return }
   const source = id.value
   const value = draft.value
   const text = value.text
@@ -460,6 +471,29 @@ function approve(turn: AgentTurn, activity: string, allowed: boolean): void
 {
   const key = id.value
   if (key) { void act(async valid => { await AgentAPI.approve(key, turn.id, activity, allowed); if (valid() && id.value === key) { await load() } }) }
+}
+function answerUserInput(activityId: string, answer: AgentUserInputSubmission): void
+{
+  const key = id.value
+  const pending = pendingInput.value
+  if (!key || !pending || pending.activityId !== activityId) { return }
+  void act(async valid => {
+    try
+    {
+      const turn = await AgentAPI.answerUserInput(key, pending.turn.id, activityId, answer)
+      if (valid() && id.value === key) { acceptTurn(key, turn) }
+    }
+    catch (reason)
+    {
+      if (!valid() || id.value !== key) { return }
+      if (reason instanceof ApiError && reason.status === 409)
+      {
+        await load()
+        if (!valid() || id.value !== key || pendingInput.value?.activityId !== activityId) { return }
+      }
+      throw reason
+    }
+  })
 }
 function removeChat(): void
 {

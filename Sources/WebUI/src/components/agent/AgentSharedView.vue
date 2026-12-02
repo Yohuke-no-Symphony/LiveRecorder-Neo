@@ -15,6 +15,7 @@
           <AgentQuestion :text="turn.question" :mentions="turn.mentions"/>
           <template v-for="part in timeline" :key="part.key">
             <AgentQuestion v-if="part.kind === 'guidance'" :text="part.text" :mentions="part.mentions" :label="t('agentChat.guidance')"/>
+            <AgentUserInputTranscript v-else-if="part.kind === 'userInput'" :input="part.input" :state="part.state"/>
             <AgentActivityGroup v-else-if="part.kind === 'activityGroup'" :items="part.items">
               <p v-for="entry in part.items" :key="entry.key" class="muted shared-activity">
                 <v-icon :icon="agentToolIcon(entry.activity.name)" size="16"/> {{ activityLabel(entry.activity) }}
@@ -61,6 +62,7 @@ import {focusReport, isHtmlReport, reportElementId, reportTimeline} from './agen
 import AgentMarkdown from './AgentMarkdown.vue'
 import AgentImagePreview from './AgentImagePreview.vue'
 import AgentQuestion from './AgentQuestion.vue'
+import AgentUserInputTranscript from './AgentUserInputTranscript.vue'
 import {agentTimeline} from './agentTimeline'
 const props = defineProps<{token: string}>()
 const emit = defineEmits<{joined: [item: AgentConversation]; unauthorized: []}>()

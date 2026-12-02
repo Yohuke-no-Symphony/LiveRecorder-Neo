@@ -135,22 +135,20 @@ internal sealed class AgentWorkerRuntime(WorkerSettingsStore settings, Action<st
             var assignment = await response.Content.ReadFromJsonAsync<JsonObject>(cancellationToken)
                 ?? throw new InvalidDataException("Missing Agent assignment.");
             var jobId = AgentWorkerWorkspace.Segment(assignment["jobId"]?.GetValue<string>());
-            if (active.ContainsKey(jobId))
-            {
-                return;
-            }
             var directory = current.DirectoryFor(assignment["workspaceId"]?.GetValue<string>());
-            active.Add(jobId, ExecuteAsync(options, assignment, directory, cancellationToken));
+            var previous = active.GetValueOrDefault(jobId, Task.CompletedTask);
+            active[jobId] = ExecuteAsync(options, assignment, directory, previous, cancellationToken);
         }
     }
 
-    private async Task ExecuteAsync(WorkerConnectionOptions options, JsonObject assignment, string directory, CancellationToken stopping)
+    private async Task ExecuteAsync(WorkerConnectionOptions options, JsonObject assignment, string directory, Task previous, CancellationToken stopping)
     {
         using var lease = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         using var client = AgentWorkerHttpClient.Create(options, assignment);
         var heartbeat = MonitorAsync(client, lease);
         try
         {
+            await previous.WaitAsync(lease.Token);
             await AgentJobRunner.RunAsync(client, assignment, directory, lease.Token);
         }
         catch (OperationCanceledException) when (lease.IsCancellationRequested)

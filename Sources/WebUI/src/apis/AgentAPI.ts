@@ -1,4 +1,4 @@
-import type { AgentMention, AgentMentionCandidate, AgentBranchMode, AgentConversation, AgentConversationSnapshot, AgentModelCatalog, AgentModelSelection, AgentShareLink, AgentSharePage, AgentTurn } from '@/models/agentChat'
+import type { AgentMention, AgentMentionCandidate, AgentBranchMode, AgentConversation, AgentConversationSnapshot, AgentModelCatalog, AgentModelSelection, AgentShareLink, AgentSharePage, AgentTurn, AgentUserInputSubmission } from '@/models/agentChat'
 import { post, put, query, remove, request, requestResponse } from './APIBase'
 import { getServerUrl } from './ServerURL'
 
@@ -11,9 +11,9 @@ const managedShareLinks = (id: string) => conversation(id) + '/share-links'
 const shareLink = (token: string) => 'agent/share-links/' + encodeURIComponent(token)
 const sharedArtifactPath = (token: string, fileId: string) => shareLink(token) + '/artifacts/' + encodeURIComponent(fileId)
 
-async function watchConversation(id: string, signal: AbortSignal, apply: (snapshot: AgentConversationSnapshot) => void): Promise<void>
+async function watchConversation(id: string, signal: AbortSignal, apply: (snapshot: AgentConversationSnapshot) => void, watchTurnId?: string): Promise<void>
 {
-  const response = await requestResponse(conversation(id) + '/events', { signal }, 'text/event-stream')
+  const response = await requestResponse(conversation(id) + '/events' + query({watchTurnId}), { signal }, 'text/event-stream')
   if (!response.body) { return }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -64,6 +64,8 @@ export const AgentAPI = {
     post<AgentConversation>(conversation(id) + '/fork', {turnId, mode, clientId, question, mentions, model, ...selection}),
   approve: (id: string, turnId: string, activityId: string, approved: boolean) =>
     post(turn(id, turnId) + '/approvals/' + encodeURIComponent(activityId), {approved}),
+  answerUserInput: (id: string, turnId: string, activityId: string, answer: AgentUserInputSubmission) =>
+    post<AgentTurn>(turn(id, turnId) + '/user-input/' + encodeURIComponent(activityId), answer),
   legacy: (id: string, signal?: AbortSignal) => request<{conversationId: string; turnId: string}>('agent/legacy/' + encodeURIComponent(id), {signal}),
   artifactUrl: (id: string, fileId: string) => getServerUrl('/api/' + artifactPath(id, fileId)),
   artifact: (id: string, fileId: string, signal?: AbortSignal) => requestResponse(artifactPath(id, fileId), {signal}, '*/*'),

@@ -16,7 +16,10 @@ internal static class AgentShareTranscript
             CreatedAtUtc = turn.CreatedAtUtc, Question = turn.Question, Draft = turn.Draft, Mentions = turn.Mentions,
             Model = turn.Model, State = turn.State, Guidance = [.. turn.Guidance], GuidanceMentions = [.. turn.GuidanceMentions],
             GuidanceActivityCounts = [.. turn.GuidanceActivityCounts], GuidanceOffsets = [.. turn.GuidanceOffsets], ArtifactIds = files.ToArray(),
-            Activities = turn.Activities.Select(a => new AgentSharedActivity(a.Name, a.State, a.DraftOffset)).ToArray()
+            Activities = turn.Activities.Select(a => new AgentSharedActivity(a.Name, a.State, a.DraftOffset)
+            {
+                UserInput = a.UserInput?.ToTranscript()
+            }).ToArray()
         };
         if (turn.LegacyJson is not null)
         {

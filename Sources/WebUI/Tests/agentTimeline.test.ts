@@ -29,7 +29,8 @@ function owner(turn: AgentTurn, files: AgentArtifact[] = []): VueWrapper
 async function sharedView(turn: AgentTurn): Promise<VueWrapper>
 {
   const shared: AgentSharedTurn = {id:'snapshot',question:turn.question,model:'m',state:'Completed',draft:turn.draft,
-    activities:turn.activities.map(a => ({name:a.name,state:a.state,draftOffset:a.draftOffset ?? 0})),
+    activities:turn.activities.map(a => ({name:a.name,state:a.state,draftOffset:a.draftOffset ?? 0,
+      userInput:a.userInput && {question:a.userInput.question,answer:a.userInput.answer && {kind:a.userInput.answer.kind,text:a.userInput.answer.text}}})),
     guidance:turn.guidance,guidanceOffsets:turn.guidanceOffsets ?? [],guidanceActivityCounts:turn.guidanceActivityCounts,
     mentions:[],artifactIds:[],createdAtUtc:turn.createdAtUtc}
   vi.spyOn(AgentAPI,'sharedPage').mockResolvedValue({id:'s',title:'快照',revision:'1',canJoin:false,publishedAtUtc:'2026-12-01',turns:[shared],files:[]})
@@ -163,5 +164,26 @@ describe('Agent 过程请求折叠', () => {
     expect(group.element.open).toBe(true)
     expect(group.findAll('.muted').map(row => row.text())).toEqual(['读取直播事件 · 已完成','读取直播事件 · 失败','运行 Python 脚本 · 已完成'])
     expect(group.find('pre, code, details, button').exists()).toBe(false)
+  })
+
+  it('历史及分享在原位置只读展示问题和最终回答，分隔前后工具组并显示跳过和取消', async () =>
+  {
+    const input = {question:'按哪个指标排序？',options:[{label:'内部备选'},{label:'弹幕数'}]}
+    const question = {id:'ask',name:'request_user_input',state:'Completed',draftOffset:1,
+      userInput:{...input,answer:{kind:'option' as const,optionIndex:1,text:'弹幕数'}}}
+    const finished = {...base,state:'Completed',draft:'甲乙',activities:[
+      tool('read_file',1),tool('list_files',1),question,tool('read_session_analytics',1),tool('list_sessions',1),
+      {...question,id:'skipped',userInput:{question:'补充日期？',answer:{kind:'skip' as const}}},
+      {...question,id:'cancelled',state:'Cancelled',userInput:{question:'需要导出吗？',answer:{kind:'cancelled' as const}}},
+    ]}
+    for (const wrapper of [owner(finished),await sharedView(finished)])
+    {
+      const order = wrapper.findAll('.agent-prose,.agent-activity-group,.agent-input-transcript').map(node =>
+        node.classes().includes('agent-activity-group') ? '工具组' : node.text())
+      expect(order).toEqual(['甲','工具组',expect.stringContaining('弹幕数'),'工具组',expect.stringContaining('已跳过'),expect.stringContaining('已取消'),'乙'])
+      expect(wrapper.get('.agent-input-transcript').text()).toContain('按哪个指标排序？')
+      expect(wrapper.text()).not.toContain('内部备选')
+      expect(wrapper.find('.agent-input-transcript button,.agent-input-transcript textarea').exists()).toBe(false)
+    }
   })
 })
