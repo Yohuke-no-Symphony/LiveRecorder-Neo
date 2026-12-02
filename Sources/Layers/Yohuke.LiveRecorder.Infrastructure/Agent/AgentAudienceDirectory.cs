@@ -13,12 +13,13 @@ internal sealed class AgentAudienceDirectory(AgentArchiveStore archives)
         var users = new Dictionary<string, AgentMentionCandidate>(StringComparer.Ordinal);
         var usedSessions = new List<string>();
         var term = query.Text("query") ?? "";
+        var viewerUid = AgentRecordingReads.Uid(query);
         using var cursor = await sessions.ToCursorAsync(ct);
         while (await cursor.MoveNextAsync(ct))
         {
             foreach (var session in cursor.Current)
             {
-                var names = await FrozenNamesAsync(ownerId, session, query, asOfUtc, ct, turnId);
+                var names = await FrozenNamesAsync(ownerId, session, query, viewerUid, asOfUtc, ct, turnId);
                 usedSessions.Add(session.Id);
                 foreach (var (uid, aliases) in names)
                 {
@@ -37,7 +38,7 @@ internal sealed class AgentAudienceDirectory(AgentArchiveStore archives)
     }
 
     private async Task<Dictionary<string, List<string>>> FrozenNamesAsync(string ownerId, BroadcastSession session, AgentToolArguments query,
-        DateTime asOfUtc, CancellationToken ct, string? turnId)
+        string? viewerUid, DateTime asOfUtc, CancellationToken ct, string? turnId)
     {
         var pin = await archives.PinAsync(ownerId, session.Id, asOfUtc, ct, turnId);
         var names = new Dictionary<string, List<string>>();
@@ -50,16 +51,17 @@ internal sealed class AgentAudienceDirectory(AgentArchiveStore archives)
                 var offset = item.OffsetMs + source.OffsetMs;
                 if (offset >= from && offset < to && item.OffsetMs >= source.FromMs && (source.ToMs is null || item.OffsetMs < source.ToMs))
                 {
-                    Remember(names, item);
+                    Remember(names, item, viewerUid);
                 }
             }
         }
         return names;
     }
 
-    private static void Remember(Dictionary<string, List<string>> names, RecordedEventEnvelope item)
+    private static void Remember(Dictionary<string, List<string>> names, RecordedEventEnvelope item, string? viewerUid)
     {
-        if (!AnalyticsAudienceIdentity.IsInteraction(item.Kind) || AgentRecordingReads.Normalize(item.UserId) is not { } uid)
+        if (!AnalyticsAudienceIdentity.IsInteraction(item.Kind) || AgentRecordingReads.Normalize(item.UserId) is not { } uid ||
+            viewerUid is not null && uid != viewerUid)
         {
             return;
         }

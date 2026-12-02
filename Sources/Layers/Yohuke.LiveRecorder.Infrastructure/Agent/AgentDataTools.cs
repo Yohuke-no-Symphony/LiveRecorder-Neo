@@ -127,22 +127,27 @@ public sealed class AgentDataTools
         return AgentRecordingReads.Json(new { items });
     }
 
-    internal async Task<AgentMentionedText> BindAsync(string ownerId, string text, List<AgentMentionCandidate> bindings, CancellationToken ct)
+    internal async Task<AgentMentionedText> BindAsync(string ownerId, string text, OperationsQuestionMention[] mentions, CancellationToken ct)
     {
+        var bindings = mentions.Select(item => new AgentMentionCandidate(item.Kind, item.Id, text.Substring(item.Start + 1, item.Length - 1))).ToArray();
         string[] permissions = !bindings.Any(item => item.Kind is "user" or "report") ? [PermissionIds.VIEW_RECORDINGS]
             : [PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS];
         await RequireAsync(ownerId, permissions, ct);
         var people = bindings.Where(item => item.Kind is "user" or "room").ToArray();
         var selected = bindings.Where(item => item.Kind == "session").ToArray();
-        var origins = people.Length == 0 ? [] : await identities.BindAsync(people, ct);
+        var (origins, streamerUids) = await identities.BindAsync(people, ct);
         var sessions = selected.Length == 0 ? [] : await recordings.BindMentionsAsync(selected, ct);
         var reportSources = await reportMentions.BindAsync(ownerId, bindings.Where(item => item.Kind == "report"), ct);
         if (reportSources.Length > 0)
         {
             await RecheckSourcesAsync(ownerId, permissions, reportSources, ct);
         }
+        var verified = mentions.Select(item => item with
+        {
+            StreamerUid = item.Kind == "room" ? streamerUids.GetValueOrDefault(item.Id) : null
+        }).ToArray();
         return new(System.Text.Json.JsonSerializer.Serialize(new { text, mentions = bindings }, JsonFiles.Options), permissions,
-            origins.Concat(sessions).Concat(reportSources).Distinct(StringComparer.Ordinal).ToArray());
+            origins.Concat(sessions).Concat(reportSources).Distinct(StringComparer.Ordinal).ToArray(), verified);
     }
 
     /// <summary>按工具参数与回合冻结时间读取内容。</summary>
@@ -179,9 +184,11 @@ public sealed class AgentDataTools
                 result = await recordings.StatsAsync(ownerId, args, asOfUtc, ct, turnId);
                 break;
             case "search_audience":
-                var (users, sessionIds) = await audience.FindAsync(recordings.Sessions(args, asOfUtc), ownerId, args, asOfUtc, ct, turnId);
+                var sessions = await recordings.SessionsAsync(args, asOfUtc, ct);
+                var (users, sessionIds) = await audience.FindAsync(sessions, ownerId, args, asOfUtc, ct, turnId);
                 var offset = (args.Page() - 1) * PAGE_SIZE;
-                result = AgentRecordingReads.Json(new { items = users.Skip(offset).Take(PAGE_SIZE), total = users.Count,
+                var items = users.Skip(offset).Take(PAGE_SIZE).Select(user => new { user.Kind, user.Id, user.Name, uid = user.Id });
+                result = AgentRecordingReads.Json(new { items, total = users.Count,
                     nextPage = offset + PAGE_SIZE < users.Count ? args.Page() + 1 : (int?)null, asOfUtc, sourceSessionIds = sessionIds });
                 break;
             case "list_reports":

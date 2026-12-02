@@ -67,6 +67,12 @@ public sealed class AgentOutputContinuationHttpTests
         await provider.StartAsync();
         var history = scenario is "stalled" or "near" ? new JsonArray(new JsonObject { ["question"] = "旧问题", ["answer"] = scenario == "near" ? new string('A', 180_000) : "旧回答",
             ["operatorUpdates"] = new JsonArray("保留口径") }) : new JsonArray();
+        if (scenario == "near")
+        {
+            var question = new JsonObject { ["parts"] = new JsonArray(new string('q', 400), new JsonObject { ["kind"] = "user", ["uid"] = "9007199254740993" }) };
+            history[0]!["question"] = question;
+            history[0]!["operatorUpdates"]!.AsArray().Add(question.DeepClone());
+        }
         const string frozenPrompt = "  管理员提示词\n\n 私有补充约定  ";
         var input = new
         {
@@ -119,6 +125,10 @@ public sealed class AgentOutputContinuationHttpTests
                 Assert.Single(first["history"]!.AsArray());
                 Assert.Empty(second["history"]!.AsArray());
                 Assert.Equal("保留口径", second["earlierTools"]![0]!["operatorUpdates"]![0]!.ToString());
+                var parts = second["earlierTools"]![0]!["question"]!["parts"]!.AsArray();
+                Assert.Equal(320, parts[0]!.GetValue<string>().Length);
+                Assert.Equal("9007199254740993", parts[1]!["uid"]!.GetValue<string>());
+                Assert.True(JsonNode.DeepEquals(parts, second["earlierTools"]![0]!["operatorUpdates"]![1]!["parts"]));
             }
             if (scenario == "tools")
             {

@@ -189,6 +189,62 @@ public sealed class AgentDataHttpTests
     }
 
     [MongoHttpFact]
+    public async Task FiltersViewerAndStreamerByTheirExactAccountUids()
+    {
+        const string VIEWER_UID = "9007199254740993";
+        const string SIMILAR_UID = "19007199254740993";
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        var owner = await fixture.CreateUserAsync("uid-query@example.test", role: "Admin");
+        var streamer = new Streamer { Uid = 721, RoomId = 41, Name = "同名主播" };
+        var other = new Streamer { Uid = 1721, RoomId = 721, Name = streamer.Name };
+        await fixture.Context.Collection<Streamer>("streamers").InsertManyAsync([streamer, other]);
+        var start = DateTime.UtcNow.AddHours(-1);
+        var session = new BroadcastSession
+        {
+            StreamerId = streamer.Id, RoomId = streamer.RoomId, StartedAtUtc = start, DirectoryPath = "uid-query"
+        };
+        await fixture.Context.Collection<BroadcastSession>("sessions").InsertManyAsync([session,
+            new() { StreamerId = other.Id, RoomId = other.RoomId, StartedAtUtc = start, DirectoryPath = "other-streamer" },
+            new() { StreamerId = streamer.Id, RoomId = session.RoomId, StartedAtUtc = start, IsHidden = true },
+            new() { StreamerId = streamer.Id, RoomId = session.RoomId, StartedAtUtc = start.AddDays(1) }]);
+        await using (var writer = new SessionEventWriter(Path.Combine(fixture.StoragePath, session.DirectoryPath, "弹幕")))
+        {
+            await writer.WriteAsync(new() { OffsetMs = 1000, UserId = VIEWER_UID, UserName = "同名观众", Text = "甲" });
+            await writer.WriteAsync(new() { OffsetMs = 2000, UserId = SIMILAR_UID, UserName = "同名观众", Text = "乙" });
+        }
+        var tools = fixture.App.Services.GetRequiredService<AgentDataTools>();
+        var asOfUtc = DateTime.UtcNow;
+        Task<JsonNode> ReadAsync(string name, JsonObject args) => tools.ReadAsync(owner.Id, name, args, asOfUtc, default);
+
+        var recordings = await ReadAsync("list_sessions", new() { ["streamerUid"] = "721" });
+        Assert.Equal(session.Id, Assert.Single(recordings["items"]!.AsArray())!["id"]!.GetValue<string>());
+        var wrongRoom = await ReadAsync("list_sessions", new() { ["streamerUid"] = "721", ["roomId"] = "721" });
+        Assert.Empty(wrongRoom["items"]!.AsArray());
+        var unknown = await ReadAsync("list_sessions", new() { ["streamerUid"] = "72" });
+        Assert.Empty(unknown["items"]!.AsArray());
+
+        foreach (var query in new[] { "同名", VIEWER_UID })
+        {
+            var discovery = await ReadAsync("search_audience", new() { ["streamerUid"] = "721", ["query"] = query });
+            Assert.Equal(2, discovery["total"]!.GetValue<int>());
+        }
+        var subject = new JsonObject { ["streamerUid"] = "721", ["uid"] = VIEWER_UID };
+        var exact = await ReadAsync("search_audience", subject);
+        var viewer = Assert.Single(exact["items"]!.AsArray());
+        Assert.Equal(VIEWER_UID, viewer!["uid"]!.GetValue<string>());
+        Assert.Equal(session.Id, Assert.Single(exact["sourceSessionIds"]!.AsArray())!.GetValue<string>());
+        var metrics = await ReadAsync("read_statistics", subject);
+        Assert.Equal(1L, metrics["danmuCount"]!.GetValue<long>());
+        Assert.Equal(session.Id, Assert.Single(metrics["sourceSessionIds"]!.AsArray())!.GetValue<string>());
+        var wrongScope = await ReadAsync("search_audience", new() { ["streamerUid"] = "1721", ["uid"] = VIEWER_UID });
+        Assert.Empty(wrongScope["items"]!.AsArray());
+        var invalid = await Assert.ThrowsAsync<InfrastructureException>(() =>
+            ReadAsync("search_audience", new() { ["uid"] = "同名观众" }));
+        Assert.Equal(400, invalid.StatusCode);
+    }
+
+    [MongoHttpFact]
     public async Task PinsLiveArchiveAcrossAppendAndSeparatesUsersAndRights()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();

@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Yohuke.LiveRecorder.Application.AI;
@@ -9,7 +10,7 @@ namespace Yohuke.LiveRecorder.Agent;
 /// <summary>执行一轮独立会话，按工具回执与本地检查点恢复。</summary>
 public static class AgentJobRunner
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly HttpClient Provider = new(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
 
     /// <summary>使用限定到本回合租约的 HTTP 客户端和节点私有会话目录执行任务。</summary>
@@ -132,7 +133,8 @@ public static class AgentJobRunner
                     {
                         if (saved["generateTitle"]?.GetValue<bool>() == true)
                         {
-                            await AgentTitleGenerator.GenerateAsync(api, client, input["question"]!.ToString(), draft, ct);
+                            var question = input["titleQuestion"]?.GetValue<string>() ?? input["question"]!.ToString();
+                            await AgentTitleGenerator.GenerateAsync(api, client, question, draft, ct);
                         }
                         return;
                     }
@@ -259,7 +261,7 @@ public static class AgentJobRunner
                         ["operatorUpdates"] = guidance.DeepClone(),
                         ["sharedFiles"] = AgentWorkspace.DescribeImports(input["imports"] as JsonArray),
                         ["earlierTools"] = state["summary"]?.DeepClone()
-                    }.ToJsonString()
+                    }.ToJsonString(Json)
                 });
             foreach (var message in messages)
             {
@@ -434,21 +436,16 @@ public static class AgentJobRunner
         if (history.Count > 0)
         {
             var prior = history[0]!;
-            var question = prior["question"]?.ToString() ?? "";
             var answer = prior["answer"]?.ToString() ?? "";
             var entry = new JsonObject
             {
                 ["asOfUtc"] = prior["asOfUtc"]?.DeepClone(),
-                ["question"] = question[..Math.Min(question.Length, 320)],
+                ["question"] = SummarizeMessage(prior["question"]),
                 ["answer"] = answer[..Math.Min(answer.Length, 500)]
             };
             if (prior["operatorUpdates"] is JsonArray updates)
             {
-                entry["operatorUpdates"] = new JsonArray(updates.TakeLast(4).Select(update =>
-                {
-                    var text = update?.ToString() ?? "";
-                    return (JsonNode?)JsonValue.Create(text[..Math.Min(text.Length, 320)]);
-                }).ToArray());
+                entry["operatorUpdates"] = new JsonArray(updates.TakeLast(4).Select(SummarizeMessage).ToArray());
             }
             if (prior["evidence"] is JsonArray evidence)
             {
@@ -498,6 +495,32 @@ public static class AgentJobRunner
             summaries.RemoveAt(0);
         }
         return true;
+    }
+
+    private static JsonNode SummarizeMessage(JsonNode? message)
+    {
+        const int TEXT_LIMIT = 320;
+        if (message is not JsonObject obj || obj["parts"] is not JsonArray parts)
+        {
+            var text = message?.ToString() ?? "";
+            return JsonValue.Create(text[..Math.Min(text.Length, TEXT_LIMIT)]);
+        }
+        var result = new JsonArray();
+        var remaining = TEXT_LIMIT;
+        foreach (var part in parts)
+        {
+            if (part is JsonObject reference)
+            {
+                result.Add(reference.DeepClone());
+            }
+            else if (remaining > 0 && part is JsonValue value && value.TryGetValue<string>(out var text))
+            {
+                var length = Math.Min(text.Length, remaining);
+                result.Add(text[..length]);
+                remaining -= length;
+            }
+        }
+        return new JsonObject { ["parts"] = result };
     }
 
     private static Task<JsonObject> ProgressAsync(HttpClient api, JsonObject body, CancellationToken ct) => PostAsync(api, "progress", body, ct);

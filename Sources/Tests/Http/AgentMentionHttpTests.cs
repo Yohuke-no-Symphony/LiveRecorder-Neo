@@ -10,12 +10,40 @@ using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Agent;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Files;
+using Yohuke.LiveRecorder.Transcoding.Contracts;
 
 namespace Yohuke.LiveRecorder.Http.Tests;
 
 /// <summary>验证 Agent 候选目录、录像绑定与历史会话的可见范围。</summary>
 public sealed class AgentMentionHttpTests
 {
+    [Fact]
+    public void ModelUsesSelectedIdsInPlaceAndPreservesLiteralTextInSharedHistory()
+    {
+        const string QUESTION = "🌙 @同名 与 @同名 看 @歌回 的 @周报，原文 @同名";
+        var turn = new AgentTurn
+        {
+            SharedCopy = true, Question = QUESTION, ModelQuestion = QUESTION,
+            Mentions = [new("user", "9007199254740993", 3, 3), new("user", "9007199254740994", 9, 3),
+                new("session", "recording-1", 15, 3), new("report", "report-2", 21, 3)],
+            Guidance = ["@同名", "@同名", """{"uid":"unselected"}"""],
+            GuidanceMentions = [[new("room", "123", 0, 3) { StreamerUid = "9007199254740995" }], [new("room", "456", 0, 3)], []]
+        };
+
+        var parts = AgentModelMessage.Question(turn)["parts"]!.AsArray();
+        Assert.Equal(new[] { "🌙 ", " 与 ", " 看 ", " 的 ", "，原文 @同名" }, parts.OfType<JsonValue>().Select(part => part.GetValue<string>()));
+        Assert.Equal("9007199254740993", parts[1]!["uid"]!.GetValue<string>());
+        Assert.Equal("9007199254740994", parts[3]!["uid"]!.GetValue<string>());
+        Assert.Equal("recording-1", parts[5]!["sessionId"]!.GetValue<string>());
+        Assert.Equal("report-2", parts[7]!["reportId"]!.GetValue<string>());
+        var updates = AgentModelMessage.Guidance(turn);
+        Assert.Equal("123", updates[0]["parts"]![0]!["roomId"]!.GetValue<string>());
+        Assert.Equal("9007199254740995", updates[0]["parts"]![0]!["streamerUid"]!.GetValue<string>());
+        Assert.Equal("456", updates[1]["parts"]![0]!["roomId"]!.GetValue<string>());
+        Assert.Null(updates[1]["parts"]![0]!["streamerUid"]);
+        Assert.Equal(turn.Guidance[2], updates[2].GetValue<string>());
+    }
+
     [MongoHttpFact]
     public async Task SearchesVisibleSessionsAndRoomsByKindAndResolvesTheRoomAvatar()
     {
@@ -79,31 +107,81 @@ public sealed class AgentMentionHttpTests
         });
         settings.EnsureSuccessStatusCode();
         var sessions = site.Context.Collection<BroadcastSession>("sessions");
-        var first = new BroadcastSession { Title = "歌回", StartedAtUtc = DateTime.UtcNow.AddDays(-1) };
+        var room = new Streamer { Name = "歌回", RoomId = 3819, Uid = 9007199254740993 };
+        await site.Context.Collection<Streamer>("streamers").InsertOneAsync(room);
+        await site.App.Services.GetRequiredService<AgentIdentityIndexer>().RefreshRoomAsync(room, default);
+        var first = new BroadcastSession { Title = room.Name, StreamerId = room.Id, RoomId = room.RoomId, StartedAtUtc = DateTime.UtcNow.AddDays(-1) };
         var second = new BroadcastSession { Title = first.Title, StartedAtUtc = DateTime.UtcNow.AddDays(-2) };
         await sessions.InsertManyAsync([first, second]);
         using var created = await site.Admin.SendAsync(HttpMethod.Post, "/api/agent/conversations", new { });
         created.EnsureSuccessStatusCode();
         var chat = (await created.Content.ReadFromJsonAsync<AgentConversation>())!;
         var url = "/api/agent/conversations/" + chat.Id;
-        var mention = new { kind = "session", first.Id, start = 0, length = 3 };
+        const string QUESTION = "🌙 @歌回 和 @歌回";
+        var references = new object[]
+        {
+            new { kind = "session", first.Id, start = 3, length = 3 },
+            new { kind = "room", id = "3819", start = 9, length = 3, streamerUid = "999" }
+        };
         using var sent = await site.Admin.SendAsync(HttpMethod.Post, url + "/turns",
-            new { clientId = "first", question = "@歌回", mentions = new[] { mention } });
+            new { clientId = "first", question = QUESTION, mentions = references });
         sent.EnsureSuccessStatusCode();
         var turn = (await sent.Content.ReadFromJsonAsync<AgentTurn>())!;
+        Assert.Equal(QUESTION, turn.Question);
+        Assert.DoesNotContain("streamerUid", await sent.Content.ReadAsStringAsync());
+        var store = site.App.Services.GetRequiredService<AgentConversationStore>();
+        const int VERSION = AgentExecutionProtocol.FROZEN_PROMPTS_VERSION;
+        async Task<(JsonNode Input, int Attempt, string Token)> ClaimAsync(string turnId)
+        {
+            var lease = JsonSerializer.SerializeToNode(await store.PollAsync("worker", VERSION, default), JsonFiles.Options)!;
+            Assert.Equal(turnId, lease["jobId"]!.ToString());
+            var attempt = lease["attempt"]!.GetValue<int>();
+            var token = lease["lease"]!.GetValue<string>();
+            var input = await store.InputAsync("worker", turnId, attempt, token, VERSION, default);
+            return (JsonSerializer.SerializeToNode(input, JsonFiles.Options)!, attempt, token);
+        }
+        var (input, attempt, token) = await ClaimAsync(turn.Id);
+        var parts = input["question"]!["parts"]!.AsArray();
+        Assert.Equal(first.Id, parts[1]!["sessionId"]!.GetValue<string>());
+        Assert.Equal("3819", parts[3]!["roomId"]!.GetValue<string>());
+        Assert.Equal("9007199254740993", parts[3]!["streamerUid"]!.GetValue<string>());
+        Assert.DoesNotContain(room.Name, parts.ToJsonString(JsonFiles.Options));
+        Assert.Equal(QUESTION, input["titleQuestion"]!.ToString());
         var steerUrl = $"{url}/turns/{turn.Id}/steer";
-        var guidance = new { text = "@歌回", mentions = new[] { new { mention.kind, second.Id, mention.start, mention.length } } };
+        var guidance = new { text = "@歌回", mentions = new[] { new { kind = "session", second.Id, start = 0, length = 3 } } };
         await sessions.UpdateOneAsync(s => s.Id == second.Id, Builders<BroadcastSession>.Update.Set(s => s.IsTrashed, true));
         using var trashed = await site.Admin.SendAsync(HttpMethod.Post, steerUrl, guidance);
         Assert.Equal(HttpStatusCode.NotFound, trashed.StatusCode);
         await sessions.UpdateOneAsync(s => s.Id == second.Id, Builders<BroadcastSession>.Update.Set(s => s.IsTrashed, false));
         using var steered = await site.Admin.SendAsync(HttpMethod.Post, steerUrl, guidance);
         steered.EnsureSuccessStatusCode();
+        var progress = JsonSerializer.SerializeToNode(await store.ProgressAsync("worker", turn.Id, attempt, token,
+            new() { ["state"] = "Completed", ["guidanceCount"] = 1 }, default), JsonFiles.Options)!;
+        Assert.Equal(second.Id, progress["guidance"]![0]!["parts"]![0]!["sessionId"]!.GetValue<string>());
         var stored = await site.Context.Collection<AgentTurn>("agent_turns").Find(t => t.Id == turn.Id).SingleAsync();
         Assert.Equal(first.Id, JsonNode.Parse(stored.ModelQuestion)!["mentions"]![0]!["id"]!.ToString());
         Assert.Equal(second.Id, JsonNode.Parse(Assert.Single(stored.ModelGuidance))!["mentions"]![0]!["id"]!.ToString());
         Assert.Equal(new[] { first.Id, second.Id }.Order(), stored.SourceSessionIds.Order());
         Assert.Equal(second.Id, Assert.Single(Assert.Single(stored.GuidanceMentions)).Id);
+        using var followUp = await site.Admin.SendAsync(HttpMethod.Post, url + "/turns", new { clientId = "follow-up", question = "继续" });
+        followUp.EnsureSuccessStatusCode();
+        var (nextInput, _, _) = await ClaimAsync((await followUp.Content.ReadFromJsonAsync<AgentTurn>())!.Id);
+        var previous = Assert.Single(nextInput["history"]!.AsArray())!;
+        Assert.True(JsonNode.DeepEquals(input["question"], previous["question"]));
+        Assert.True(JsonNode.DeepEquals(progress["guidance"], previous["operatorUpdates"]));
+
+        Task<HttpResponseMessage> EditAsync(int start) => site.Admin.SendAsync(HttpMethod.Post, url + "/fork", new
+        {
+            clientId = "edit-location", mode = "edit", turnId = turn.Id, question = QUESTION,
+            mentions = new[] { new { kind = "room", id = "3819", start, length = 3 } }
+        });
+        using var edited = await EditAsync(3);
+        edited.EnsureSuccessStatusCode();
+        using var retried = await EditAsync(3);
+        retried.EnsureSuccessStatusCode();
+        using var shifted = await EditAsync(9);
+        Assert.Equal(HttpStatusCode.Conflict, shifted.StatusCode);
+
         await sessions.UpdateOneAsync(s => s.Id == second.Id, Builders<BroadcastSession>.Update.Set(s => s.IsHidden, true));
         using var hidden = await site.Admin.Client.GetAsync(url);
         Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);

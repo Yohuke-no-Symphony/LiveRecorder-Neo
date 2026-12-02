@@ -159,34 +159,34 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
     {
         if (body["mentions"] is null || body["mentions"] is JsonArray { Count: 0 })
         {
-            return new(text, [], []);
+            return new(text, [], [], []);
         }
         if (body["mentions"] is not JsonArray refs)
         {
             throw Invalid();
         }
-        var bindings = new List<AgentMentionCandidate>();
+        var mentions = new OperationsQuestionMention[refs.Count];
         var end = 0;
-        foreach (var item in refs)
+        for (var i = 0; i < refs.Count; i++)
         {
-            if (item is not JsonObject entry || entry["start"] is not JsonValue startValue || !startValue.TryGetValue<int>(out var start) ||
+            if (refs[i] is not JsonObject entry || entry["start"] is not JsonValue startValue || !startValue.TryGetValue<int>(out var start) ||
                 entry["length"] is not JsonValue lengthValue || !lengthValue.TryGetValue<int>(out var length) ||
                 start < end || length < 2 || start > text.Length - length || text[start] != '@' ||
-                entry["kind"]?.ToString() is not ("room" or "user" or "session" or "report"))
+                entry["kind"] is not JsonValue kindValue || !kindValue.TryGetValue<string>(out var kind) ||
+                kind is not ("room" or "user" or "session" or "report"))
             {
                 throw Invalid();
             }
-            var kind = entry["kind"]!.ToString();
             var person = kind is "room" or "user";
             var id = Required(entry, "id", person ? 24 : 2048);
             if (person && !id.All(char.IsAsciiDigit))
             {
                 throw Invalid();
             }
-            bindings.Add(new(kind, id, text.Substring(start + 1, length - 1)));
+            mentions[i] = new(kind, id, start, length);
             end = start + length;
         }
-        return await data.BindAsync(owner, text, bindings, ct);
+        return await data.BindAsync(owner, text, mentions, ct);
     }
 
     private async Task BindSourcesAsync(AgentConversation conversation, AgentMentionedText input, CancellationToken ct)
@@ -218,7 +218,9 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
         var turn = await Turns.Find(t => t.Id == id).FirstOrDefaultAsync(ct);
         if (turn is not null)
         {
-            return turn.ModelQuestion == question.Text && (requestedModel == null || requestedModel == turn.Model) &&
+            return turn.ModelQuestion == question.Text &&
+                turn.Mentions.Select(item => (item.Start, item.Length)).SequenceEqual(question.Mentions.Select(item => (item.Start, item.Length))) &&
+                (requestedModel == null || requestedModel == turn.Model) &&
                 (!body.ContainsKey("presetId") || RequestedPreset(body) == turn.PromptPresetId) &&
                 (body["providerId"] is null || body["providerId"]!.ToString() == turn.ProviderId) &&
                 (body["reasoningEffort"] is null || body["reasoningEffort"]!.ToString() == turn.ReasoningEffort) ? turn : throw Conflict();
@@ -233,7 +235,7 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
             ScopeTracked = true,
             RequiredPermissions = question.Permissions,
             SourceSessionIds = question.SessionIds,
-            Mentions = body["mentions"]?.Deserialize<OperationsQuestionMention[]>(JsonFiles.Options) ?? []
+            Mentions = question.Mentions
         };
         var configuration = await settings.GetAsync(ct);
         snapshot ??= SelectModel(body, configuration);
@@ -315,6 +317,10 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
         }
         if (branch is { Initializing: false })
         {
+            if (question is not null)
+            {
+                await EnqueueAsync(branch, next, question, ct);
+            }
             return branch;
         }
         var history = await Turns.Find(t => t.ConversationId == id && t.Kind == "chat" && t.CreatedAtUtc <= source.CreatedAtUtc)

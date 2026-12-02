@@ -53,7 +53,9 @@ public sealed class AgentIdentityIndexHttpTests(ITestOutputHelper output)
             Assert.Equal(new AgentMentionCandidate("user", "100", "新 名字🌙"), (await index.SearchAsync("", "user", ct))[0]);
             Assert.Equal("新 名字🌙", Assert.Single(await index.SearchAsync("100", "user", ct)).Name);
             Assert.Empty(await index.SearchAsync("名字", "room", ct));
-            Assert.Equal(session.Id, Assert.Single(await index.BindAsync([new("user", "100", "曾用名"), new("user", "101", "新 名字🌙")], ct)));
+            var (sourceIds, streamerUids) = await index.BindAsync([new("user", "100", "曾用名"), new("user", "101", "新 名字🌙")], ct);
+            Assert.Equal(session.Id, Assert.Single(sourceIds));
+            Assert.Empty(streamerUids);
             Assert.Equal(400, (await Assert.ThrowsAsync<InfrastructureException>(() =>
                 index.BindAsync([new("user", "101", "曾用名")], ct))).StatusCode);
             Assert.Equal(count, indexer.ArchiveReads);
@@ -79,7 +81,7 @@ public sealed class AgentIdentityIndexHttpTests(ITestOutputHelper output)
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
         await fixture.InstallAsync();
-        var room = new Streamer { RoomId = 12881, Uid = 883006, Name = "主播 甲" };
+        var room = new Streamer { RoomId = 12881, Uid = 9_007_199_254_740_993, Name = "主播 甲" };
         var rooms = fixture.Context.Collection<Streamer>("streamers");
         await rooms.InsertOneAsync(room);
         var index = fixture.App.Services.GetRequiredService<AgentIdentityIndex>();
@@ -96,10 +98,15 @@ public sealed class AgentIdentityIndexHttpTests(ITestOutputHelper output)
         await WaitForName(room.Name);
         await rooms.UpdateOneAsync(s => s.Id == room.Id, Builders<Streamer>.Update.Set(s => s.Name, "主播 乙"));
         await WaitForName("主播 乙");
-        Assert.Equal("主播 乙", Assert.Single(await index.SearchAsync("883006", "room", timeout.Token)).Name);
+        Assert.Equal("主播 乙", Assert.Single(await index.SearchAsync("9007199254740993", "room", timeout.Token)).Name);
         Assert.Equal("主播 乙", Assert.Single(await index.SearchAsync("12881", "room", timeout.Token)).Name);
         Assert.Equal("主播 甲", Assert.Single(await index.SearchAsync("甲", "room", timeout.Token)).Name);
-        Assert.Empty(await index.BindAsync([new("room", "12881", "主播 甲")], timeout.Token));
+        var unlinked = new Streamer { RoomId = 12882, Name = "未知账号" };
+        await rooms.InsertOneAsync(unlinked);
+        await fixture.App.Services.GetRequiredService<AgentIdentityIndexer>().RefreshRoomAsync(unlinked, timeout.Token);
+        var (sourceIds, streamerUids) = await index.BindAsync([new("room", "12881", "主播 甲"), new("room", "12882", unlinked.Name)], timeout.Token);
+        Assert.Empty(sourceIds);
+        Assert.Equal(KeyValuePair.Create("12881", "9007199254740993"), Assert.Single(streamerUids));
         await rooms.UpdateOneAsync(s => s.Id == room.Id, Builders<Streamer>.Update.Set(s => s.IsMonitored, false));
         Assert.Empty(await index.SearchAsync("甲", "room", timeout.Token));
         await Assert.ThrowsAsync<InfrastructureException>(() => index.BindAsync([new("room", "12881", "主播 乙")], timeout.Token));

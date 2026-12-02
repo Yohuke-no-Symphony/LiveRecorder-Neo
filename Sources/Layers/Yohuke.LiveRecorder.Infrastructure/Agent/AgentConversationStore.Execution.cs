@@ -1,12 +1,9 @@
 using System.Security.Cryptography;
-using Yohuke.LiveRecorder.Transcoding.Contracts;
 using System.Text.Json.Nodes;
-using System.Text.Json;
-using Yohuke.LiveRecorder.AI.Contracts;
-using Yohuke.LiveRecorder.Infrastructure.Files;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.AI;
+using Yohuke.LiveRecorder.Transcoding.Contracts;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Agent;
 
@@ -42,7 +39,7 @@ public sealed partial class AgentConversationStore
                 {
                     turn.GuidanceMentions.Add([]);
                 }
-                turn.GuidanceMentions.Add(body["mentions"]?.Deserialize<OperationsQuestionMention[]>(JsonFiles.Options) ?? []);
+                turn.GuidanceMentions.Add(guidance!.Mentions);
                 turn.RequiredPermissions = turn.RequiredPermissions.Union(guidance!.Permissions).ToArray();
                 turn.SourceSessionIds = turn.SourceSessionIds.Union(guidance.SessionIds).ToArray();
                 turn.Guidance.Add(text);
@@ -233,18 +230,19 @@ public sealed partial class AgentConversationStore
         return new
         {
             imports = await Artifacts.Find(a => a.ConversationId == chat.Id && a.Imported).Project(a => new { a.Id, a.Name, digest = a.Sha256 }).ToListAsync(ct),
-            question = turn.ModelQuestion.Length > 0 ? turn.ModelQuestion : turn.Question,
+            question = AgentModelMessage.Question(turn),
+            titleQuestion = turn.Mentions.Length > 0 ? turn.Question : null,
             asOfUtc = turn.CreatedAtUtc,
             timeZone = config.TimeZone,
             turn.ResumeCount,
-            guidance = turn.ModelGuidance,
+            guidance = AgentModelMessage.Guidance(turn),
             initialDraft = turn.Draft,
             migrated = turn.LegacyJson is not null,
             history = past.AsEnumerable().Reverse().Select(t => new
             {
-                question = t.ModelQuestion.Length > 0 ? t.ModelQuestion : t.Question,
+                question = AgentModelMessage.Question(t),
                 asOfUtc = t.CreatedAtUtc,
-                operatorUpdates = t.ModelGuidance.Count > 0 ? t.ModelGuidance : t.Guidance,
+                operatorUpdates = AgentModelMessage.Guidance(t),
                 answer = t.Draft,
                 evidence = t.Activities.Where(a => !t.SharedCopy && a.State == "Completed" && authorized.Contains(a.Name))
                     .TakeLast(8).Select(a => new { tool = a.Name, query = a.Arguments, cacheFile = $"cache/{t.SourceTurnId ?? t.Id}/{a.Id}.json" })
@@ -274,7 +272,8 @@ public sealed partial class AgentConversationStore
         {
             turn.Draft = text;
         }
-        if (finish == "Completed" && body["guidanceCount"] is JsonValue count && count.GetValue<int>() < turn.ModelGuidance.Count)
+        var guidance = AgentModelMessage.Guidance(turn);
+        if (finish == "Completed" && body["guidanceCount"] is JsonValue count && count.GetValue<int>() < guidance.Length)
         {
             finish = null;
         }
@@ -300,7 +299,7 @@ public sealed partial class AgentConversationStore
         {
             generateTitle,
             turn.State,
-            guidance = turn.ModelGuidance,
+            guidance,
             cancelRequested = turn.CancelRequested
         };
     }

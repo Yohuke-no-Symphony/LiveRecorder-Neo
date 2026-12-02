@@ -151,8 +151,14 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
         }
     }
 
-    internal async Task<string[]> BindAsync(IReadOnlyCollection<AgentMentionCandidate> requested, CancellationToken ct)
+    internal async Task<(string[] SessionIds, Dictionary<string, string> StreamerUids)> BindAsync(
+        IReadOnlyCollection<AgentMentionCandidate> requested, CancellationToken ct)
     {
+        var streamerUids = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (requested.Count == 0)
+        {
+            return ([], streamerUids);
+        }
         var pending = requested.ToHashSet();
         var origins = new HashSet<string>(StringComparer.Ordinal);
         var filter = Filters.Or(pending.Select(item => Filters.Where(row => row.Kind == item.Kind &&
@@ -163,14 +169,22 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
         {
             foreach (var row in await VisibleAsync(cursor.Current.ToArray(), ct))
             {
-                if (pending.Remove(new(row.Kind, row.SubjectId, row.Name)) && row.Kind == "user")
+                if (!pending.Remove(new(row.Kind, row.SubjectId, row.Name)))
+                {
+                    continue;
+                }
+                if (row.Kind == "user")
                 {
                     origins.Add(row.SourceId);
+                }
+                else if (row.Kind == "room" && row.AccountUid.Length > 0)
+                {
+                    streamerUids[row.SubjectId] = row.AccountUid;
                 }
             }
             if (pending.Count == 0)
             {
-                return origins.ToArray();
+                return (origins.ToArray(), streamerUids);
             }
         }
         throw AgentToolArguments.Invalid();

@@ -24,7 +24,7 @@ internal sealed partial class AgentRecordingReads(IMongoContext context, AgentAr
             session.CreatedAtUtc <= asOfUtc && session.StartedAtUtc < end);
     }
 
-    internal IFindFluent<BroadcastSession, BroadcastSession> Sessions(AgentToolArguments query, DateTime asOfUtc)
+    internal async Task<IFindFluent<BroadcastSession, BroadcastSession>> SessionsAsync(AgentToolArguments query, DateTime asOfUtc, CancellationToken ct)
     {
         var from = query.Utc("fromUtc");
         var to = query.Utc("toUtc");
@@ -41,11 +41,15 @@ internal sealed partial class AgentRecordingReads(IMongoContext context, AgentAr
         }
         if (query.Text("roomId") is { } room)
         {
-            if (!long.TryParse(room, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number <= 0)
-            {
-                throw AgentToolArguments.Invalid();
-            }
+            var number = ParsePositiveId(room) ?? throw AgentToolArguments.Invalid();
             filter &= filters.Eq(session => session.RoomId, number);
+        }
+        if (query.Text("streamerUid") is { } streamerUid)
+        {
+            var account = ParsePositiveId(streamerUid) ?? throw AgentToolArguments.Invalid();
+            var streamerIds = await context.Collection<Streamer>("streamers").Find(streamer => streamer.Uid == account)
+                .Project(streamer => streamer.Id).ToListAsync(ct);
+            filter &= filters.In(session => session.StreamerId, streamerIds);
         }
         if (query.Text("sessionId") is { } id)
         {
@@ -57,7 +61,8 @@ internal sealed partial class AgentRecordingReads(IMongoContext context, AgentAr
     internal async Task<JsonNode> ListAsync(AgentToolArguments query, DateTime asOfUtc, CancellationToken ct)
     {
         var page = query.Page();
-        var rows = await Sessions(query, asOfUtc).Skip((page - 1) * PAGE_SIZE).Limit(PAGE_SIZE + 1).ToListAsync(ct);
+        var sessions = await SessionsAsync(query, asOfUtc, ct);
+        var rows = await sessions.Skip((page - 1) * PAGE_SIZE).Limit(PAGE_SIZE + 1).ToListAsync(ct);
         var items = await DescribeAsync(rows.Take(PAGE_SIZE).ToArray(), asOfUtc, ct);
         return Json(new { items, asOfUtc, nextPage = rows.Count > PAGE_SIZE ? page + 1 : (int?)null, sourceSessionIds = items.Select(s => s.Id) });
     }
@@ -244,7 +249,8 @@ internal sealed partial class AgentRecordingReads(IMongoContext context, AgentAr
         var gaps = 0L;
         var users = new HashSet<string>(StringComparer.Ordinal);
         var payers = new HashSet<string>(StringComparer.Ordinal);
-        using var cursor = await Sessions(query, asOfUtc).ToCursorAsync(ct);
+        var selection = await SessionsAsync(query, asOfUtc, ct);
+        using var cursor = await selection.ToCursorAsync(ct);
         while (await cursor.MoveNextAsync(ct))
         {
             foreach (var session in cursor.Current)
@@ -314,8 +320,10 @@ internal sealed partial class AgentRecordingReads(IMongoContext context, AgentAr
 
     internal static string? Uid(AgentToolArguments query) => query.Text("uid") is { } id ? Normalize(id) ?? throw AgentToolArguments.Invalid() : null;
 
-    internal static string? Normalize(string? text) => long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0
-        ? id.ToString(CultureInfo.InvariantCulture) : null;
+    internal static string? Normalize(string? text) => ParsePositiveId(text)?.ToString(CultureInfo.InvariantCulture);
+
+    private static long? ParsePositiveId(string? text) =>
+        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
 
     private static (double From, double To) Range(AgentToolArguments query, DateTime started, double duration)
     {
