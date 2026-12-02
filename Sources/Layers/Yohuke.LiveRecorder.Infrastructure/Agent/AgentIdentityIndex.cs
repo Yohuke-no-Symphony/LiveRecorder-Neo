@@ -252,5 +252,8 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
         return result;
     }
 
+    internal Task<IReadOnlyList<AgentIdentityRow>> VisibleUsersAsync(AgentIdentityRow[] rows, CancellationToken ct) =>
+        VisibleAsync(rows, ct);
+
     internal static string RoomGeneration(Streamer room) => AgentArchiveStore.Key($"{room.RoomId}:{room.Uid}");
 }

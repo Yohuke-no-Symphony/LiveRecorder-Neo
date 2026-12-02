@@ -11,12 +11,13 @@ using Yohuke.LiveRecorder.Worker.Common.Storage;
 namespace Yohuke.LiveRecorder.Analytics.Worker;
 
 internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer logs, AnalyticsWorkspace workspace,
-    AnalyticsExecutionTransport transport) : IAnalyticsWorkerTasks
+    AnalyticsExecutionTransport transport, AudienceMedalSampling medals) : IAnalyticsWorkerTasks
 {
     private readonly Dictionary<(string JobId, int Attempt), AnalyticsJobExecution> jobs = [];
     private readonly AnalyticsIndexExecution index = new(transport, workspace);
     private readonly AnalyticsReportExecution report = new(transport, workspace);
     private AnalyticsWorkerConfiguration configuration = new();
+    private Task medalTask = Task.CompletedTask;
 
     public int ExecutionVersion => OperationsAnalyticsAssignment.EXECUTION_VERSION;
 
@@ -49,13 +50,17 @@ internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer
                 }, transport, cancellationToken);
             }
         }
+        if (medalTask.IsCompleted)
+        {
+            medalTask = SampleMedalAsync(cancellationToken);
+        }
     }
 
     public async Task StopAsync()
     {
         try
         {
-            await Task.WhenAll(jobs.Values.Select(job => job.Task));
+            await Task.WhenAll(jobs.Values.Select(job => job.Task).Append(medalTask));
         }
         finally
         {
@@ -63,6 +68,27 @@ internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer
             {
                 job.Dispose();
             }
+        }
+    }
+
+    private async Task SampleMedalAsync(CancellationToken ct)
+    {
+        try
+        {
+            await medals.RunOnceAsync(ct);
+        }
+        catch (WorkerLeaseLostException)
+        {
+            // The coordinator can revoke a sample when the account or assigned worker changes.
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Shutdown cancels processing and the coordinator reclaims the lease.
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException
+            or System.Text.Json.JsonException or FormatException)
+        {
+            Log("Medal sampling was interrupted (" + error.GetType().Name + ").", "Warning");
         }
     }
 

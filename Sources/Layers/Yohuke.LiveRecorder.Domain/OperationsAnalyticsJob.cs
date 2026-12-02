@@ -33,6 +33,7 @@ public sealed class OperationsAnalyticsJob : Entity
     public OperationsAnalyticsQuery? ReportQuery { get; set; }
     public string? ReportUserName { get; set; }
     public OperationsAnalyticsRoom[] ReportRooms { get; set; } = [];
+    public OperationsMedalReportContext? MedalContext { get; set; }
     public string? ReportTimeZone { get; set; }
     public DateTime? ReportFromUtc { get; set; }
     public DateTime? ReportToUtc { get; set; }

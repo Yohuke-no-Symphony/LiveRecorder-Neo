@@ -14,14 +14,14 @@ internal sealed class WorkerTransferClient : IDisposable
     private const int MAX_ERROR_RESPONSE_BYTES = 16 * 1024;
     private readonly WorkerConnectionOptions options;
     private readonly string basePath;
-    private readonly string attemptHeader;
-    private readonly string leaseHeader;
+    private readonly string? attemptHeader;
+    private readonly string? leaseHeader;
     private readonly HttpClient client;
     private readonly TimeSpan networkTimeout;
     private readonly TransferThrottle downloadThrottle = new();
     private readonly TransferThrottle uploadThrottle = new();
 
-    internal WorkerTransferClient(WorkerConnectionOptions options, string basePath, string attemptHeader, string leaseHeader,
+    internal WorkerTransferClient(WorkerConnectionOptions options, string basePath, string? attemptHeader = null, string? leaseHeader = null,
         HttpMessageHandler? handler = null, TimeSpan? networkTimeout = null)
     {
         this.options = options;
@@ -45,11 +45,21 @@ internal sealed class WorkerTransferClient : IDisposable
 
     internal HttpRequestMessage CreateRequest(HttpMethod method, WorkerTransferLease lease, string endpoint)
     {
-        var request = new HttpRequestMessage(method, basePath + Uri.EscapeDataString(lease.JobId) + "/" + endpoint);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.Secret);
-        request.Headers.Add("X-Worker-Id", options.WorkerId);
+        if (attemptHeader is null || leaseHeader is null)
+        {
+            throw new InvalidOperationException("Transfer lease headers must be configured for this endpoint.");
+        }
+        var request = CreateWorkerRequest(method, Uri.EscapeDataString(lease.JobId) + "/" + endpoint);
         request.Headers.Add(attemptHeader, lease.Attempt.ToString(CultureInfo.InvariantCulture));
         request.Headers.Add(leaseHeader, lease.LeaseToken);
+        return request;
+    }
+
+    internal HttpRequestMessage CreateWorkerRequest(HttpMethod method, string endpoint)
+    {
+        var request = new HttpRequestMessage(method, basePath + endpoint);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.Secret);
+        request.Headers.Add("X-Worker-Id", options.WorkerId);
         return request;
     }
 

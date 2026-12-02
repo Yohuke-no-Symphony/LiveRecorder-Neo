@@ -46,6 +46,7 @@ public sealed class ServerSettings : Entity
     public AiSettings Agent { get => agent ??= Ai.Copy(); set => agent = value; }
     public BandwidthSettings Bandwidth { get; set; } = new();
     public TranscodingSettings Transcoding { get; set; } = new();
+    public AudienceMedalSettings AudienceMedals { get; set; } = new();
     public OperationsAnalyticsDefaults OperationsAnalyticsDefaults { get; set; } = new();
     [System.Text.Json.Serialization.JsonPropertyName("oauthProviders")]
     public List<OAuthProviderSettings> OAuthProviders { get; set; } = [];

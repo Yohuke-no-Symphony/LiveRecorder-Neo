@@ -171,7 +171,8 @@ internal sealed class AgentIdentityIndexer(AgentIdentityIndex index, IMongoConte
             Builders<AgentIdentityRow>.Update.SetOnInsert(r => r.Kind, row.Kind).SetOnInsert(r => r.Name, row.Name)
                 .SetOnInsert(r => r.SortName, row.SortName).SetOnInsert(r => r.SubjectId, row.SubjectId)
                 .SetOnInsert(r => r.Generation, row.Generation).SetOnInsert(r => r.SourceId, row.SourceId)
-                .SetOnInsert(r => r.Terms, row.Terms).Max(r => r.SeenAtUtc, row.SeenAtUtc)) { IsUpsert = true }).ToArray();
+                .SetOnInsert(r => r.Terms, row.Terms).SetOnInsert(r => r.IndexedAtUtc, DateTime.UtcNow)
+                .Max(r => r.SeenAtUtc, row.SeenAtUtc)) { IsUpsert = true }).ToArray();
         await index.Rows.BulkWriteAsync(writes, new BulkWriteOptions { IsOrdered = false }, ct);
         batch.Clear();
     }

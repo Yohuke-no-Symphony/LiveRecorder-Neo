@@ -66,7 +66,7 @@
           </template>
         </AnalyticsContents>
       </div>
-      <OperationsRoomReport v-if="!reportUid" :report="report" :room-identity="roomIdentity" @stale="refresh" @user="openLookup"/>
+      <OperationsRoomReport v-if="!reportUid" :report="report" :room-identity="roomIdentity" :read-only="Boolean(previewReportId)" @stale="refresh" @user="openLookup"/>
       <OperationsUserReport v-else-if="userDetail" :report="report" :detail="userDetail" :room-identity="roomIdentity"/>
       <v-footer v-if="!reportUid && lookupOpen" :app="!previewReportId" :order="1" tag="div" color="transparent" class="operations-lookup-dock">
         <div class="page-container operations-lookup-dock-content">
@@ -158,6 +158,7 @@ const sections = computed<AnalyticsSection[]>(() => [
     ? [{ id: 'operations-audience', title: t('operationsAnalytics.sections.audience') }] : []),
   ...(!reportUid.value && report.value?.activityInsights
     ? [{ id: 'operations-activity', title: t('operationsAnalytics.activity.title') }] : []),
+  ...(!reportUid.value ? [{ id: 'operations-medals', title: t('audienceMedals.title') }] : []),
   { id: 'operations-value-flow', title: t('operationsAnalytics.sections.valueFlow') },
   ...(!reportUid.value ? [{ id: 'operations-users', title: t('operationsAnalytics.sections.users') }] : []),
 ])

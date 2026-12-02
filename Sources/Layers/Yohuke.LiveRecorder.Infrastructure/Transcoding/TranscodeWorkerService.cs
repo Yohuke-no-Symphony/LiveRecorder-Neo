@@ -271,7 +271,8 @@ public sealed class TranscodeWorkerService(IMongoContext context, IAppPaths path
     }
 
     internal static string NewSecret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-    internal static string SecretHash(string value) => TranscodeAssetRegistry.Hash(value);
+    /// <summary>生成绑定节点凭据版本或租约令牌所用的摘要。</summary>
+    public static string SecretHash(string value) => TranscodeAssetRegistry.Hash(value);
 
     internal static void RequireCredential(TranscodeWorker worker, string? expectedHash)
     {

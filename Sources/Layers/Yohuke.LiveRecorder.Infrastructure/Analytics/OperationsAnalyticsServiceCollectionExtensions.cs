@@ -21,6 +21,11 @@ public static class OperationsAnalyticsServiceCollectionExtensions
         services.AddSingleton<OperationsAnalyticsArchiveCatalog>();
         services.AddSingleton<OperationsAudienceArchiveReader>();
         services.AddSingleton<OperationsAnalyticsIndexStore>();
+        services.AddSingleton(provider => new OperationsMedalAnalyticsService(
+            provider.GetRequiredService<OperationsAnalyticsReportService>(),
+            provider.GetRequiredService<OperationsAnalyticsIndexStore>(),
+            provider.GetRequiredService<AudienceMedalStore>(),
+            provider.GetRequiredService<AudienceMedalCollectionService>()));
         services.AddSingleton<OperationsAnalyticsUserNames>();
         services.AddSingleton<OperationsAnalyticsPresetService>();
         services.AddSingleton(provider => new OperationsAnalyticsScheduler(
@@ -52,6 +57,7 @@ public static class OperationsAnalyticsServiceCollectionExtensions
         services.AddSingleton<AgentAudienceDirectory>();
         services.AddSingleton<AgentIdentityChanges>();
         services.AddSingleton<AgentIdentityIndex>();
+        services.AddSingleton<AudienceMedalHistoryService>();
         services.AddSingleton<AgentIdentityIndexer>();
         services.AddHostedService<AgentIdentityBackfill>();
         services.AddSingleton(provider => new AgentDataTools(provider.GetRequiredService<IMongoContext>(), provider.GetRequiredService<AgentArchiveStore>(),
@@ -59,7 +65,8 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<OperationsAnalyticsHistoryService>(), provider.GetRequiredService<AiAnalysisService>(),
             provider.GetRequiredService<MediaJobService>(), provider.GetRequiredService<AgentIdentityIndex>(),
             provider.GetRequiredService<OperationsAnalyticsRankingService>(), provider.GetRequiredService<OperationsAudienceArchiveReader>(),
-            provider.GetRequiredService<ISettingsStore>()));
+            provider.GetRequiredService<ISettingsStore>(), provider.GetRequiredService<AudienceMedalHistoryService>(),
+            provider.GetRequiredService<OperationsMedalAnalyticsService>()));
         services.AddSingleton(provider => new OperationsAnalyticsExecutionService(
             provider.GetRequiredService<IMongoContext>(),
             provider.GetRequiredService<IAppPaths>(),
@@ -68,6 +75,14 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<OperationsAnalyticsReportService>(),
             provider.GetRequiredService<TranscodeWorkerService>(),
             provider.GetRequiredService<TimeProvider>()));
+        services.AddSingleton<AudienceMedalEligibility>();
+        services.AddSingleton<AudienceMedalStore>();
+        services.AddSingleton(provider => new AudienceMedalCollectionService(provider.GetRequiredService<IMongoContext>(),
+            provider.GetRequiredService<ISettingsStore>(), provider.GetRequiredService<AudienceMedalStore>(),
+            provider.GetRequiredService<AudienceMedalEligibility>(), provider.GetRequiredService<Bilibili.BilibiliService>(),
+            provider.GetRequiredService<OperationsAnalyticsReportService>(), provider.GetRequiredService<IAppPaths>(),
+            provider.GetRequiredService<TimeProvider>()));
+        services.AddHostedService<AudienceMedalCollector>();
         services.AddHostedService<OperationsAnalyticsReconciler>();
         return services;
     }

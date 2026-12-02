@@ -102,7 +102,7 @@ const viewStubs = {
   VDateInput: dateInput, VListItem: roomAction, VBtn: button, VCard: container, VAlert: container,
   VSkeletonLoader: true, VProgressLinear: true, VProgressCircular: true, VIcon: true, VDivider: true, VChip: container,
   VCheckboxBtn: true, VFooter: true, VTabs: container, VTab: button,
-  UserAvatar: true, ConfirmDialog: true,
+  UserAvatar: true, ConfirmDialog: true, OperationsMedalInsights: true,
 }
 const stageStubs = { ...viewStubs, VProgressCircular: true, VTooltip: { template: '<slot name="activator" :props="{}" />' } }
 
@@ -281,7 +281,7 @@ describe('运营分析报表', () =>
     await flushPromises()
     expect(router.currentRoute.value.query.report).toBe('previous')
     expect(wrapper.findAll('.operations-section').map(item => item.attributes('id'))).toEqual([
-      'operations-overview', 'operations-audience', 'operations-value-flow', 'operations-users',
+      'operations-overview', 'operations-audience', 'operations-medals', 'operations-value-flow', 'operations-users',
     ])
     expect(wrapper.get('[data-report-state]').text()).toContain('重新生成')
     await wrapper.findAll('.page-actions button').find(item => item.text() === '重新生成报表')!.trigger('click')

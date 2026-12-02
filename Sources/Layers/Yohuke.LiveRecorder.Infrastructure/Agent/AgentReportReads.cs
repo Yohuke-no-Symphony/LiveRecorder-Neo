@@ -12,7 +12,8 @@ using Yohuke.LiveRecorder.Infrastructure.Persistence;
 namespace Yohuke.LiveRecorder.Infrastructure.Agent;
 
 internal sealed partial class AgentReportReads(IMongoContext context, OperationsAnalyticsReportService reports,
-    OperationsAnalyticsHistoryService history, OperationsAnalyticsRankingService rankings, OperationsAudienceArchiveReader archives, ISettingsStore settingsStore)
+    OperationsAnalyticsHistoryService history, OperationsAnalyticsRankingService rankings, OperationsAudienceArchiveReader archives,
+    ISettingsStore settingsStore, OperationsMedalAnalyticsService medalAnalytics)
 {
     internal async Task<JsonNode> ListAsync(string owner, AgentToolArguments args, DateTime asOfUtc, CancellationToken ct)
     {
@@ -70,6 +71,7 @@ internal sealed partial class AgentReportReads(IMongoContext context, Operations
             "summary" when page == 1 => report,
             "users" => await UsersAsync(id, owner, args, page, ct),
             "combinations" => await CombinationsAsync(id, owner, page, ct),
+            "medals" => await MedalsAsync(id, owner, page, ct),
             "sources" or "events" => await ArchiveAsync(owner, input, args, section, uid, ct),
             "days" => AgentToolPage.Slice(report.Days, page),
             "rooms" => AgentToolPage.Slice(report.Rooms, page),
@@ -81,6 +83,13 @@ internal sealed partial class AgentReportReads(IMongoContext context, Operations
         return WithLink(AgentRecordingReads.Json(new { input.Query.StartDate, input.Query.EndDate, input.TimeZone,
             input.Fingerprint, input.FromUtc, input.ToUtc, section, data, sourceSessionIds = input.Sources.Select(source => source.SessionId) }),
             id, job.Title, status.Status, input.Query);
+    }
+
+    private async Task<object> MedalsAsync(string id, string owner, int page, CancellationToken ct)
+    {
+        var insights = await medalAnalytics.ReadAsync(id, owner, ct, allowStaleSnapshot: true);
+        return new { insights.AsOfUtc, insights.TotalUsers, insights.CoveredUsers, insights.StaleUsers, insights.FirstObservedAtUtc,
+            insights.LastObservedAtUtc, insights.StreamerLevels, insights.HighestLevels, streamers = AgentToolPage.Slice(insights.Streamers, page) };
     }
 
     private async Task<object> ArchiveAsync(string owner, OperationsAnalyticsReportInput input, AgentToolArguments args,

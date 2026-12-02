@@ -5,10 +5,8 @@
                                 :room-identity="roomIdentity"/>
     <OperationsRoomOverlapChart v-if="report.activityInsights" :title="shortTitle"
                                 :room-ids="roomIds" :cells="shortWindowOverlap" :room-identity="roomIdentity" short-window/>
-    <div class="settings-grid">
-      <OperationsChartCard v-for="distribution in distributions" :key="distribution.key"
-                           :title="distribution.title" :headers="distribution.headers" :rows="distribution.rows" :option="distribution.option"/>
-    </div>
+    <OperationsChartCard :title="roomsDistribution.title" :headers="roomsDistribution.headers"
+                         :rows="roomsDistribution.rows" :option="roomsDistribution.option"/>
     <ContentCard :title="t('operationsAnalytics.roomExclusive')">
       <OperationsDataTable :label="t('operationsAnalytics.roomExclusive')" :headers="exclusiveHeaders" :rows="exclusiveRows"/>
     </ContentCard>
@@ -54,10 +52,7 @@ const cards = computed(() => [
   { label: t('operationsAnalytics.exclusiveUsers'), value: `${formatNumber(props.report.exclusiveUsers)} / ${formatNumber(total.value)}` },
   { label: t('operationsAnalytics.multiRoomUsers'), value: formatNumber(total.value - props.report.exclusiveUsers) },
 ])
-const distributions = computed(() => [
-  distribution('roomDistribution', 'roomCount', props.report.roomDistribution, palette.value[0]!),
-  distribution('streamerDistribution', 'streamerCount', props.report.streamerDistribution, palette.value[1]!),
-])
+const roomsDistribution = computed(() => distribution(props.report.roomDistribution, palette.value[0]!))
 const exclusiveHeaders = computed(() => [
   t('operationsAnalytics.room'), t('views.analytics.interactionUsers'), t('operationsAnalytics.exclusiveUsers'), t('operationsAnalytics.roomExclusive'),
 ])
@@ -66,7 +61,7 @@ const exclusiveRows = computed(() => props.report.rooms.map(room => [
   formatShare(room.exclusiveUsers, room.metrics.interactionUsers),
 ]))
 
-function distribution(key: string, countKey: string, bins: OperationsAnalyticsDistribution[], color: string)
+function distribution(bins: OperationsAnalyticsDistribution[], color: string)
 {
   const numbers = [...bins].sort((left, right) => left.count - right.count)
   const option: EChartsCoreOption = {
@@ -77,7 +72,7 @@ function distribution(key: string, countKey: string, bins: OperationsAnalyticsDi
       const bin = numbers[events[0]?.dataIndex ?? -1]
       if (!bin) { return }
       return {
-        title: `${t('operationsAnalytics.' + countKey)} ${formatNumber(bin.count)}`,
+        title: `${t('operationsAnalytics.roomCount')} ${formatNumber(bin.count)}`,
         rows: [
           { label: t('operationsAnalytics.users'), value: formatNumber(bin.users), color },
           { label: t('operationsAnalytics.totalShare'), value: formatShare(bin.users, total.value) },
@@ -95,8 +90,8 @@ function distribution(key: string, countKey: string, bins: OperationsAnalyticsDi
     }],
   }
   return {
-    key, title: t('operationsAnalytics.' + key), option,
-    headers: [countKey, 'users', 'totalShare'].map(name => t('operationsAnalytics.' + name)),
+    title: t('operationsAnalytics.roomDistribution'), option,
+    headers: ['roomCount', 'users', 'totalShare'].map(name => t('operationsAnalytics.' + name)),
     rows: numbers.map(bin => [formatNumber(bin.count), formatNumber(bin.users), formatShare(bin.users, total.value)]),
   }
 }

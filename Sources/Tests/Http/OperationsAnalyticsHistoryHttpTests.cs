@@ -352,7 +352,7 @@ public sealed class OperationsAnalyticsHistoryHttpTests
             ReportQuery = query, ReportRooms = [new() { Id = "123", Name = "月光电台", StreamerId = "room:123" }]
         };
 
-    private static async Task<string> WriteSnapshotAsync(HttpServerFixture fixture, OperationsAnalyticsJob job,
+    internal static async Task<string> WriteSnapshotAsync(HttpServerFixture fixture, OperationsAnalyticsJob job,
         DateTime? firstInteractionAtUtc = null, int schemaVersion = 1)
     {
         var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(job.Id)));

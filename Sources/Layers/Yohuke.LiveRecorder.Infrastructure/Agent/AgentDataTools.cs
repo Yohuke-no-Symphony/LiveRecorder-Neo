@@ -22,6 +22,7 @@ public sealed class AgentDataTools
     private readonly AgentAudienceDirectory audience;
     private readonly AgentReportReads reportReads;
     private readonly AgentReportMentions reportMentions;
+    private readonly AgentMedalReads medalReads;
     private readonly AiAnalysisService analysis;
     private readonly MediaJobService media;
     private readonly AgentIdentityIndex identities;
@@ -29,12 +30,13 @@ public sealed class AgentDataTools
     internal AgentDataTools(IMongoContext context, AgentArchiveStore archives, AgentAudienceDirectory audience,
         OperationsAnalyticsReportService reports, OperationsAnalyticsHistoryService history, AiAnalysisService analysis,
         MediaJobService media, AgentIdentityIndex identities, OperationsAnalyticsRankingService rankings, OperationsAudienceArchiveReader reportArchives,
-        ISettingsStore settingsStore)
+        ISettingsStore settingsStore, AudienceMedalHistoryService medalHistory, OperationsMedalAnalyticsService medalAnalytics)
     {
         this.context = context;
         this.archives = archives;
         this.audience = audience;
-        reportReads = new(context, reports, history, rankings, reportArchives, settingsStore);
+        reportReads = new(context, reports, history, rankings, reportArchives, settingsStore, medalAnalytics);
+        medalReads = new(medalHistory);
         reportMentions = new(context, reports);
         this.analysis = analysis;
         this.media = media;
@@ -193,6 +195,9 @@ public sealed class AgentDataTools
                 break;
             case "list_reports":
                 result = await reportReads.ListAsync(ownerId, args, asOfUtc, ct);
+                break;
+            case "read_fan_medal_history":
+                result = await medalReads.ReadAsync(args, asOfUtc, ct);
                 break;
             case "read_report_status":
             case "read_report":

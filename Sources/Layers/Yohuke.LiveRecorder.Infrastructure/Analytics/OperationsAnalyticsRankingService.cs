@@ -124,7 +124,7 @@ public sealed class OperationsAnalyticsRankingService : IDisposable
         }
     }
 
-    private static async Task<List<OperationsAnalyticsRankingItem>> ReadUsersAsync(string path, OperationsAnalyticsReport report,
+    internal static async Task<List<OperationsAnalyticsRankingItem>> ReadUsersAsync(string path, OperationsAnalyticsReport report,
         CancellationToken cancellationToken)
     {
         await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 65536, true);

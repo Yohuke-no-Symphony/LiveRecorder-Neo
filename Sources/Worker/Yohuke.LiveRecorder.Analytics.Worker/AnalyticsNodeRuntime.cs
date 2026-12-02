@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Authentication;
+using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Analytics.Worker.Storage;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
 using Yohuke.LiveRecorder.Transcoding.Worker.Configuration;
@@ -15,7 +16,8 @@ internal sealed class AnalyticsNodeRuntime(WorkerConnectionOptions options, Work
     private readonly WorkerCapabilities capabilities = new()
     {
         OperatingSystem = RuntimeInformation.OSDescription, Architecture = RuntimeInformation.ProcessArchitecture.ToString(),
-        AnalyticsExecutionVersion = analytics.ExecutionVersion, ToolVersion = typeof(AnalyticsNodeRuntime).Assembly.GetName().Version?.ToString() ?? "1"
+        AnalyticsExecutionVersion = analytics.ExecutionVersion, AudienceMedalExecutionVersion = AudienceMedalAssignment.EXECUTION_VERSION,
+        ToolVersion = typeof(AnalyticsNodeRuntime).Assembly.GetName().Version?.ToString() ?? "1"
     };
     private int appliedRevision = -1;
     private string? configurationError;

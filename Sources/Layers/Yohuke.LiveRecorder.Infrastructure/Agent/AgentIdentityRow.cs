@@ -11,5 +11,6 @@ internal sealed class AgentIdentityRow
     public string SourceId { get; init; } = "";
     public string Generation { get; init; } = "";
     public DateTime SeenAtUtc { get; set; }
+    public DateTime IndexedAtUtc { get; init; }
     public string[] Terms { get; init; } = [];
 }

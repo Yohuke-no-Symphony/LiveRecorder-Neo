@@ -65,7 +65,7 @@ public sealed class OperationsAnalyticsReportService
         }
         var settings = await settingsStore.GetAsync(cancellationToken);
         var normalized = Normalize(query, settings.OperationsAnalyticsDefaults.Parameters);
-        var (rooms, _) = await ReadRoomsAsync(cancellationToken);
+        var (rooms, archivedRoomIds) = await ReadRoomsAsync(cancellationToken);
         var lookup = rooms.ToDictionary(room => room.Id, StringComparer.Ordinal);
         if (normalized.RoomIds.Any(id => !lookup.ContainsKey(id)))
         {
@@ -91,6 +91,8 @@ public sealed class OperationsAnalyticsReportService
             ReportFromUtc = range.FromUtc,
             ReportToUtc = range.ToUtc,
             ReportRooms = normalized.RoomIds.Select(id => lookup[id]).ToArray(),
+            MedalContext = normalized.Uid is null ? new(settings.AudienceMedals.RefreshAfterDays,
+                archivedRoomIds.Select(id => lookup[id].StreamerId).Distinct(StringComparer.Ordinal).ToArray()) : null,
             CreatedAtUtc = timeProvider.GetUtcNow().UtcDateTime
         };
         if (requestedJobId is not null)
@@ -273,6 +275,18 @@ public sealed class OperationsAnalyticsReportService
             throw new InfrastructureException(MessageCode.OPERATIONS_ANALYTICS_REPORT_UNAVAILABLE, 409);
     }
 
+    internal async Task<string[]> ReadMedalAudienceAsync(string id, string ownerId, CancellationToken ct,
+        bool allowStaleSnapshot = true)
+    {
+        var (job, report) = await RequirePublishedAsync(id, ownerId, ct, allowStaleSnapshot);
+        if (report.Query.Uid is not null)
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_INVALID);
+        }
+        var users = await OperationsAnalyticsRankingService.ReadUsersAsync(indexes.IndexPath(job), report, ct);
+        return users.Select(user => user.Uid).ToArray();
+    }
+
     internal async Task RequireCurrentScopeAsync(OperationsAnalyticsJob job, CancellationToken cancellationToken)
     {
         if (!await IsCurrentScopeAsync(job, cancellationToken))
@@ -436,10 +450,14 @@ public sealed class OperationsAnalyticsReportService
             : OperationsAnalyticsCalendar.RangeUtc(job.ReportQuery!, TimeZoneInfo.FindSystemTimeZoneById(settings.TimeZone));
 
     internal async Task<(IReadOnlyList<OperationsAnalyticsRoom> Rooms, IReadOnlyList<string> ArchivedRoomIds)> ReadRoomsAsync(
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, DateTime? archivedAsOfUtc = null)
     {
         var roomFilter = Builders<BroadcastSession>.Filter.Where(session => !session.IsHidden && !session.IsTrashed && session.ProjectionReady &&
             session.EndedAtUtc != null && session.RoomId > 0);
+        if (archivedAsOfUtc is { } cutoff)
+        {
+            roomFilter &= Builders<BroadcastSession>.Filter.Lte(session => session.EndedAtUtc, cutoff);
+        }
         using var cursor = await context.Collection<BroadcastSession>("sessions").DistinctAsync(session => session.RoomId, roomFilter,
             cancellationToken: cancellationToken);
         var archivedRoomIds = (await cursor.ToListAsync(cancellationToken)).ToHashSet();

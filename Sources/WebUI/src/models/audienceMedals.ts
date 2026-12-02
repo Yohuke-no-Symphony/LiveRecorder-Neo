@@ -1,0 +1,103 @@
+export interface AudienceMedalSettings
+{
+  enabled: boolean
+  scanIntervalMinutes: number
+  refreshAfterDays: number
+  requestIntervalSeconds: number
+  accountId: string | null
+  workerId: string | null
+}
+
+export const defaultAudienceMedalSettings = (): AudienceMedalSettings =>
+  ({ enabled: false, scanIntervalMinutes: 60, refreshAfterDays: 7, requestIntervalSeconds: 10, accountId: null, workerId: null })
+
+export function validAudienceMedalSettings(value: AudienceMedalSettings): boolean
+{
+  const within = (input: number, min: number, max: number) => Number.isInteger(input) && input >= min && input <= max
+  return within(value.scanIntervalMinutes, 1, 10080) && within(value.refreshAfterDays, 1, 365)
+    && within(value.requestIntervalSeconds, 10, 86400)
+}
+
+export interface AudienceMedalJob
+{
+  id: string
+  kind: 'All' | 'Scheduled' | 'Report'
+  reportId?: string | null
+  state: 'Preparing' | 'Queued' | 'Running' | 'Paused' | 'Completed' | 'Cancelled' | 'Failed'
+  accountId: string | null
+  workerId?: string | null
+  executingWorkerId?: string | null
+  waitingForWorker?: boolean
+  total: number
+  processed: number
+  succeeded: number
+  hidden: number
+  failed: number
+  createdAtUtc: string
+  finishedAtUtc?: string | null
+  error?: string | null
+}
+
+export interface AudienceMedal
+{
+  targetUid: string
+  targetName: string
+  name: string
+  level: number
+  wearing: boolean
+}
+
+export interface AudienceMedalChange
+{
+  kind: 'Added' | 'FirstSeen' | 'Removed' | 'LevelChanged' | 'Renamed'
+  targetUid: string
+  previousLevel?: number | null
+  level?: number | null
+  previousName?: string | null
+  name?: string | null
+}
+
+export interface AudienceMedalSnapshot
+{
+  id: string
+  uid: string
+  observedAtUtc: string
+  status: 'Complete' | 'Partial' | 'WornOnly' | 'Hidden' | 'Failed'
+  medals: AudienceMedal[]
+  changes: AudienceMedalChange[]
+  error?: string | null
+}
+
+export interface MedalLevelGroup
+{
+  kind: 'Level' | 'NoMedal' | 'Unknown'
+  fromLevel: number | null
+  samples: number
+  payingSamples: number
+  observedAmount: number
+  interactions: number
+  payingRate: number | null
+  amountPerSample: number | null
+  interactionsPerSample: number | null
+}
+
+export interface AudienceMedalReport
+{
+  asOfUtc: string
+  totalUsers: number
+  coveredUsers: number
+  staleUsers: number
+  firstObservedAtUtc?: string | null
+  lastObservedAtUtc?: string | null
+  streamers: {
+    streamerUid: string
+    streamerName: string
+    medalName: string
+    scope: 'Report' | 'Archived' | 'Unmatched'
+    users: number
+    share: number | null
+    levels: { fromLevel: number; users: number }[]
+  }[]
+  streamerLevels: MedalLevelGroup[]
+  highestLevels: MedalLevelGroup[]
+}

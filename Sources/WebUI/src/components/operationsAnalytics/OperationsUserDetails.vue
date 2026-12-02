@@ -3,6 +3,7 @@
     <OperationsSummaryCards :cards="summary" compact/>
     <OperationsSummaryCards v-if="activitySummary.length" :cards="activitySummary" compact/>
     <slot/>
+    <OperationsMedalHistory :key="detail.uid" :uid="detail.uid" :time-zone="report.timeZone"/>
     <OperationsDataTable v-if="compact" :label="roomTitle" :headers="roomHeaders" :rows="roomRows"/>
     <ContentCard v-else :title="roomTitle">
       <OperationsDataTable :label="roomTitle" :headers="roomHeaders" :rows="roomRows"/>
@@ -25,6 +26,7 @@ import { formatMoney, formatNumber } from '@/utilities/format'
 import OperationsChartCard from './OperationsChartCard.vue'
 import OperationsDataTable from './OperationsDataTable.vue'
 import OperationsMetricsBreakdown from './OperationsMetricsBreakdown.vue'
+import OperationsMedalHistory from './OperationsMedalHistory.vue'
 import OperationsSummaryCards from './OperationsSummaryCards.vue'
 import { formatShare, hourLabel, interactionCount, useReportChartStyle, type OperationsRoomIdentity } from './reportDisplay'
 

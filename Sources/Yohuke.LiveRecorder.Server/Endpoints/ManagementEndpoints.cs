@@ -48,12 +48,26 @@ public static class ManagementEndpoints
             });
         admin.MapPut("",
             async (JsonElement body, IOptions<HttpJsonOptions> jsonOptions, TaskLogRetentionSettingsService retentionSettings,
-                ISecretProtector protector, CancellationToken ct) =>
+                ISecretProtector protector, AudienceMedalCollectionService collection, ISettingsStore settingsStore, CancellationToken ct) =>
             {
                 var request = ReadSettingsRequest(body, jsonOptions.Value.SerializerOptions);
                 request.PublicWebUrl = PublicWebUrlPolicy.Normalize(request.PublicWebUrl);
                 Validate(request);
                 var hasTaskLogRetention = body.EnumerateObject().Any(property => property.Name.Equals(nameof(ServerSettings.TaskLogRetentionDays), StringComparison.OrdinalIgnoreCase));
+                var hasAudienceMedals = body.EnumerateObject().Any(property =>
+                    property.Name.Equals(nameof(ServerSettings.AudienceMedals), StringComparison.OrdinalIgnoreCase));
+                if (hasAudienceMedals)
+                {
+                    var current = (await settingsStore.GetAsync(ct)).AudienceMedals;
+                    if (request.AudienceMedals.WorkerId != current.WorkerId)
+                    {
+                        await collection.ValidateWorkerAsync(request.AudienceMedals.WorkerId, ct);
+                    }
+                    if (request.AudienceMedals.AccountId != current.AccountId)
+                    {
+                        await collection.ValidateAccountAsync(request.AudienceMedals.AccountId, ct);
+                    }
+                }
                 var hasOperationsDefaults = body.EnumerateObject().Any(property =>
                     property.Name.Equals(nameof(ServerSettings.OperationsAnalyticsDefaults), StringComparison.OrdinalIgnoreCase));
                 var saved = await retentionSettings.UpdateAsync(previous =>
@@ -61,6 +75,10 @@ public static class ManagementEndpoints
                     if (!hasTaskLogRetention)
                     {
                         request.TaskLogRetentionDays = previous.TaskLogRetentionDays;
+                    }
+                    if (!hasAudienceMedals)
+                    {
+                        request.AudienceMedals = previous.AudienceMedals;
                     }
                     if (!hasOperationsDefaults)
                     {
@@ -190,6 +208,10 @@ public static class ManagementEndpoints
             TranscodingSettingsPolicy.Validate(settings.Transcoding);
         }
         catch (ArgumentException)
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_INVALID);
+        }
+        if (settings.AudienceMedals is null || !settings.AudienceMedals.IsValid())
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }

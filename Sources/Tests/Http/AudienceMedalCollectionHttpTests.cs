@@ -1,0 +1,197 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using MongoDB.Driver;
+using Xunit;
+using Yohuke.DanmuCore.Models.Accounts;
+using Yohuke.LiveRecorder.Analytics.Contracts;
+using Yohuke.LiveRecorder.Application;
+using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Agent;
+using Yohuke.LiveRecorder.Infrastructure.Analytics;
+using Yohuke.LiveRecorder.Infrastructure.Files;
+using Yohuke.LiveRecorder.Infrastructure.Transcoding;
+
+namespace Yohuke.LiveRecorder.Http.Tests;
+
+public sealed class AudienceMedalCollectionHttpTests
+{
+    private const string ADMIN_API = "/api/settings/audience-medals/jobs";
+    private const string WORKER_API = "/api/worker/analytics/medals";
+
+    [MongoHttpFact]
+    public async Task HonorsFixedWorkerAndIssuesOneCredentialPerUidAndKeepsImmutableHistory()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        await SeedAudienceAsync(fixture, ["42"]);
+
+        var protector = fixture.App.Services.GetRequiredService<ISecretProtector>();
+        var credentials = new BilibiliLoginCredentials { Cookie = "SESSDATA=synthetic;bili_jct=synthetic;DedeUserID=99" };
+        var account = new BilibiliAccount { Uid = 99, ProtectedCredentials = protector.Protect(JsonSerializer.Serialize(credentials)) };
+        await fixture.Context.Collection<BilibiliAccount>("bilibili_accounts").InsertOneAsync(account);
+        var worker = new TranscodeWorker { Kind = "Analytics", SecretHash = TranscodeWorkerService.SecretHash("fixture"),
+            Capabilities = new() { AudienceMedalExecutionVersion = 1 } };
+        var other = new TranscodeWorker { Kind = "Analytics", SecretHash = TranscodeWorkerService.SecretHash("another"),
+            Capabilities = new() { AudienceMedalExecutionVersion = 1 } };
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").InsertManyAsync([worker, other]);
+        using var submitted = await fixture.Admin.SendAsync(HttpMethod.Post, ADMIN_API, new { accountId = account.Id, workerId = worker.Id });
+        submitted.EnsureSuccessStatusCode();
+        var job = (await submitted.Content.ReadFromJsonAsync<AudienceMedalJob>())!;
+        var collection = fixture.App.Services.GetRequiredService<AudienceMedalCollectionService>();
+        Assert.Equal(job.Id, (await collection.QueueAllAsync(account.Id, default, worker.Id)).Id);
+        await collection.TickAsync(default);
+        Assert.Null(await collection.ClaimAsync(other.Id, other.SecretHash, default));
+        using var node = new HttpClient { BaseAddress = fixture.Address };
+        node.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "fixture");
+        node.DefaultRequestHeaders.Add("X-Worker-Id", worker.Id);
+        using var claim = await node.PostAsync(WORKER_API + "/claim", null);
+        claim.EnsureSuccessStatusCode();
+        var lease = (await claim.Content.ReadFromJsonAsync<AudienceMedalAssignment>())!;
+        Assert.Equal("42", lease.Uid);
+        Assert.Equal(job.Id, lease.JobId);
+        node.DefaultRequestHeaders.Add("X-Medal-Lease-Token", lease.LeaseToken);
+        var endpoint = WORKER_API + "/" + job.Id;
+        var accountData = await node.GetFromJsonAsync<AudienceMedalCredentials>(endpoint + "/credentials");
+        Assert.Equal("99", accountData!.AccountUid);
+        Assert.Equal(credentials.Cookie, accountData.Cookie);
+        using var repeated = await node.GetAsync(endpoint + "/credentials");
+        Assert.Equal(HttpStatusCode.Conflict, repeated.StatusCode);
+        using var invalid = await node.PostAsJsonAsync(endpoint + "/complete", new AudienceMedalWorkerResult("Hidden",
+            [new("1", "", "牌", 2, false)]));
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        var result = new AudienceMedalWorkerResult("Complete", [new("9007199254740993", "其他主播", "其他粉丝牌", 5, true)]);
+        using var published = await node.PostAsJsonAsync(endpoint + "/complete", result);
+        Assert.Equal(HttpStatusCode.NoContent, published.StatusCode);
+        using var retry = await node.PostAsJsonAsync(endpoint + "/complete", result);
+        Assert.Equal(HttpStatusCode.NoContent, retry.StatusCode);
+        var management = await fixture.Admin.Client.GetFromJsonAsync<AudienceMedalManagementStatus>(ADMIN_API);
+        var finished = Assert.Single(management!.Jobs);
+        Assert.Equal("Completed", finished.State);
+        Assert.Equal(1, finished.Total);
+        Assert.Equal(1, finished.Processed);
+        Assert.Equal(1, finished.Succeeded);
+        Assert.True(management.CooldownUntilUtc > DateTime.UtcNow);
+        var snapshots = fixture.Context.Collection<AudienceMedalSnapshot>(AudienceMedalSnapshot.COLLECTION);
+        var first = Assert.Single(await snapshots.Find(FilterDefinition<AudienceMedalSnapshot>.Empty).ToListAsync());
+        var store = fixture.App.Services.GetRequiredService<AudienceMedalStore>();
+        var later = first.ObservedAtUtc.AddMinutes(1);
+        await snapshots.InsertManyAsync([first with { Id = "failed", Status = "Failed", Medals = [], ObservedAtUtc = later },
+            first with { Id = "private", Status = "Hidden", Medals = [], ObservedAtUtc = later.AddMinutes(1) }]);
+        Assert.Equal(first.Id, (await store.LatestAsync(["42"], later, default))["42"].Id);
+        Assert.Equal("Hidden", (await store.LatestAsync(["42"], later.AddMinutes(1), default))["42"].Status);
+
+        var nextJob = await collection.QueueAllAsync(account.Id, default, worker.Id);
+        await collection.TickAsync(default);
+        Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        var clock = fixture.Context.Collection<AudienceMedalClock>("audience_medal_clock");
+        async Task<AudienceMedalAssignment> ReopenRequestWindowAsync()
+        {
+            await clock.UpdateOneAsync(row => row.Id == "global",
+                Builders<AudienceMedalClock>.Update.Set(row => row.CooldownUntilUtc, DateTime.UnixEpoch)
+                    .Set(row => row.LastRequestAtUtc, DateTime.UnixEpoch));
+            var assignment = Assert.IsType<AudienceMedalAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+            Assert.Equal(nextJob.Id, assignment.JobId);
+            await collection.ReadCredentialsAsync(worker.Id, worker.SecretHash, nextJob.Id, assignment.LeaseToken, default);
+            return assignment;
+        }
+
+        var throttled = await ReopenRequestWindowAsync();
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, nextJob.Id, throttled.LeaseToken,
+            new("RateLimited", [], RetryAfterSeconds: 3600), default);
+        var cooling = await clock.Find(row => row.Id == "global").SingleAsync();
+        Assert.Equal(1, cooling.RateLimitedAttempts);
+        Assert.True(cooling.CooldownUntilUtc > DateTime.UtcNow.AddMinutes(59));
+        Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+
+        var expired = await ReopenRequestWindowAsync();
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, nextJob.Id, expired.LeaseToken, new("AccountUnavailable", []), default);
+        var paused = (await collection.StatusAsync(default)).Jobs.Single(row => row.Id == nextJob.Id);
+        Assert.Equal("Paused", paused.State);
+        Assert.Equal(0, paused.Processed);
+        var accounts = fixture.Context.Collection<BilibiliAccount>("bilibili_accounts");
+        Assert.Equal("Expired", (await accounts.Find(row => row.Id == account.Id).SingleAsync()).Status);
+        var replacement = new BilibiliAccount { Uid = 98,
+            ProtectedCredentials = protector.Protect(JsonSerializer.Serialize(new BilibiliLoginCredentials { Cookie = "SESSDATA=another;bili_jct=test;DedeUserID=98" })) };
+        await accounts.InsertOneAsync(replacement);
+        Assert.Equal(replacement.Id, (await collection.ResumeAsync(nextJob.Id, replacement.Id, default)).AccountId);
+        var resumed = await ReopenRequestWindowAsync();
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, nextJob.Id, resumed.LeaseToken, new("Hidden", []), default);
+        Assert.Equal(1, (await collection.StatusAsync(default)).Jobs.Single(row => row.Id == nextJob.Id).Hidden);
+        Assert.Equal(0, (await clock.Find(row => row.Id == "global").SingleAsync()).RateLimitedAttempts);
+    }
+
+    [MongoHttpFact]
+    public async Task ScheduledQueueResumesRemainingUidsAfterRestartAndRecoversExpiredWorkerLease()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        await SeedAudienceAsync(fixture, ["42", "43", "44"]);
+        var context = fixture.Context;
+        var now = DateTime.UtcNow;
+        var snapshots = context.Collection<AudienceMedalSnapshot>(AudienceMedalSnapshot.COLLECTION);
+        await snapshots.InsertManyAsync([new() { Id = "fresh", Uid = "42", Status = "Complete", ObservedAtUtc = now },
+            new() { Id = "stale", Uid = "43", Status = "Complete", ObservedAtUtc = now.AddDays(-8) }]);
+        var account = new BilibiliAccount { Uid = 99, ProtectedCredentials = fixture.App.Services.GetRequiredService<ISecretProtector>()
+            .Protect(JsonSerializer.Serialize(new BilibiliLoginCredentials { Cookie = "SESSDATA=test;bili_jct=test;DedeUserID=99" })) };
+        var accounts = context.Collection<BilibiliAccount>("bilibili_accounts");
+        await accounts.InsertOneAsync(account);
+        var worker = new TranscodeWorker { Kind = "Analytics", SecretHash = "first", Capabilities = new() { AudienceMedalExecutionVersion = 1 } };
+        var other = new TranscodeWorker { Kind = "Analytics", SecretHash = "second", Capabilities = new() { AudienceMedalExecutionVersion = 1 } };
+        await context.Collection<TranscodeWorker>("transcodeWorkers").InsertManyAsync([worker, other]);
+        var settings = fixture.App.Services.GetRequiredService<ISettingsStore>();
+        await settings.UpdateAsync(value =>
+        {
+            value.AudienceMedals = value.AudienceMedals with { Enabled = true, AccountId = account.Id };
+            return value;
+        });
+        var collection = fixture.App.Services.GetRequiredService<AudienceMedalCollectionService>();
+        await collection.TickAsync(default);
+        var job = Assert.Single((await collection.StatusAsync(default)).Jobs);
+        Assert.Equal("Scheduled", job.Kind);
+        Assert.Equal(2, job.Total);
+        var first = Assert.IsType<AudienceMedalAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.Equal("43", first.Uid);
+        await collection.ReadCredentialsAsync(worker.Id, worker.SecretHash, first.JobId, first.LeaseToken, default);
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, first.JobId, first.LeaseToken, new("Complete", []), default);
+        Assert.Null(await collection.ClaimAsync(other.Id, other.SecretHash, default));
+        await accounts.DeleteOneAsync(row => row.Id == account.Id);
+        await fixture.RestartAsync();
+        collection = fixture.App.Services.GetRequiredService<AudienceMedalCollectionService>();
+        var persisted = Assert.Single((await collection.StatusAsync(default)).Jobs);
+        Assert.Equal(job.Id, persisted.Id);
+        Assert.Equal(1, persisted.Processed);
+        var clock = fixture.Context.Collection<AudienceMedalClock>("audience_medal_clock");
+        await fixture.Context.Collection<BilibiliAccount>("bilibili_accounts").InsertOneAsync(account);
+        await clock.UpdateOneAsync(row => row.Id == "global", Builders<AudienceMedalClock>.Update
+            .Set(row => row.CooldownUntilUtc, DateTime.UnixEpoch).Set(row => row.LastRequestAtUtc, DateTime.UnixEpoch));
+        var interrupted = Assert.IsType<AudienceMedalAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.Equal("44", interrupted.Uid);
+        Assert.Null(await collection.ClaimAsync(other.Id, other.SecretHash, default));
+        await clock.UpdateOneAsync(row => row.Id == "global",
+            Builders<AudienceMedalClock>.Update.Set(row => row.LeaseUntilUtc, DateTime.UnixEpoch));
+        var resumed = Assert.IsType<AudienceMedalAssignment>(await collection.ClaimAsync(other.Id, other.SecretHash, default));
+        Assert.Equal(interrupted.Uid, resumed.Uid);
+        await Assert.ThrowsAsync<InfrastructureException>(() =>
+            collection.ReadCredentialsAsync(worker.Id, worker.SecretHash, job.Id, interrupted.LeaseToken, default));
+        await collection.ReadCredentialsAsync(other.Id, other.SecretHash, job.Id, resumed.LeaseToken, default);
+        await collection.CompleteAsync(other.Id, other.SecretHash, job.Id, resumed.LeaseToken, new("Hidden", []), default);
+        Assert.Equal(2, Assert.Single((await collection.StatusAsync(default)).Jobs).Processed);
+    }
+
+    private static async Task SeedAudienceAsync(HttpServerFixture fixture, string[] uids)
+    {
+        var now = DateTime.UtcNow.AddMinutes(-5);
+        var session = new BroadcastSession { StartedAtUtc = now, DirectoryPath = "medal-queue", RoomId = 42 };
+        await fixture.Context.Collection<BroadcastSession>("sessions").InsertOneAsync(session);
+        var directory = Path.Combine(fixture.StoragePath, session.DirectoryPath, "弹幕");
+        Directory.CreateDirectory(directory);
+        await File.WriteAllLinesAsync(Path.Combine(directory, "事件.jsonl"), uids.Select((uid, index) =>
+            JsonSerializer.Serialize(new RecordedEventEnvelope { EventId = uid, Sequence = index + 1, Kind = "Danmu",
+                UserId = uid, OffsetMs = index, ReceivedAtUtc = now.AddMilliseconds(index) }, JsonFiles.Options)));
+        await fixture.App.Services.GetRequiredService<AgentIdentityIndexer>().RefreshSessionAsync(session.Id, default);
+    }
+}

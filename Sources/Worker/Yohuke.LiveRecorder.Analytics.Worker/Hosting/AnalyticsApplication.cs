@@ -5,6 +5,7 @@ using Yohuke.LiveRecorder.Worker.Common.Storage;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using Yohuke.LiveRecorder.Analytics.Worker.Configuration;
+using Yohuke.LiveRecorder.Analytics.Worker.Execution;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
 using Yohuke.LiveRecorder.Transcoding.Worker.Configuration;
 using Yohuke.LiveRecorder.Transcoding.Worker.Transport;
@@ -79,7 +80,9 @@ internal static class AnalyticsApplication
         var logs = new WorkerLogBuffer();
         using var workspace = new AnalyticsWorkspace(WorkerContentFingerprint.Create(new { options.ApiBaseUrl, options.WorkerId }), log);
         using var transport = new AnalyticsExecutionTransport(options);
-        var analytics = new AnalyticsWorkerRuntime(log, logs, workspace, transport);
+        using var sampleTransport = new AudienceMedalWorkerTransport(options);
+        using var wall = new AudienceMedalWallReader();
+        var analytics = new AnalyticsWorkerRuntime(log, logs, workspace, transport, new(sampleTransport, wall));
         await new AnalyticsNodeRuntime(options, settings, analytics, workspace, logs, log).RunAsync(cancellationToken);
     }
 
