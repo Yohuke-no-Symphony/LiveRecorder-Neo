@@ -31,6 +31,7 @@ function waitingTurn(source: AgentTurn, input: AgentUserInput): AgentTurn
 }
 const button = defineComponent({props:{type:String, icon:String, disabled:Boolean, prependIcon:String}, setup:(props,{slots}) =>
   () => h('button',{type:props.type ?? 'button', disabled:props.disabled},slots.default?.())})
+const alert = defineComponent({setup:(_,{slots}) => () => h('div',{role:'alert'},[slots.default?.(), slots.append?.()])})
 const composer = defineComponent({
   props: {modelValue:String, label:String, sendLabel:String, canCancel:Boolean},
   emits:['update:modelValue','update:mentions','submit','cancel'],
@@ -44,8 +45,9 @@ const mounted: (() => void)[] = []
 function deferred<T>()
 {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(accept => { resolve = accept })
-  return {resolve,promise}
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((accept, fail) => { resolve = accept; reject = fail })
+  return {resolve,reject,promise}
 }
 function mockEditorGeometry(): void
 {
@@ -72,7 +74,7 @@ async function setup(phase = 'Completed', initial = '/agent/a', pendingHistory?:
   const pinia = createPinia()
   const auth = useAuthStore(pinia)
   auth.user = {id:'owner',email:'owner@test',displayName:'User',role:'User',status:'Active',permissions:['agent.use']}
-  const wrapper = mount(RouterView,{global:{plugins:[router,pinia,i18n],stubs:{VBtn:button,VIcon:true,VDialog:true,ConfirmDialog:true,AgentComposer:composer}}})
+  const wrapper = mount(RouterView,{global:{plugins:[router,pinia,i18n],stubs:{VBtn:button,VIcon:true,VDialog:true,VAlert:alert,ConfirmDialog:true,AgentComposer:composer}}})
   mounted.push(() => wrapper.unmount())
   await flushPromises()
   return {wrapper,state,events,router,auth,read}
@@ -81,6 +83,98 @@ afterEach(() => { mounted.splice(0).forEach(cleanup => cleanup()); vi.restoreAll
 
 describe('独立 Agent 对话工作台',() =>
 {
+  it('删除当前对话期间保留内容，忽略旧订阅的 404 和迟到的历史页', async () =>
+  {
+    const history = deferred<{items: AgentConversation[]}>()
+    const deletion = deferred<void>()
+    const stream = deferred<void>()
+    vi.spyOn(AgentAPI,'delete').mockReturnValue(deletion.promise)
+    const {wrapper,router} = await setup('Completed','/agent',history.promise)
+    const watch = vi.mocked(AgentAPI.watch).mockReturnValueOnce(stream.promise)
+    await router.push('/agent/a')
+    await flushPromises()
+    const dialog = wrapper.getComponent({name:'ConfirmDialog'})
+    await wrapper.get('[aria-label="删除对话 · a"]').trigger('click')
+    const signal = watch.mock.calls[0]![1]
+    expect(signal.aborted).toBe(false)
+    dialog.vm.$emit('confirm')
+    stream.reject(new ApiError(404,'旧对话已删除'))
+    await flushPromises()
+    expect(wrapper.get('.agent-top h1').text()).toBe('a')
+    expect(wrapper.find('.agent-main [role=alert]').exists()).toBe(false)
+    expect(signal.aborted).toBe(true)
+    deletion.resolve()
+    await flushPromises()
+    history.resolve({items:[chat('a'),chat('b')]})
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/agent')
+    expect(wrapper.findAll('.agent-history-row a').map(link => link.text())).toEqual(['b'])
+  })
+
+  it('删除失败时错误留在确认框，取消可恢复详情读取，再次删除可以成功', async () =>
+  {
+    const pending = deferred<AgentConversationSnapshot>()
+    const deletion = vi.spyOn(AgentAPI,'delete').mockRejectedValueOnce(new Error('删除失败')).mockResolvedValue(undefined)
+    const {wrapper,router,read} = await setup('Completed','/agent')
+    read.mockReturnValueOnce(pending.promise)
+    await router.push('/agent/a')
+    const dialog = wrapper.getComponent({name:'ConfirmDialog'})
+    await wrapper.get('[aria-label="删除对话 · a"]').trigger('click')
+    dialog.vm.$emit('confirm')
+    pending.reject(new ApiError(404,'旧详情读取失败'))
+    await flushPromises()
+    expect(dialog.props('error')).toBe('删除失败')
+    expect(wrapper.find('.agent-main [role=alert]').exists()).toBe(false)
+    expect(read.mock.calls[0]![2]?.aborted).toBe(true)
+    dialog.vm.$emit('update:modelValue', false)
+    await flushPromises()
+    expect(wrapper.get('.agent-top h1').text()).toBe('a')
+    expect(read).toHaveBeenCalledTimes(2)
+    await wrapper.get('[aria-label="删除对话 · a"]').trigger('click')
+    expect(dialog.props('error')).toBe('')
+    dialog.vm.$emit('confirm')
+    await flushPromises()
+    expect(deletion.mock.calls).toEqual([['a'],['a']])
+    expect(router.currentRoute.value.path).toBe('/agent')
+  })
+
+  it('删除侧栏的其他对话时继续接收当前对话的更新', async () =>
+  {
+    const deletion = deferred<void>()
+    vi.spyOn(AgentAPI,'delete').mockReturnValue(deletion.promise)
+    const {wrapper,router,events,state} = await setup()
+    await wrapper.get('[aria-label="删除对话 · b"]').trigger('click')
+    wrapper.getComponent({name:'ConfirmDialog'}).vm.$emit('confirm')
+    events[0]!({conversation:chat('a'),turns:[{...state,draft:'删除期间的新回复'}],artifacts:[]})
+    await flushPromises()
+    expect(wrapper.text()).toContain('删除期间的新回复')
+    deletion.resolve()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/agent/a')
+    expect(wrapper.findAll('.agent-history-row a').map(link => link.text())).toEqual(['a'])
+    expect(AgentAPI.watch).toHaveBeenCalledOnce()
+  })
+
+  it.each(['详情', '旧链接'])('%s加载失败后展示原错误，并能从提示中重试', async source =>
+  {
+    const {wrapper,router,read} = await setup('Completed','/agent')
+    const legacy = vi.spyOn(AgentAPI,'legacy').mockResolvedValue({conversationId:'a',turnId:'t1'})
+    const failing = source === '详情' ? read : legacy
+    const message = source + '暂时无法访问'
+    failing.mockRejectedValueOnce(new ApiError(404,message))
+    await router.push(source === '详情' ? '/agent/a' : '/agent?legacy=old')
+    await flushPromises()
+    const notice = wrapper.get('.agent-main [role=alert]')
+    expect(notice.text()).toContain(message)
+    const retry = notice.get('button')
+    expect(retry.text()).toBe('重试')
+    await retry.trigger('click')
+    await flushPromises()
+    expect(failing).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.agent-main [role=alert]').exists()).toBe(false)
+    expect(wrapper.get('.agent-top h1').text()).toBe('a')
+  })
+
   it('把录播时间和具体弹幕呈现为可打开的站内链接', () => {
     const timestamp = '/sessions/%E4%B8%AD%20a?at=0'
     const message = '/sessions/id?at=999&event=2000000000001&revision=2'
@@ -213,6 +307,46 @@ describe('独立 Agent 对话工作台',() =>
     expect(wrapper.find('.input-panel,[role=alert]').exists()).toBe(false)
   })
 
+  it('实时更新返回 404 时保留运行中的对话，读取最新内容后恢复订阅', async () =>
+  {
+    const {wrapper,router,read,state} = await setup('Running','/agent')
+    const stream = deferred<void>()
+    const watch = vi.mocked(AgentAPI.watch).mockReturnValueOnce(stream.promise)
+    await router.push('/agent/a')
+    await flushPromises()
+    vi.useFakeTimers()
+    const confirmation = deferred<AgentConversationSnapshot>()
+    read.mockReturnValueOnce(confirmation.promise)
+    stream.reject(new ApiError(404,'订阅暂不可用'))
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.agent-top h1').text()).toBe('a')
+    expect(wrapper.find('.agent-load-error').exists()).toBe(false)
+    confirmation.resolve({conversation:chat('a'),turns:[{...state,draft:'断线期间生成的内容'}],artifacts:[]})
+    await flushPromises()
+    expect(wrapper.text()).toContain('断线期间生成的内容')
+    expect(watch).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(watch).toHaveBeenCalledTimes(2)
+    expect(router.currentRoute.value.path).toBe('/agent/a')
+  })
+
+  it.each([403,404])('详情确认 %i 后停止重连，显示详情接口的错误', async status =>
+  {
+    const {wrapper,router,read} = await setup('Running','/agent')
+    const stream = deferred<void>()
+    const watch = vi.mocked(AgentAPI.watch).mockReturnValueOnce(stream.promise)
+    await router.push('/agent/a')
+    await flushPromises()
+    vi.useFakeTimers()
+    read.mockRejectedValueOnce(new ApiError(status,'对话已无法访问'))
+    stream.reject(new ApiError(404,'订阅暂不可用'))
+    await flushPromises()
+    expect(wrapper.get('.agent-load-error').text()).toContain('对话已无法访问')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(watch).toHaveBeenCalledTimes(1)
+  })
+
   it('首次订阅及重连都追踪仍在执行的提问回合，结束后移除追踪', async () =>
   {
     const {state,read,router} = await setup('Running')
@@ -290,7 +424,7 @@ describe('独立 Agent 对话工作台',() =>
     const check = () => {
       expect(wrapper.get('.agent-question').text()).toBe(queued.question)
       expect(wrapper.get('.agent-mention-badge').attributes('title')).toBe(queued.mentions![0]!.id)
-      expect(wrapper.find('.agent-welcome,.agent-fill').exists()).toBe(false)
+      expect(wrapper.find('.agent-welcome, .agent-fill, .agent-main [role=alert]').exists()).toBe(false)
       expect(wrapper.get('textarea').element).toBe(input)
     }
     check()

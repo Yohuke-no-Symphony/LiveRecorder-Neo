@@ -178,6 +178,18 @@ public static class AiProviderCatalogs
         return result;
     }
 
+    internal static bool AllowsNonThinkingRecovery(ServerSettings settings, AiSettings model)
+    {
+        if (model is not { Provider: "DeepSeek", ThinkingMode: "Default", ReasoningEffort: "Default" })
+        {
+            return false;
+        }
+        var catalog = settings.ModelProviders ?? FromLegacy(settings);
+        return catalog.AgentProviderIds.Contains(model.ProviderId) && catalog.Providers.Any(provider =>
+            provider.Id == model.ProviderId && provider.Preset == model.Provider &&
+            provider.Models.Any(entry => entry.Id == model.Model && entry.ReasoningEfforts.Contains("None")));
+    }
+
     private static void ValidateAssignment(AiProviderCatalog catalog, bool agent, bool enabled)
     {
         var id = agent ? catalog.AgentDefaultProviderId : catalog.AnalyticsProviderId;

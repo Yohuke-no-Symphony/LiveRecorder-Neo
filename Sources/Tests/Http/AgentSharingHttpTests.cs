@@ -189,15 +189,21 @@ public sealed class AgentSharingHttpTests
         var date = DateTime.UtcNow;
         var first = new AgentTurn { Id = "a", ConversationId = id, OwnerId = owner, Question = "第一问", State = "Completed", ScopeTracked = true,
             CreatedAtUtc = date, Draft = "答案", LegacyJson = """{"replies":[{"question":"分析 [[room:1]]？","reply":"是的"}],"displayNames":{"[[room:1]]":"月光"},"activities":[{"outputJson":"private-receipt"}]}""" };
-        var later = new AgentTurn { Id = "b", ConversationId = id, OwnerId = owner, Question = "第二问", State = "Completed", ScopeTracked = true,
+        var later = new AgentTurn { Id = "b", ConversationId = id, OwnerId = owner, Question = "第二问", State = "Running", ScopeTracked = true,
             CreatedAtUtc = date, Draft = "另一份分析", RequiredPermissions = [PermissionIds.VIEW_ANALYTICS] };
-        await site.Context.Collection<AgentTurn>("agent_turns").InsertManyAsync([first, later]);
+        var turns = site.Context.Collection<AgentTurn>("agent_turns");
+        await turns.InsertManyAsync([first, later]);
         var url = $"/api/agent/conversations/{id}";
+        Assert.Empty((await site.Admin.Client.GetFromJsonAsync<JsonArray>(url + "/share-links"))!);
         var firstRequest = new { throughTurnId = first.Id, clientId = "publish-first" };
         var earliest = await Json(site.Admin, HttpMethod.Post, url + "/share-links", firstRequest);
         var retried = await PublishAsync(site.Admin, url, first.Id, "publish-first");
         Assert.Equal(earliest["id"]!.ToString(), retried["id"]!.ToString());
         Assert.Equal(earliest["token"]!.ToString(), retried["token"]!.ToString());
+        using var inProgress = await site.Admin.SendAsync(HttpMethod.Post, url + "/share-links",
+            new { throughTurnId = later.Id, clientId = "publish-both", allowUnprivilegedView = true });
+        Assert.Equal(HttpStatusCode.Conflict, inProgress.StatusCode);
+        await turns.UpdateOneAsync(t => t.Id == later.Id, Builders<AgentTurn>.Update.Set(t => t.State, "Completed"));
         var expanded = await PublishAsync(site.Admin, url, later.Id, "publish-both", true);
         Assert.NotEqual(earliest["token"]!.ToString(), expanded["token"]!.ToString());
         var links = await site.Admin.Client.GetFromJsonAsync<JsonArray>(url + "/share-links");

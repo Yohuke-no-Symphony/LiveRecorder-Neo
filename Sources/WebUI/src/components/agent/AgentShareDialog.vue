@@ -1,10 +1,13 @@
 <template>
   <ContentCard :title="t('agentChat.share')">
     <form :id="formId" class="form-stack" @submit.prevent="publish">
-      <v-select v-model="through" :items="eligible" item-title="question" item-value="id" :label="t('agentChat.shareThrough')"
-        :disabled="busy" hide-details/>
-      <v-checkbox v-model="allowUnprivilegedView" :label="t('agentChat.allowUnprivilegedView')" :disabled="busy"
-                  :hint="t('agentChat.unprivilegedViewHint')" persistent-hint/>
+      <template v-if="eligible.length">
+        <v-select v-model="through" :items="eligible" item-title="question" item-value="id" :label="t('agentChat.shareThrough')"
+                  :disabled="busy" hide-details/>
+        <v-checkbox v-model="allowUnprivilegedView" :label="t('agentChat.allowUnprivilegedView')" :disabled="busy"
+                    :hint="t('agentChat.unprivilegedViewHint')" persistent-hint/>
+      </template>
+      <p v-else class="text-body-2 muted" role="status">{{ t('agentChat.shareWaitForTurn') }}</p>
       <v-alert v-if="error" type="error" density="compact">{{ error }}</v-alert>
     </form>
     <ContentLoadError v-if="loadError" :message="loadError" @retry="loadLinks"/>
@@ -48,8 +51,11 @@ const emit = defineEmits<{close: []; busy: [value: boolean]}>()
 const {t} = useI18n()
 const router = useRouter()
 const formId = useId()
-const eligible = computed(() => props.turns.filter(turn => !agentTurnActive(turn.state)).reverse())
-const through = ref(eligible.value[0]?.id)
+const eligible = computed(() => {
+  const firstActive = props.turns.findIndex(turn => agentTurnActive(turn.state))
+  return props.turns.slice(0, firstActive < 0 ? undefined : firstActive).reverse()
+})
+const through = ref<string>()
 const allowUnprivilegedView = ref(false)
 const links = ref<AgentShareLink[]>([])
 const {busy, error, run} = useAction()
@@ -57,6 +63,9 @@ const loading = ref(false), loadError = ref(''), notice = ref('')
 const controller = new AbortController()
 let clientId: string | undefined
 
+watch(eligible, turns => {
+  if (!turns.some(turn => turn.id === through.value)) { through.value = turns[0]?.id }
+}, {immediate:true, flush:'sync'})
 watch(busy, value => emit('busy', value), {flush:'sync'})
 watch([through, allowUnprivilegedView], () => { clientId = undefined }, {flush:'sync'})
 onMounted(loadLinks)

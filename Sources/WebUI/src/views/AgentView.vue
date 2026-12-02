@@ -28,12 +28,16 @@
                  :aria-label="t('agentChat.history')" @click="historyOpen = true"/>
           <h1><v-icon v-if="conversation" icon="mdi-chat-outline" size="19"/>{{ conversation?.title }}</h1>
           <v-btn v-if="conversation" icon="mdi-pencil-outline" size="small" variant="text" :aria-label="t('agentChat.rename')" :title="t('agentChat.rename')" :disabled="busy" @click="startRename(conversation)"/>
-          <v-btn v-if="conversation && turns.some(t => !agentTurnActive(t.state))" icon="mdi-share-variant-outline" size="small" variant="text" :aria-label="t('agentChat.share')" :title="t('agentChat.share')" @click="shareDialog = true"/>
+          <v-btn v-if="conversation" type="button" icon="mdi-export-variant" size="small" variant="text"
+                 :aria-label="t('agentChat.share')" :title="t('agentChat.share')" aria-haspopup="dialog" :aria-expanded="shareDialog" @click="shareDialog = true"/>
           <v-btn v-if="conversation?.parentId" :to="chatRoute(conversation.parentId)" icon="mdi-source-branch" size="small" variant="text" :aria-label="t('agentChat.openParent')" :title="t('agentChat.openParent')"/>
           <v-btn v-if="artifacts.length" icon="mdi-folder-outline" size="small" variant="text" :aria-label="t('agentChat.files')" :title="t('agentChat.files')" :aria-expanded="filesOpen" @click="openFile()"/>
         </header>
         <ContentLoading v-if="loading || resolving" class="agent-fill"/>
-        <ContentLoadError v-else-if="error && !conversation || legacyError" class="agent-fill" :message="legacyError || error" @retry="retryLoad"/>
+        <div v-else-if="(error && !conversation) || legacyError" class="agent-load-error">
+          <ContentLoadError class="agent-load-alert" density="compact" variant="flat" color="surface" icon="mdi-alert-circle-outline"
+                            :icon-size="20" :message="legacyError || error" @retry="retryLoad"/>
+        </div>
         <template v-else>
           <div ref="log" class="agent-log" :class="{'is-empty':!turns.length && !firstSend}">
             <div v-if="turns.length || firstSend" class="agent-page">
@@ -94,7 +98,7 @@
       </ContentCard>
     </v-dialog>
     <ConfirmDialog v-model="confirmOpen" :title="t('agentChat.remove')" :message="t('agentChat.confirmDelete', {title:chatTitle(deleteTarget)})"
-                   :action-label="t('agentChat.remove')" :busy="busy" :error="actionError" danger @confirm="removeChat"/>
+                   :action-label="t('agentChat.remove')" :busy="busy" :error="deleteError" danger @confirm="removeChat"/>
   </section>
 </template>
 
@@ -128,8 +132,9 @@ const route = useRoute()
 const auth = useAuthStore()
 const owner = computed(() => auth.canUseAgent ? auth.user?.id : undefined)
 const id = computed(() => typeof route.params.conversationId === 'string' ? route.params.conversationId || undefined : undefined)
+const deletingId = ref<string>()
 const {conversations, conversation, turns, artifacts, active, error, historyError, loading, historyBusy, loadingOlder, nextBefore,
-  nextHistory, reconnecting, remember, load, loadHistory, openCreated, acceptTurn} = useAgentConversation(owner, id)
+  nextHistory, reconnecting, remember, forget, load, loadHistory, openCreated, acceptTurn} = useAgentConversation(owner, id, deletingId)
 const pendingInput = computed(() => {
   const turn = active.value
   if (turn?.state !== 'AwaitingUserInput' || turn.sharedCopy) { return }
@@ -151,7 +156,18 @@ function updatePreset(value: AgentConversation): void {
 const firstSend = shallowRef<{text: string; mentions: AgentMention[]; draft: Draft; origin: string; destination?: string}>()
 const busy = computed(() => actionBusy.value || !!firstSend.value)
 const deleteTarget = ref<AgentConversation>()
-const confirmOpen = computed({get:() => !!deleteTarget.value, set:(open: boolean) => { if (!open) { deleteTarget.value = undefined } }})
+const deleteError = ref('')
+const confirmOpen = computed({
+  get: () => !!deleteTarget.value,
+  set: (open: boolean) => {
+    if (!open)
+    {
+      deleteTarget.value = undefined
+      deleteError.value = ''
+      deletingId.value = undefined
+    }
+  },
+})
 const historyOpen = ref(false)
 const filesOpen = ref(false)
 const selectedFile = ref<AgentArtifact>()
@@ -243,7 +259,8 @@ watch(owner, () =>
   newPresetId.value = undefined
   presetBusy.value = false
   shareDialog.value = shareBusy.value = false
-  renameTarget.value = deleteTarget.value = undefined
+  renameTarget.value = undefined
+  confirmOpen.value = false
   drafts.clear()
   actionBusy.value = false
   actionError.value = ''
@@ -348,15 +365,15 @@ async function older(): Promise<void>
   await nextTick()
   if (area.isConnected) { area.scrollTop = position + area.scrollHeight - previous }
 }
-async function act(operation: (valid: () => boolean) => Promise<void>): Promise<void>
+async function act(operation: (valid: () => boolean) => Promise<void>, feedback = actionError): Promise<void>
 {
   if (busy.value || !owner.value) { return }
-  const account = owner.value
+  const revision = accountRevision
   actionBusy.value = true
-  actionError.value = ''
-  const valid = () => mounted && owner.value === account
+  feedback.value = ''
+  const valid = () => mounted && revision === accountRevision
   try { await operation(valid) }
-  catch (reason) { if (valid()) { actionError.value = message(reason) } }
+  catch (reason) { if (valid()) { feedback.value = message(reason) } }
   finally { if (valid()) { actionBusy.value = false } }
 }
 async function sendFirst(value: Draft, clientId: string, mentions: AgentMention[], choice: [AgentModelSelection] | []): Promise<void>
@@ -501,13 +518,15 @@ function removeChat(): void
   if (!item) { return }
   void act(async valid =>
   {
+    deletingId.value = item.id
     await AgentAPI.delete(item.id)
     if (!valid()) { return }
-    drafts.delete(item.id)
-    conversations.value = conversations.value.filter(chat => chat.id !== item.id)
     if (id.value === item.id) { await router.replace(chatRoute()) }
-    deleteTarget.value = undefined
-  })
+    if (!valid()) { return }
+    drafts.delete(item.id)
+    forget(item.id)
+    confirmOpen.value = false
+  }, deleteError)
 }
 </script>
 
@@ -542,6 +561,11 @@ function removeChat(): void
 .agent-page { display: grid; gap: 34px; padding-block: 18px 26px; }
 .agent-compose { flex: none; display: grid; gap: 6px; padding-block: 4px max(12px,env(safe-area-inset-bottom)); }
 .agent-fill { flex: 1; }
+.agent-load-error { display: flex; flex: 1; min-height: 0; overflow: auto; padding: var(--ui-card-padding); }
+.agent-load-alert { flex: none; max-width: min(100%, 36rem); margin: auto; border: var(--agent-border); overflow-wrap: anywhere; }
+.agent-load-alert :deep(.v-alert__content) { max-block-size: min(14rem, 45dvh); overflow-y: auto; }
+.agent-load-alert :deep(.v-alert__prepend) { align-self: center; color: rgb(var(--v-theme-error)); }
+.agent-load-alert :deep(.v-alert__append) { align-self: center; }
 .agent-log.is-empty { display: grid; place-items: center; text-align: center; }
 .agent-welcome { display: grid; justify-items: center; gap: 14px; padding: 18px; }
 .agent-welcome .v-icon { font-size: 2.4rem; color: rgba(var(--v-theme-on-surface),.38); }
@@ -552,5 +576,10 @@ function removeChat(): void
 @container (max-width: 680px) {
   .agent-mobile { display: inline-flex; }
   .agent-top { min-height: 38px; padding: 2px 8px; }
+}
+@container (max-width: 360px) {
+  .agent-load-alert { grid-template-areas: "prepend content" ". append"; grid-template-columns: auto minmax(0, 1fr); row-gap: 4px; }
+  .agent-load-alert :deep(.v-alert__prepend) { align-self: start; }
+  .agent-load-alert :deep(.v-alert__append) { justify-self: end; }
 }
 </style>

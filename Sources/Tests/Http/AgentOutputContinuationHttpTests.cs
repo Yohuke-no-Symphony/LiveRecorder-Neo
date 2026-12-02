@@ -17,7 +17,12 @@ public sealed class AgentOutputContinuationHttpTests
     [InlineData("stream", 2, 0, "Completed", "第一段，第二段。")]
     [InlineData("near", 2, 1, "Completed", "第一段，第二段。")]
     [InlineData("thinking", 2, 0, "Completed", "第二段。")]
-    [InlineData("tools", 5, 1, "Completed", "第二段。")]
+    [InlineData("tools", 7, 2, "Completed", "第二段。")]
+    [InlineData("replayedTools", 8, 2, "Interrupted", "")]
+    [InlineData("deepseekDefault", 4, 1, "Completed", "第二段。")]
+    [InlineData("deepseekJson", 4, 1, "Completed", "第二段。")]
+    [InlineData("deepseekExplicit", 4, 1, "Interrupted", "")]
+    [InlineData("deepseekRestricted", 4, 1, "Interrupted", "")]
     [InlineData("stalled", 4, 1, "Interrupted", "")]
     [InlineData("limited", 1, 0, "Interrupted", "第一段，")]
     public async Task ContinuesWithinTheSameTurnAndRespectsRequestLimits(string scenario, int expectedRequests, int expectedCompactions, string state, string answer)
@@ -28,15 +33,24 @@ public sealed class AgentOutputContinuationHttpTests
         var requests = new List<JsonObject>();
         var toolCalls = new List<string>();
         var progress = new List<JsonObject>();
+        var deepSeek = scenario.StartsWith("deepseek", StringComparison.Ordinal);
         provider.MapPost("/chat/completions", async (HttpContext http) =>
         {
             var body = (await http.Request.ReadFromJsonAsync<JsonObject>())!;
             requests.Add(body);
             var round = requests.Count;
             var tools = scenario == "tools";
-            var cutTools = tools && round is 2 or 3;
-            var completeTools = tools && round is 1 or 4;
-            var truncated = cutTools || scenario == "stalled" || !tools && round == 1;
+            var cutTools = tools && round is 2 or 3 or 5 or 6;
+            var truncated = scenario switch
+            {
+                "tools" => cutTools,
+                "replayedTools" => round % 2 == 0,
+                "stalled" => true,
+                _ when deepSeek => body["thinking"]?["type"]?.ToString() != "disabled",
+                _ => round == 1
+            };
+            var completeTools = (tools && round is 1 or 4) || (scenario == "replayedTools" && !truncated) ||
+                (deepSeek && !truncated && round == 3);
             var text = truncated ? scenario is "json" or "stream" or "near" or "limited" ? "第一段，" : "" : completeTools ? "" : "第二段。";
             var message = new JsonObject { ["role"] = "assistant", ["content"] = text };
             if (truncated && text.Length == 0)
@@ -46,14 +60,14 @@ public sealed class AgentOutputContinuationHttpTests
             if (completeTools || cutTools)
             {
                 var calls = new JsonArray(Call("read_metric", "one" + round, "{}", 0));
-                if (round != 1)
+                if (tools && round != 1)
                 {
                     calls.Add(Call("read_room", "two" + round, cutTools ? "{\"page\":" : "{\"page\":1}", 1));
                 }
                 message["tool_calls"] = calls;
             }
             var finish = truncated ? "length" : completeTools ? "tool_calls" : "stop";
-            if (scenario is "stream" or "tools")
+            if (scenario is "stream" or "tools" or "deepseekDefault")
             {
                 http.Response.ContentType = "text/event-stream";
                 var data = new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["delta"] = message, ["finish_reason"] = finish }) };
@@ -65,7 +79,7 @@ public sealed class AgentOutputContinuationHttpTests
             }
         });
         await provider.StartAsync();
-        var history = scenario is "stalled" or "near" ? new JsonArray(new JsonObject { ["question"] = "旧问题", ["answer"] = scenario == "near" ? new string('A', 180_000) : "旧回答",
+        var history = deepSeek || scenario is "stalled" or "near" ? new JsonArray(new JsonObject { ["question"] = "旧问题", ["answer"] = scenario == "near" ? new string('A', 180_000) : "旧回答",
             ["operatorUpdates"] = new JsonArray("保留口径") }) : new JsonArray();
         if (scenario == "near")
         {
@@ -77,8 +91,11 @@ public sealed class AgentOutputContinuationHttpTests
         var input = new
         {
             systemPrompt = frozenPrompt,
-            settings = new AiSettings { Model = "mock", Provider = "Custom", BaseUrl = provider.Urls.Single(),
-                MaxOutputTokens = 256, ContextWindowTokens = scenario == "near" ? 65_536 : 0, MaxModelRequests = scenario == "limited" ? 1 : 0 }, apiKey = "",
+            allowNonThinkingRecovery = deepSeek && scenario != "deepseekRestricted",
+            settings = new AiSettings { Model = "mock", Provider = deepSeek ? "DeepSeek" : "Custom", BaseUrl = provider.Urls.Single(),
+                ReasoningEffort = scenario == "deepseekExplicit" ? "High" : "Default",
+                MaxOutputTokens = 256, ContextWindowTokens = scenario == "near" ? 65_536 : 0,
+                MaxModelRequests = scenario switch { "limited" => 1, "replayedTools" => 9, _ => 0 } }, apiKey = "",
             tools = new[] { "read_metric", "read_room" }.Select(n => new { type = "function", function = new { name = n,
                 parameters = new { type = "object" } } }).ToArray(), question = "检查数据", asOfUtc = DateTime.UtcNow, timeZone = "Asia/Shanghai", history
         };
@@ -137,9 +154,27 @@ public sealed class AgentOutputContinuationHttpTests
                 Assert.Equal("read_metric", prompt["earlierTools"]![0]!["tool"]!.ToString());
                 Assert.Equal("最新口径", prompt["operatorUpdates"]![0]!.ToString());
             }
+            if (scenario is "deepseekDefault" or "deepseekJson")
+            {
+                Assert.All(requests.Take(2), body => Assert.Null(body["thinking"]));
+                Assert.All(requests.Skip(2), body => Assert.Equal("disabled", body["thinking"]!["type"]!.ToString()));
+                Assert.Equal("read_metric", Assert.Single(toolCalls));
+            }
+            if (scenario == "replayedTools")
+            {
+                Assert.Equal("read_metric", Assert.Single(toolCalls));
+            }
+            if (scenario == "deepseekExplicit")
+            {
+                Assert.All(requests, body => Assert.Equal("high", body["reasoning_effort"]!.ToString()));
+            }
+            if (scenario == "deepseekRestricted")
+            {
+                Assert.All(requests, body => Assert.Null(body["thinking"]));
+            }
             if (state == "Interrupted")
             {
-                Assert.Equal("AI_OUTPUT_LIMIT_REACHED", progress.Last()["error"]!.ToString());
+                Assert.Equal(scenario == "limited" ? "AI_CALL_LIMIT_REACHED" : "AI_OUTPUT_LIMIT_REACHED", progress.Last()["error"]!.ToString());
             }
         }
         finally

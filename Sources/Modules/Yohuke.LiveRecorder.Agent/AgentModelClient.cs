@@ -9,9 +9,16 @@ namespace Yohuke.LiveRecorder.Agent;
 
 internal sealed class AgentModelClient(HttpClient http, AiSettings settings, string key)
 {
-    internal async Task<JsonObject> CompleteAsync(JsonArray messages, JsonArray tools, Func<string, Task> append, CancellationToken ct, Action<int?, int?>? onUsage = null)
+    internal async Task<JsonObject> CompleteAsync(JsonArray messages, JsonArray tools, Func<string, Task> append, CancellationToken ct,
+        Action<int?, int?>? onUsage = null, bool disableDefaultThinking = false)
     {
-        var payload = AiChatCompletionProtocol.CreatePayload(settings, messages, settings.MaxOutputTokens, true);
+        var requestSettings = settings;
+        if (disableDefaultThinking && settings is { Provider: "DeepSeek", ThinkingMode: "Default", ReasoningEffort: "Default" })
+        {
+            requestSettings = settings.Copy();
+            requestSettings.ThinkingMode = "Disabled";
+        }
+        var payload = AiChatCompletionProtocol.CreatePayload(requestSettings, messages, requestSettings.MaxOutputTokens, true);
         if (onUsage is not null)
         {
             payload["stream_options"] = new JsonObject { ["include_usage"] = true };
@@ -71,7 +78,8 @@ internal sealed class AgentModelClient(HttpClient http, AiSettings settings, str
             }
             if (reason == "length")
             {
-                throw new AgentOutputLimitException(message?["tool_calls"] is JsonArray { Count: > 0 });
+                throw new AgentOutputLimitException(message?["tool_calls"] is JsonArray { Count: > 0 },
+                    message?["reasoning_content"]?.ToString() is { Length: > 0 });
             }
             message!["content"] = text;
             ValidateCalls(message["tool_calls"]);
@@ -170,7 +178,7 @@ internal sealed class AgentModelClient(HttpClient http, AiSettings settings, str
         onUsage?.Invoke(promptUsage, completionUsage);
         if (finish == "length")
         {
-            throw new AgentOutputLimitException(calls.Count > 0);
+            throw new AgentOutputLimitException(calls.Count > 0, reasoning.Length > 0);
         }
         if (finish is not ("stop" or "tool_calls"))
         {

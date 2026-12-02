@@ -2,6 +2,7 @@ import type {MessageSchema} from '../types'
 
 export const agentChatZh = {
   resetEffort: '恢复默认思考强度', share: '分享会话', shareThrough: '分享到哪一轮',
+  shareWaitForTurn: '首轮对话结束后即可创建分享链接。',
   allowUnprivilegedView: '允许无权限账号查看', privilegedViewOnly: '仅具备所需权限的账号可查看',
   unprivilegedViewHint: '开启后，持有链接的已登录账号可以阅读会话并下载附件。加入自己的记录需要 Agent 和相关数据的访问权限。',
   linkThrough: '分享至「{question}」', linkCreated: '已创建分享链接', revoked: '已撤销分享', joinShare: '加入我的 Agent 记录',
@@ -78,6 +79,7 @@ export const agentChatZh = {
 }
 export const agentChatEn: MessageSchema<typeof agentChatZh> = {
   resetEffort: 'Reset reasoning effort', share: 'Share chat', shareThrough: 'Include through turn',
+  shareWaitForTurn: 'You can create a share link once the first turn ends.',
   allowUnprivilegedView: 'Allow accounts without the required permissions to view', privilegedViewOnly: 'Only accounts with the required permissions can view',
   unprivilegedViewHint: 'When enabled, signed-in accounts with the link can read the chat and download its attachments. Adding the chat to their history requires access to the Agent and the relevant data.',
   linkThrough: 'Through “{question}”', linkCreated: 'Share link created', revoked: 'Sharing revoked', joinShare: 'Add to my Agent history',
@@ -155,6 +157,7 @@ export const agentChatEn: MessageSchema<typeof agentChatZh> = {
 export const agentChatJa: MessageSchema<typeof agentChatZh> = {
   resetEffort: '推論強度を既定値に戻す',
   share: '会話を共有', shareThrough: '共有する範囲',
+  shareWaitForTurn: '最初の応答が終わると共有リンクを作成できます。',
   allowUnprivilegedView: '必要な権限を持たないアカウントにも閲覧を許可', privilegedViewOnly: '必要な権限を持つアカウントのみ閲覧可能',
   unprivilegedViewHint: '有効にすると、ログイン済みのアカウントはリンクから会話を閲覧し、添付ファイルをダウンロードできます。自分の履歴への追加には Agent と関連データへのアクセス権限が必要です。',
   linkThrough: '「{question}」まで', linkCreated: '共有リンクを作成しました', revoked: '共有を解除しました', joinShare: '自分の Agent 履歴に追加',

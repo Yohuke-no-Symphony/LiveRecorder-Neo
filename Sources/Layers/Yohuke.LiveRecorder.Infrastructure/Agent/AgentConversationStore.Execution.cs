@@ -257,6 +257,7 @@ public sealed partial class AgentConversationStore
             }),
             systemPrompt = turn.SystemPromptSnapshot ?? AgentSystemPrompt.DEFAULT,
             settings = AiSettingsSecrets.Redact(model),
+            allowNonThinkingRecovery = AiProviderCatalogs.AllowsNonThinkingRecovery(config, model),
             apiKey = string.IsNullOrEmpty(model.ApiKey) ? "" : protector.Unprotect(model.ApiKey),
             tools = definitions
         };

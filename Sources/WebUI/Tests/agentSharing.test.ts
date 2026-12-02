@@ -3,7 +3,7 @@ import {afterEach, describe, expect, it, vi} from 'vitest'
 import {flushPromises, mount, type VueWrapper} from '@vue/test-utils'
 import {defineComponent, h, type PropType} from 'vue'
 import {createPinia} from 'pinia'
-import {createMemoryHistory, createRouter, RouterView} from 'vue-router'
+import {createMemoryHistory, createRouter, RouterLink, RouterView, type RouteLocationRaw} from 'vue-router'
 import {AgentAPI} from '../src/apis/AgentAPI'
 import {ApiError} from '../src/apis/APIBase'
 import * as shareLinks from '../src/utilities/shareLinks'
@@ -20,8 +20,11 @@ afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); vi.us
 const card = defineComponent({setup:(_, {slots}) => () => h('section',slots.default?.())})
 const dialog = defineComponent({props:{modelValue:Boolean},setup:(props,{slots}) => () =>
   props.modelValue ? h('section',{role:'dialog'},slots.default?.()) : null})
-const button = defineComponent({props:{type:String,disabled:Boolean,loading:Boolean},setup:(props,{slots}) => () =>
-  h('button',{type:props.type ?? 'button',disabled:props.disabled || props.loading},slots.default?.())})
+const button = defineComponent({
+  props:{type:String,disabled:Boolean,loading:Boolean,to:[String,Object] as PropType<RouteLocationRaw>},
+  setup:(props,{slots}) => () => props.to ? h(RouterLink,{to:props.to},slots.default) :
+    h('button',{type:props.type ?? 'button',disabled:props.disabled || props.loading},slots.default?.()),
+})
 const field = defineComponent({props:{modelValue:String,label:String,disabled:Boolean},emits:['update:modelValue'],setup:(props,{emit}) => () =>
   h('input',{value:props.modelValue,'aria-label':props.label,disabled:props.disabled,onInput:(e:Event) => emit('update:modelValue',(e.target as HTMLInputElement).value)})})
 const selector = defineComponent({
@@ -199,7 +202,7 @@ describe('Agent 链接分享与快照', () => {
   })
 })
 
-async function openHistory()
+async function openHistory(turns?: AgentTurn[], parentId?: string)
 {
   const records = [chat('a'),chat('b'),{...chat('hidden'),title:'',accessRestricted:true}]
   vi.spyOn(AgentAPI,'list').mockResolvedValue({items:records})
@@ -207,19 +210,82 @@ async function openHistory()
     providers:[{id:'p1',name:'甲',defaultModel:'old',models:[{id:'old',reasoningEfforts:['Default','Low']}]},
       {id:'p2',name:'乙',defaultModel:'new',models:[{id:'new',reasoningEfforts:['Default','High']}]}]})
   const original = {...turn('previous'),providerId:'p1',model:'old',reasoningEffort:'Low'}
-  vi.spyOn(AgentAPI,'read').mockResolvedValue({conversation:chat('a'),turns:[original],artifacts:[]})
-  vi.spyOn(AgentAPI,'watch').mockImplementation((_,signal) => new Promise(resolve => signal.addEventListener('abort',() => resolve(),{once:true})))
-  const router = createRouter({history:createMemoryHistory(),routes:[{path:'/agent/:conversationId?',name:'agent-chat',component:AgentView}]})
+  const conversation = {...chat('a'),parentId}
+  vi.spyOn(AgentAPI,'read').mockResolvedValue({conversation,turns:turns ?? [original],artifacts:[]})
+  const stream = vi.spyOn(AgentAPI,'watch').mockImplementation((_,signal) => new Promise(resolve => signal.addEventListener('abort',() => resolve(),{once:true})))
+  const router = createRouter({history:createMemoryHistory(),routes:[
+    {path:'/agent/:conversationId?',name:'agent-chat',component:AgentView},
+    {path:'/shares/agent/:token',name:'shared-agent',component:AgentShareView},
+  ]})
   await router.push('/agent/a')
   const pinia = createPinia()
   useAuthStore(pinia).user = {id:'owner',email:'owner@example.test',displayName:'所有者',role:'User',status:'Active',permissions:['agent.use']}
   const wrapper = mount(RouterView,{global:{...globals,plugins:[router,pinia,i18n]}})
   mounted.push(wrapper)
   await flushPromises()
-  return {wrapper,original}
+  return {wrapper,original,router,conversation,stream}
 }
 
 describe('已有 Agent 会话', () => {
+  it('首轮生成时能从页头打开分享、管理已有链接，首轮结束后自动允许创建', async () => {
+    vi.spyOn(AgentAPI,'managedShares').mockResolvedValue([shareLink('saved','t1')])
+    const revoke = vi.spyOn(AgentAPI,'revokeShare').mockResolvedValue(undefined)
+    const publish = vi.spyOn(AgentAPI,'publishShare').mockResolvedValue(shareLink('new','t1'))
+    const {wrapper,router,conversation,stream} = await openHistory([turn('t1','Running')],'parent')
+    expect(wrapper.get('.agent-top a[aria-label="打开原对话"]').attributes('href')).toBe('/agent/parent')
+    const trigger = wrapper.get('.agent-top button[aria-haspopup="dialog"]')
+    expect(trigger.text()).toBe('')
+    expect(trigger.attributes('aria-label')).toBe('分享会话')
+    expect(trigger.attributes('title')).toBe('分享会话')
+    expect(trigger.attributes('type')).toBe('button')
+    await trigger.trigger('click')
+    await flushPromises()
+    const modal = wrapper.get('[role=dialog][aria-label="分享会话"]')
+    expect(router.currentRoute.value.fullPath).toBe('/agent/a')
+    expect(modal.get('[role=status]').text()).toContain('首轮')
+    expect(action(wrapper,'创建分享链接').element.disabled).toBe(true)
+    await modal.get('form').trigger('submit')
+    expect(publish).not.toHaveBeenCalled()
+    expect(modal.get('.share-links li input').element).toHaveProperty('value', new URL('/shares/agent/token-saved', window.location.origin).href)
+    await action(wrapper,'撤销分享').trigger('click')
+    await flushPromises()
+    expect(revoke).toHaveBeenCalledWith('a','saved')
+    const [, signal, snapshot] = stream.mock.calls[0]!
+    expect(signal.aborted).toBe(false)
+    snapshot({conversation,turns:[{...turn('t1'),draft:'首轮已写完'}],artifacts:[]})
+    await flushPromises()
+    expect(wrapper.get('.agent-main').text()).toContain('首轮已写完')
+    expect(modal.get<HTMLSelectElement>('select').element.value).toBe('t1')
+    expect(action(wrapper,'创建分享链接').element.disabled).toBe(false)
+    await modal.get('form').trigger('submit')
+    await flushPromises()
+    expect(publish).toHaveBeenCalledExactlyOnceWith('a','t1',false,expect.any(String))
+    expect(router.currentRoute.value.fullPath).toBe('/agent/a')
+  })
+
+  it('点击已有回合的分享入口保留路由与截止选择，截止前出现活动回合时重新选取', async () => {
+    vi.spyOn(AgentAPI,'managedShares').mockRejectedValue(new ApiError(404,'分享链接暂时无法读取'))
+    const {wrapper,router,conversation,stream} = await openHistory([turn('t1'),turn('t2'),turn('t3','Running')])
+    await wrapper.get('.agent-top button[aria-haspopup="dialog"]').trigger('click')
+    await flushPromises()
+    const modal = wrapper.get('[role=dialog][aria-label="分享会话"]')
+    expect(modal.text()).toContain('分享链接暂时无法读取')
+    expect(wrapper.get('.agent-main').text()).not.toContain('分享链接暂时无法读取')
+    const through = modal.get<HTMLSelectElement>('select')
+    expect(through.element.value).toBe('t2')
+    await through.setValue('t1')
+    const snapshot = stream.mock.calls[0]![2]
+    snapshot({conversation,turns:[turn('t3')],artifacts:[]})
+    await flushPromises()
+    expect(through.element.value).toBe('t1')
+    await through.setValue('t3')
+    snapshot({conversation,turns:[turn('t2','AwaitingUserInput')],artifacts:[]})
+    await flushPromises()
+    expect(through.element.value).toBe('t1')
+    expect(through.findAll('option').map(option => option.element.value)).toEqual(['','t1'])
+    expect(router.currentRoute.value.fullPath).toBe('/agent/a')
+  })
+
   it('历史列表与页头均能改名，取消保留原名，受限会话无改名按钮', async () => {
     const rename = vi.spyOn(AgentAPI,'rename').mockImplementation(async (id,title) => ({...chat(id),title,updatedAtUtc:'2026-12-03'}))
     const {wrapper} = await openHistory()

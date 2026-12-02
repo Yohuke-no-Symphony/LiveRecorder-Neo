@@ -59,6 +59,7 @@ public static class AgentJobRunner
         var systemPrompt = input["systemPrompt"]?.GetValue<string>() ?? AgentSystemPrompt.DEFAULT;
         var model = input["settings"]!.Deserialize<AiSettings>(Json)!;
         var client = new AgentModelClient(Provider, model, input["apiKey"]?.ToString() ?? "");
+        var allowNonThinkingRecovery = input["allowNonThinkingRecovery"]?.GetValue<bool>() == true;
         var tools = input["tools"]!.DeepClone().AsArray();
         foreach (var local in AgentWorkspace.Tools())
         {
@@ -96,9 +97,9 @@ public static class AgentJobRunner
                 state["messages"]!.AsArray().Add(new JsonObject { ["role"] = "user", ["content"] = "Continue from the saved partial response." });
             }
         }
+        state.Remove("outputContinuations");
         if (state["generation"]?.GetValue<int>() != generation)
         {
-            state.Remove("outputContinuations");
             state.Remove("lengthStreak");
         }
         state["generation"] = generation;
@@ -235,6 +236,7 @@ public static class AgentJobRunner
                         }
                         if (receipt["state"]?.ToString() == "Completed")
                         {
+                            state.Remove("lengthStreak");
                             var reference = new JsonObject { ["alreadyCompleted"] = true, ["previousCall"] = callKey };
                             if (value is JsonObject result && result["cacheFile"] is JsonValue file)
                             {
@@ -267,6 +269,11 @@ public static class AgentJobRunner
             {
                 return;
             }
+            var round = (state["round"]?.GetValue<int>() ?? 0) + 1;
+            if (model.MaxModelRequests > 0 && round > model.MaxModelRequests)
+            {
+                throw new InvalidDataException("AI_CALL_LIMIT_REACHED");
+            }
             var guidance = progress["guidance"]?.AsArray() ?? [];
             var requestMessages = new JsonArray(
                 new JsonObject { ["role"] = "system", ["content"] = systemPrompt },
@@ -293,31 +300,28 @@ public static class AgentJobRunner
             if (newGuidance)
             {
                 state.Remove("recoveringTools");
+                state.Remove("lengthStreak");
             }
+            var lengthStreak = state["lengthStreak"]?.GetValue<int>() ?? 0;
             var requestTools = recovery == "write" && !newGuidance ? new JsonArray() : tools;
             if (recovery is not null)
             {
                 AgentOutputContinuation.AppendInstructions(requestMessages, recovery, draft, model.MaxOutputTokens);
-                if ((state["outputContinuations"]?.GetValue<int>() ?? 0) > AgentOutputContinuation.MAX_CONTINUATIONS)
+                if (lengthStreak > AgentOutputContinuation.MAX_CONTINUATIONS)
                 {
                     throw new InvalidDataException("AI_OUTPUT_LIMIT_REACHED");
                 }
+            }
+            if (model.MaxToolCalls > 0 && (state["toolCount"]?.GetValue<int>() ?? 0) >= model.MaxToolCalls)
+            {
+                requestTools = new JsonArray();
+                requestMessages.Add(new JsonObject { ["role"] = "user", ["content"] = "Answer with the evidence already obtained." });
             }
             var cost = AiAnalysisPolicy.EstimateTokens(requestMessages.ToJsonString() + requestTools.ToJsonString());
             if (AiContextUsagePolicy.ShouldCompact(model, cost, true) && Compact(state))
             {
                 await Compressed();
                 continue;
-            }
-            var round = (state["round"]?.GetValue<int>() ?? 0) + 1;
-            if (model.MaxModelRequests > 0 && round > model.MaxModelRequests)
-            {
-                throw new InvalidDataException(recovery is null ? "AI_CALL_LIMIT_REACHED" : "AI_OUTPUT_LIMIT_REACHED");
-            }
-            if (model.MaxToolCalls > 0 && (state["toolCount"]?.GetValue<int>() ?? 0) >= model.MaxToolCalls)
-            {
-                requestTools = new JsonArray();
-                requestMessages.Add(new JsonObject { ["role"] = "user", ["content"] = "Answer with the evidence already obtained." });
             }
             state["guidanceCount"] = guidance.Count;
             state["round"] = round;
@@ -354,23 +358,25 @@ public static class AgentJobRunner
                         ["draft"] = draft
                     }, ct);
                     lastSent = DateTime.UtcNow;
-                }, ct);
+                }, ct, disableDefaultThinking: allowNonThinkingRecovery && state["reasoningStalled"]?.GetValue<bool>() == true);
             }
             catch (AgentOutputLimitException limit)
             {
                 state["outputRecovery"] = limit.HasToolFragments ? "tools" : draft.Length > previous.Length || recovery == "write" ? "write" : "reasoning";
-                var attempts = (state["outputContinuations"]?.GetValue<int>() ?? 0) + 1;
-                var streak = (state["lengthStreak"]?.GetValue<int>() ?? 0) + 1;
-                state["outputContinuations"] = attempts;
-                state["lengthStreak"] = streak;
+                lengthStreak++;
+                state["lengthStreak"] = lengthStreak;
+                if (allowNonThinkingRecovery && lengthStreak >= 2 && limit.HasReasoning && !limit.HasToolFragments && draft.Length == previous.Length)
+                {
+                    state["reasoningStalled"] = true;
+                }
                 state["recoveringTools"] = true;
                 state["modelPending"] = false;
                 state["draft"] = draft;
                 state.Remove("retries");
                 var nearWindow = model.ContextWindowTokens > 0 && cost >= 0.9 * (model.ContextWindowTokens - model.MaxOutputTokens);
                 var hasEvidence = state["history"]!.AsArray().Count > 0 || messages.FirstOrDefault()?["tool_calls"] is JsonArray;
-                if (attempts <= AgentOutputContinuation.MAX_CONTINUATIONS && (model.MaxModelRequests == 0 || round < model.MaxModelRequests) &&
-                    (nearWindow || streak >= 2) && hasEvidence && Compact(state))
+                if (lengthStreak <= AgentOutputContinuation.MAX_CONTINUATIONS && (model.MaxModelRequests == 0 || round < model.MaxModelRequests) &&
+                    (nearWindow || lengthStreak >= 2) && hasEvidence && Compact(state))
                 {
                     await Compressed();
                 }
@@ -407,7 +413,10 @@ public static class AgentJobRunner
             }
             state.Remove("retries");
             state.Remove("outputRecovery");
-            state.Remove("lengthStreak");
+            if (draft.Length > previous.Length)
+            {
+                state.Remove("lengthStreak");
+            }
             messages.Add(completion.DeepClone());
             state["completion"] = completion;
             state["draft"] = draft;

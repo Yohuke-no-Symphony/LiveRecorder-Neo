@@ -14,7 +14,7 @@ function byDate<T extends {id: string; updatedAtUtc: string}>(previous: T[], cha
   return [...byId.values()]
 }
 
-export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<string | undefined>)
+export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<string | undefined>, deletingId: Ref<string | undefined>)
 {
   const conversations = shallowRef<AgentConversation[]>([])
   const nextHistory = ref<string | null>()
@@ -29,6 +29,7 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
   const error = ref('')
   const reconnecting = ref(false)
   const active = computed(() => turns.value.find(turn => agentTurnActive(turn.state)))
+  const deletedDuringHistoryLoad = new Set<string>()
   let historyReader: AbortController | undefined
   let reader: AbortController | undefined
   let stream: AbortController | undefined
@@ -58,6 +59,12 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
     conversations.value = byDate(conversations.value, [item]).sort((a, b) => b.updatedAtUtc.localeCompare(a.updatedAtUtc) || b.id.localeCompare(a.id))
   }
 
+  function forget(key: string): void
+  {
+    conversations.value = conversations.value.filter(item => item.id !== key)
+    if (historyBusy.value) { deletedDuringHistoryLoad.add(key) }
+  }
+
   async function loadHistory(older = false): Promise<void>
   {
     if (!owner.value || (older && (!nextHistory.value || historyBusy.value))) { return }
@@ -65,6 +72,7 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
     historyReader = new AbortController()
     const {signal} = historyReader
     const knownIds = new Set(conversations.value.map(item => item.id))
+    deletedDuringHistoryLoad.clear()
     historyBusy.value = true
     historyError.value = ''
     try
@@ -72,7 +80,8 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
       const page = await AgentAPI.list(older ? nextHistory.value! : undefined, signal)
       if (signal.aborted) { return }
       const retained = older ? conversations.value : conversations.value.filter(item => !knownIds.has(item.id))
-      conversations.value = byDate(retained, page.items).sort((a, b) => b.updatedAtUtc.localeCompare(a.updatedAtUtc) || b.id.localeCompare(a.id))
+      const items = page.items.filter(item => !deletedDuringHistoryLoad.has(item.id))
+      conversations.value = byDate(retained, items).sort((a, b) => b.updatedAtUtc.localeCompare(a.updatedAtUtc) || b.id.localeCompare(a.id))
       nextHistory.value = page.nextBefore
     }
     catch (reason) { if (!signal.aborted) { historyError.value = String(reason instanceof Error ? reason.message : reason) } }
@@ -102,15 +111,30 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
     clearTimeout(retry)
   }
 
+  function closeIfUnavailable(reason: unknown): boolean
+  {
+    if (!(reason instanceof ApiError) || ![401, 403, 404].includes(reason.status)) { return false }
+    stop()
+    conversation.value = undefined
+    turns.value = []
+    artifacts.value = []
+    nextBefore.value = undefined
+    paged = false
+    loading.value = loadingOlder.value = reconnecting.value = false
+    error.value = reason.message
+    return true
+  }
+
   function follow(key: string): void
   {
-    if (key !== id.value || !owner.value) { return }
+    if (key !== id.value || key === deletingId.value || !owner.value) { return }
     stream?.abort()
     clearTimeout(retry)
     stream = new AbortController()
     const {signal} = stream
     async function connect(delay: number): Promise<void>
     {
+      let failure: unknown
       try
       {
         const current = active.value
@@ -120,22 +144,22 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
           if (!signal.aborted) { reconnecting.value = false; apply(snapshot) }
         }, watchTurnId)
       }
-      catch (reason)
+      catch (reason) { failure = reason }
+      if (signal.aborted) { return }
+      if (failure instanceof ApiError && failure.status === 404)
       {
-        if (!signal.aborted && reason instanceof ApiError && [401, 403, 404].includes(reason.status))
+        try
         {
-          conversation.value = undefined
-          turns.value = []
-          artifacts.value = []
-          error.value = reason.message
-          return
+          const snapshot = await AgentAPI.read(key, undefined, signal)
+          if (signal.aborted) { return }
+          apply(snapshot)
+          failure = undefined
         }
+        catch (reason) { failure = reason }
       }
-      if (!signal.aborted)
-      {
-        reconnecting.value = true
-        retry = setTimeout(() => { void connect(Math.min(delay * 2, 8000)) }, delay)
-      }
+      if (signal.aborted || closeIfUnavailable(failure)) { return }
+      reconnecting.value = true
+      retry = setTimeout(() => { void connect(Math.min(delay * 2, 8000)) }, delay)
     }
     void connect(600)
   }
@@ -143,7 +167,7 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
   async function load(older = false): Promise<void>
   {
     const key = id.value
-    if (!key || !owner.value || (older && (!nextBefore.value || loadingOlder.value || loading.value))) { return }
+    if (!key || key === deletingId.value || !owner.value || (older && (!nextBefore.value || loadingOlder.value || loading.value))) { return }
     reader?.abort()
     reader = new AbortController()
     const {signal} = reader
@@ -159,21 +183,23 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
     }
     catch (reason)
     {
-      if (!signal.aborted)
+      if (!signal.aborted && !closeIfUnavailable(reason))
       {
         error.value = reason instanceof Error ? reason.message : String(reason)
-        if (reason instanceof ApiError && [401, 403, 404].includes(reason.status))
-        {
-          stop()
-          turns.value = []
-          artifacts.value = []
-          conversation.value = undefined
-          loading.value = loadingOlder.value = false
-        }
       }
     }
     finally { if (!signal.aborted) { loading.value = loadingOlder.value = false } }
   }
+
+  watch(deletingId, (key, previous) =>
+  {
+    if (key && key === id.value)
+    {
+      stop()
+      reconnecting.value = false
+    }
+    else if (previous && previous === id.value) { void load() }
+  }, {flush: 'sync'})
 
   watch(owner, () =>
   {
@@ -205,5 +231,5 @@ export function useAgentConversation(owner: Ref<string | undefined>, id: Ref<str
   }, {immediate: true, flush: 'sync'})
   onScopeDispose(() => { historyReader?.abort(); stop() })
   return { conversations, nextHistory, historyBusy, historyError, conversation, turns, artifacts, nextBefore, loading, loadingOlder,
-    error, reconnecting, active, load, loadHistory, remember, openCreated, acceptTurn }
+    error, reconnecting, active, load, loadHistory, remember, forget, openCreated, acceptTurn }
 }

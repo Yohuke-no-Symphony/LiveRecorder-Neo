@@ -9,6 +9,25 @@ namespace Yohuke.LiveRecorder.AI.Tests;
 public sealed class AiProviderCatalogTests
 {
     [Theory]
+    [InlineData("Default", "Default", true, true)]
+    [InlineData("Default", "Default", false, false)]
+    [InlineData("Enabled", "Default", true, false)]
+    [InlineData("Default", "High", true, false)]
+    public void AgentRecoveryRequiresDefaultThinkingAndAnAllowedNonThinkingMode(string thinking, string effort, bool allowNone, bool expected)
+    {
+        var config = new ServerSettings();
+        config.Agent.Provider = "DeepSeek";
+        config.Agent.Model = "flash";
+        var catalog = AiProviderCatalogs.FromLegacy(config);
+        var provider = catalog.Providers.Single(p => p.Id == catalog.AgentDefaultProviderId);
+        var model = provider.Models.Single() with { ReasoningEfforts = allowNone ? ["Default", "None", "High"] : ["Default", "High"] };
+        config.ModelProviders = catalog with { Providers = [provider with { Models = [model] }] };
+        config.Agent.ThinkingMode = thinking;
+        var selection = AiProviderCatalogs.Effective(config, true, effort: effort);
+        Assert.Equal(expected, AiProviderCatalogs.AllowsNonThinkingRecovery(config, selection));
+    }
+
+    [Theory]
     [InlineData("credential")]
     [InlineData("endpoint")]
     [InlineData("model")]
