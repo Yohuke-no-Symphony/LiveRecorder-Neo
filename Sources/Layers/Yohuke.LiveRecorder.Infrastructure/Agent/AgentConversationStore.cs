@@ -172,16 +172,17 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
             if (item is not JsonObject entry || entry["start"] is not JsonValue startValue || !startValue.TryGetValue<int>(out var start) ||
                 entry["length"] is not JsonValue lengthValue || !lengthValue.TryGetValue<int>(out var length) ||
                 start < end || length < 2 || start > text.Length - length || text[start] != '@' ||
-                entry["kind"]?.ToString() is not ("room" or "user"))
+                entry["kind"]?.ToString() is not ("room" or "user" or "session"))
             {
                 throw Invalid();
             }
-            var id = Required(entry, "id", 24);
-            if (!id.All(char.IsAsciiDigit))
+            var kind = entry["kind"]!.ToString();
+            var id = Required(entry, "id", kind == "session" ? 2048 : 24);
+            if (kind != "session" && !id.All(char.IsAsciiDigit))
             {
                 throw Invalid();
             }
-            bindings.Add(new(entry["kind"]!.ToString(), id, text.Substring(start + 1, length - 1)));
+            bindings.Add(new(kind, id, text.Substring(start + 1, length - 1)));
             end = start + length;
         }
         return await data.BindAsync(owner, text, bindings, ct);

@@ -21,11 +21,15 @@ export interface AgentModelSelection
   reasoningEffort?: string
 }
 
+export type AgentMentionKind = 'session' | 'user' | 'room'
+
 export interface AgentMentionCandidate
 {
-  kind: 'room' | 'user'
+  kind: AgentMentionKind
   id: string
   name: string
+  streamerName?: string
+  startedAtUtc?: string
 }
 
 export interface AgentMention

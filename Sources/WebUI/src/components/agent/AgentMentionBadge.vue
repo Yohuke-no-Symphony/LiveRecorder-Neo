@@ -1,0 +1,35 @@
+<template>
+  <span class="agent-mention-badge" :data-kind="kind" :title="id">
+    <span v-if="kind === 'session'" :class="['mention-symbol', 'mdi', mentionIcons.session]" aria-hidden="true"/>
+    <AgentMentionAvatar v-else class="mention-symbol" :kind="kind" :id="id" :name="name"/>
+    <span>@{{ name }}</span>
+  </span>
+</template>
+
+<script setup lang="ts">
+import type {AgentMentionCandidate} from '@/models/agentChat'
+import AgentMentionAvatar from './AgentMentionAvatar.vue'
+import {mentionIcons} from './agentMentionPresentation'
+
+defineProps<Pick<AgentMentionCandidate, 'kind' | 'id' | 'name'>>()
+</script>
+
+<style scoped>
+.agent-mention-badge {
+  padding: .08em .35em;
+  border-radius: .4em;
+  background: rgba(var(--v-theme-primary), .18);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.mention-symbol {
+  --event-avatar-size: 1.1em;
+  margin-inline-end: .2em;
+  vertical-align: -.16em;
+  user-select: none;
+  pointer-events: none;
+}
+.mention-symbol :deep(.avatar-initial) { font-size: .7em; }
+</style>

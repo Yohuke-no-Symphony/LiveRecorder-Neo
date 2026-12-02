@@ -37,15 +37,17 @@ public static class LibraryEndpoints
         viewing.MapGet("/streamers/{id}/avatar", async (string id, IMongoContext context, ArtworkCache artwork, IAppPaths paths, CancellationToken ct) =>
         {
             var streamer = await context.Collection<Streamer>("streamers").Find(x => x.Id == id).FirstOrDefaultAsync(ct);
-            if (streamer?.AvatarRelativePath is { } relative)
+            return await StreamerAvatarAsync(streamer, artwork, paths, ct);
+        });
+        viewing.MapGet("/rooms/{roomId:long}/avatar", async (long roomId, IMongoContext context, ArtworkCache artwork, IAppPaths paths, CancellationToken ct) =>
+        {
+            var streamer = await context.Collection<Streamer>("streamers").Find(x => x.RoomId == roomId).FirstOrDefaultAsync(ct);
+            if (streamer is { IsMonitored: false } && !await context.Collection<BroadcastSession>("sessions")
+                    .Find(s => s.StreamerId == streamer.Id && !s.IsHidden && !s.IsTrashed && s.ProjectionReady).AnyAsync(ct))
             {
-                var path = MediaPaths.Resolve(paths.RecordsDirectory, relative);
-                if (File.Exists(path))
-                {
-                    return Results.File(path, ImageType(path));
-                }
+                return Results.NotFound();
             }
-            return await ImageAsync(streamer?.AvatarUrl, artwork, ct);
+            return await StreamerAvatarAsync(streamer, artwork, paths, ct);
         });
         viewing.MapGet("/sessions", async (string? streamerId, string? search, string? before, int? take, IMongoContext context, ISettingsStore settingsStore, CancellationToken ct) =>
         {
@@ -388,9 +390,17 @@ public static class LibraryEndpoints
         return new MediaFileResult(path, Path.GetExtension(path) == ".flv" ? "video/x-flv" : "video/mp4", MediaTrafficKind.Download, name);
     }
 
-    private static async Task<IResult> ImageAsync(string? source, ArtworkCache artwork, CancellationToken ct)
+    private static async Task<IResult> StreamerAvatarAsync(Streamer? streamer, ArtworkCache artwork, IAppPaths paths, CancellationToken ct)
     {
-        var image = source is null ? null : await artwork.GetAsync(source, ct);
+        if (streamer?.AvatarRelativePath is { } relative)
+        {
+            var path = MediaPaths.Resolve(paths.RecordsDirectory, relative);
+            if (File.Exists(path))
+            {
+                return SavedImage(path);
+            }
+        }
+        var image = string.IsNullOrWhiteSpace(streamer?.AvatarUrl) ? null : await artwork.GetAsync(streamer.AvatarUrl, ct);
         return image is null ? Results.NotFound() : new ArtworkFileResult(image);
     }
 

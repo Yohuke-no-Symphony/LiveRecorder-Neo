@@ -25,6 +25,18 @@ describe('报表提及引用', () =>
     })
   })
 
+  it('录像使用原始场次 ID，与同名主播混排时可还原提及、复制纯文本', () =>
+  {
+    const question = '🌙 @歌回 @歌回'
+    const refs: AgentMention[] = [
+      {kind:'session', id:'d910c3fa5b534e4394f178371457e225',start:3,length:3},
+      {kind:'room',id:'42',start:7,length:3},
+    ]
+    const doc = messageDoc(question, refs)
+    expect(readMessage(doc)).toEqual({text:question,mentions:refs})
+    expect(doc.content.textBetween(0, doc.content.size, '\n')).toBe(question)
+  })
+
   it('检索半角或全角提及、支持含空格昵称，遇中文标点或邮箱退出', () =>
   {
     function query(text: string, mentions: AgentMention[] = [])

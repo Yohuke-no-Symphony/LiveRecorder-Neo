@@ -266,29 +266,101 @@ describe('独立 Agent 对话工作台',() =>
     expect(wrapper.text()).toContain('model-b')
   })
 
-  it('首次通过 @ 控件打开候选，绑定稳定 UID 并用一次退格删除徽标', async () =>
+  it('旧消息按类型恢复观众和主播的头像，图片失效时仍能区分同名徽章',async () =>
+  {
+    const state: AgentTurn = {...turn('Completed'),question:'@月 @月 @月',mentions:[
+      {kind:'room',id:'29',start:0,length:2},{kind:'user',id:'29',start:3,length:2},
+      {kind:'session',id:'recording-a',start:6,length:2},
+    ]}
+    const view = mount(AgentTurnView,{props:{turn:state,conversationId:'a',files:[],active:false,busy:false,canContinue:false},
+      global:{plugins:[i18n],stubs:{VBtn:button,VIcon:true}}})
+    mounted.push(() => view.unmount())
+    const [room,user,session] = view.findAll('.agent-mention-badge')
+    expect(room!.get('img').attributes('src')).toContain('/api/rooms/29/avatar')
+    expect(user!.get('img').attributes('src')).toContain('/api/audience/29/avatar')
+    expect(session!.find('img').exists()).toBe(false)
+    expect(session!.text()).toBe('@月')
+    await room!.get('img').trigger('error')
+    expect(room!.find('img').exists()).toBe(false)
+    expect(room!.get('.avatar-initial').text()).toBe('月')
+    expect(user!.find('img').exists()).toBe(true)
+  })
+
+  it('空 @ 先选分类，观众候选与已选徽章使用同一 UID 的头像，退格和撤销以整个提及为单位', async () =>
   {
     mockEditorGeometry()
-    const search = vi.spyOn(AgentAPI, 'mentions').mockResolvedValue({items:[
-      {kind:'room',id:'29',name:'月光'},{kind:'user',id:'9007199254740998',name:'月光'}
-    ]})
+    const uid = '9007199254740998'
+    const search = vi.spyOn(AgentAPI, 'mentions').mockResolvedValue({items:[{kind:'user',id:uid,name:'月光'}]})
     const wrapper = mount(AgentComposer, {attachTo:document.body, props:{modelValue:'',mentions:[],label:'消息',sendLabel:'发送',canCompose:true,canCancel:false},
       global:{plugins:[i18n],stubs:{VIcon:true}}})
     mounted.push(() => wrapper.unmount())
     const field = wrapper.get('[role=textbox]')
     await wrapper.get('.agent-mention-trigger').trigger('click')
-    await flushPromises()
-    expect(search).toHaveBeenCalledWith('', expect.any(AbortSignal))
-    expect(field.element.textContent).toBe('@')
-    expect(wrapper.findAll('[role=option]')).toHaveLength(2)
+    expect(search).not.toHaveBeenCalled()
+    expect(wrapper.findAll('[role=option]').map(option => option.text())).toEqual(['录像','用户','主播'])
     await field.trigger('keydown',{key:'ArrowDown',keyCode:40})
     await field.trigger('keydown',{key:'Enter',keyCode:13})
-    expect(wrapper.get('.agent-mention-badge').text()).toBe('@月光')
-    expect(wrapper.emitted('update:mentions')?.at(-1)).toEqual([[{kind:'user',id:'9007199254740998',start:0,length:3}]])
+    await flushPromises()
+    expect(search).toHaveBeenCalledWith('', expect.any(AbortSignal), 'user')
+    expect(field.element.textContent).toBe('@')
+    expect(document.activeElement).toBe(field.element)
+    expect(wrapper.get('[role=option] img').attributes('src')).toContain('/api/audience/' + uid + '/avatar')
+    await field.trigger('keydown',{key:'Enter',keyCode:13})
+    expect(wrapper.get('.agent-mention-badge img').attributes('src')).toContain('/api/audience/' + uid + '/avatar')
+    expect(wrapper.emitted('update:mentions')?.at(-1)).toEqual([[{kind:'user',id:uid,start:0,length:3}]])
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['@月光'])
     await field.trigger('keydown',{key:'Backspace',keyCode:8})
     expect(field.element.textContent).toBe('')
     expect(wrapper.find('.agent-mention-badge').exists()).toBe(false)
+    await field.trigger('keydown',{key:'z',ctrlKey:true,keyCode:90})
+    expect(wrapper.get('.agent-mention-badge').text()).toBe('@月光')
+    expect(wrapper.emitted('submit')).toBeUndefined()
+  })
+
+  it('切换分类中止旧请求，组词期间保留类别，直接输入全角 ＠关键词可搜索所有可见类别', async () =>
+  {
+    mockEditorGeometry()
+    let finishRoom!: (value: {items: {kind:'room';id:string;name:string}[]}) => void
+    const search = vi.spyOn(AgentAPI,'mentions').mockImplementation(async (query, _signal, kind) => {
+      if (kind === 'room') { return new Promise(resolve => { finishRoom = resolve }) }
+      if (query === '星') { return {items:[]} }
+      return {items:[{kind:'session',id:'non-numeric-session',name:'月光歌回',streamerName:'小月',startedAtUtc:'2026-12-01T12:00:00Z'}]}
+    })
+    const wrapper = mount(AgentComposer, {attachTo:document.body, props:{modelValue:'',mentions:[],label:'消息',sendLabel:'发送',
+      canCompose:true,canCancel:false,canMentionUsers:false},global:{plugins:[i18n],stubs:{VIcon:true}}})
+    mounted.push(() => wrapper.unmount())
+    const field = wrapper.get<HTMLElement>('[role=textbox]')
+    function paste(text: string): void
+    {
+      const event = new Event('paste',{bubbles:true,cancelable:true})
+      Object.defineProperty(event,'clipboardData',{value:{getData:() => text}})
+      field.element.dispatchEvent(event)
+    }
+    field.element.focus()
+    paste('＠')
+    await flushPromises()
+    expect(wrapper.findAll('[role=option]').map(option => option.text())).toEqual(['录像','主播'])
+    await wrapper.findAll('[role=option]')[1]!.trigger('click')
+    const roomSignal = search.mock.calls.at(-1)![1]!
+    await wrapper.get('button[aria-label="返回分类"]').trigger('click')
+    expect(roomSignal.aborted).toBe(true)
+    await wrapper.findAll('[role=option]')[0]!.trigger('click')
+    finishRoom({items:[{kind:'room',id:'29',name:'迟到的主播'}]})
+    await flushPromises()
+    expect(wrapper.get('[role=option]').text()).toContain('月光歌回')
+    expect(wrapper.get('[role=option]').text()).toContain('小月')
+    field.element.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))
+    field.element.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:''}))
+    await vi.waitFor(() => expect(wrapper.get('[role=option]').text()).toContain('月光歌回'))
+    paste('月')
+    await vi.waitFor(() => expect(search).toHaveBeenCalledWith('月',expect.any(AbortSignal),'session'))
+    await field.trigger('keydown',{key:'Escape',keyCode:27})
+    expect(wrapper.find('[role=listbox]').exists()).toBe(false)
+    paste('＠星')
+    await vi.waitFor(() => expect(search.mock.calls.at(-1)?.[0]).toBe('星'))
+    expect(search.mock.calls.at(-1)?.[2]).toBeUndefined()
+    expect(wrapper.get('[role=status]').text()).toBe('没有匹配的提及对象')
+    await field.trigger('keydown',{key:'Enter',keyCode:13})
     expect(wrapper.emitted('submit')).toBeUndefined()
   })
 

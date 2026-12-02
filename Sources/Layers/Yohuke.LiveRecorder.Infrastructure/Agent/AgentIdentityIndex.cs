@@ -69,10 +69,10 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
         };
     }
 
-    internal async Task<IReadOnlyList<AgentMentionCandidate>> SearchAsync(string query, bool includeUsers, CancellationToken ct)
+    internal async Task<IReadOnlyList<AgentMentionCandidate>> SearchAsync(string query, string kind, CancellationToken ct)
     {
         var output = new Dictionary<(string, string), AgentMentionCandidate>();
-        var scope = includeUsers ? Filters.Empty : Filters.Eq(row => row.Kind, "room");
+        var scope = Filters.Eq(row => row.Kind, kind);
         var term = query.ToUpperInvariant();
         if (term.Length == 0)
         {
@@ -83,15 +83,12 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
         {
             if (AgentRecordingReads.Normalize(term) == term)
             {
-                foreach (var kind in includeUsers ? new[] { "room", "user" } : new[] { "room" })
+                var byId = scope & Filters.Eq(row => row.SubjectId, term);
+                var latest = Builders<AgentIdentityRow>.Sort.Descending(row => row.SeenAtUtc);
+                await AddAsync(byId & Filters.Ne(row => row.Name, term), latest, firstOnly: true);
+                if (!output.ContainsKey((kind, term)))
                 {
-                    var byId = Filters.Eq(row => row.Kind, kind) & Filters.Eq(row => row.SubjectId, term);
-                    var latest = Builders<AgentIdentityRow>.Sort.Descending(row => row.SeenAtUtc);
-                    await AddAsync(byId & Filters.Ne(row => row.Name, term), latest, firstOnly: true);
-                    if (!output.ContainsKey((kind, term)))
-                    {
-                        await AddAsync(byId, latest, firstOnly: true);
-                    }
+                    await AddAsync(byId, latest, firstOnly: true);
                 }
                 scope &= Filters.Ne(row => row.SubjectId, term);
             }

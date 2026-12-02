@@ -22,7 +22,8 @@ internal static class AgentEndpoints
         });
         var api = authenticated.MapGroup("").RequireAuthorization(UserPermissionNames.AGENT_USE);
         api.MapGet("/models", (AgentConversationStore store, CancellationToken ct) => store.ModelsAsync(ct));
-        api.MapGet("/mentions", (HttpContext h, string? q, AgentDataTools service, CancellationToken ct) => service.MentionsAsync(Owner(h), q, ct));
+        api.MapGet("/mentions", (HttpContext h, string? q, string? kind, AgentDataTools service, CancellationToken ct) =>
+            service.MentionsAsync(Owner(h), q, ct, kind));
         api.MapGet("/legacy/{turnId}", (HttpContext h, string turnId, AgentConversationStore s, CancellationToken ct) => s.LookupAsync(Owner(h), turnId, ct));
         var conversations = api.MapGroup("/conversations");
         AgentSharingEndpoints.Map(authenticated.MapGroup("/share-links/{token}"), conversations);

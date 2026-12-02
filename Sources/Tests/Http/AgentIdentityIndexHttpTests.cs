@@ -36,7 +36,7 @@ public sealed class AgentIdentityIndexHttpTests(ITestOutputHelper output)
         var pendingLine = Line(2, "100", "新 名字🌙");
         await File.WriteAllTextAsync(path, firstLine + pendingLine.TrimEnd('\n'));
         await indexer.RefreshSessionAsync(session.Id, ct);
-        Assert.Empty(await index.SearchAsync("新 名字", true, ct));
+        Assert.Empty(await index.SearchAsync("新 名字", "user", ct));
         var initial = await index.Checkpoints.Find(c => c.Id == session.Id).SingleAsync();
         Assert.Equal(Encoding.UTF8.GetByteCount(firstLine), initial.Sources[0].Committed);
         await File.AppendAllTextAsync(path, "\n" + Line(3, "101", "新 名字🌙") + Line(4, "100", ""));
@@ -48,11 +48,11 @@ public sealed class AgentIdentityIndexHttpTests(ITestOutputHelper output)
         File.Move(path, path + ".test-backup");
         try
         {
-            var names = await index.SearchAsync("名字🌙", true, ct);
+            var names = await index.SearchAsync("名字🌙", "user", ct);
             Assert.Equal(new[] { "100", "101" }, names.Select(n => n.Id));
-            Assert.Equal(new AgentMentionCandidate("user", "100", "新 名字🌙"), (await index.SearchAsync("", true, ct))[0]);
-            Assert.Equal("新 名字🌙", Assert.Single(await index.SearchAsync("100", true, ct)).Name);
-            Assert.Empty(await index.SearchAsync("名字", false, ct));
+            Assert.Equal(new AgentMentionCandidate("user", "100", "新 名字🌙"), (await index.SearchAsync("", "user", ct))[0]);
+            Assert.Equal("新 名字🌙", Assert.Single(await index.SearchAsync("100", "user", ct)).Name);
+            Assert.Empty(await index.SearchAsync("名字", "room", ct));
             Assert.Equal(session.Id, Assert.Single(await index.BindAsync([new("user", "100", "曾用名"), new("user", "101", "新 名字🌙")], ct)));
             Assert.Equal(400, (await Assert.ThrowsAsync<InfrastructureException>(() =>
                 index.BindAsync([new("user", "101", "曾用名")], ct))).StatusCode);
@@ -64,13 +64,13 @@ public sealed class AgentIdentityIndexHttpTests(ITestOutputHelper output)
         }
         await File.WriteAllTextAsync(path, Line(1, "102", "替换归档"));
         await indexer.RefreshSessionAsync(session.Id, ct);
-        Assert.Empty(await index.SearchAsync("曾用名", true, ct));
-        Assert.Equal("102", Assert.Single(await index.SearchAsync("替换", true, ct)).Id);
+        Assert.Empty(await index.SearchAsync("曾用名", "user", ct));
+        Assert.Equal("102", Assert.Single(await index.SearchAsync("替换", "user", ct)).Id);
         await sessions.UpdateOneAsync(s => s.Id == session.Id, Builders<BroadcastSession>.Update.Inc(s => s.MediaRevision, 1));
-        Assert.Empty(await index.SearchAsync("替换", true, ct));
+        Assert.Empty(await index.SearchAsync("替换", "user", ct));
         await indexer.RefreshSessionAsync(session.Id, ct);
         await sessions.UpdateOneAsync(s => s.Id == session.Id, Builders<BroadcastSession>.Update.Set(s => s.IsHidden, true));
-        Assert.Empty(await index.SearchAsync("替换", true, ct));
+        Assert.Empty(await index.SearchAsync("替换", "user", ct));
         await Assert.ThrowsAsync<InfrastructureException>(() => index.BindAsync([new("user", "102", "替换归档")], ct));
     }
 
@@ -88,7 +88,7 @@ public sealed class AgentIdentityIndexHttpTests(ITestOutputHelper output)
         async Task WaitForName(string name)
         {
             changes.Notify("streamer", room.Id);
-            while (!(await index.SearchAsync(name, false, timeout.Token)).Any(item => item.Name == name))
+            while (!(await index.SearchAsync(name, "room", timeout.Token)).Any(item => item.Name == name))
             {
                 await Task.Delay(25, timeout.Token);
             }
@@ -96,12 +96,12 @@ public sealed class AgentIdentityIndexHttpTests(ITestOutputHelper output)
         await WaitForName(room.Name);
         await rooms.UpdateOneAsync(s => s.Id == room.Id, Builders<Streamer>.Update.Set(s => s.Name, "主播 乙"));
         await WaitForName("主播 乙");
-        Assert.Equal("主播 乙", Assert.Single(await index.SearchAsync("883006", false, timeout.Token)).Name);
-        Assert.Equal("主播 乙", Assert.Single(await index.SearchAsync("12881", false, timeout.Token)).Name);
-        Assert.Equal("主播 甲", Assert.Single(await index.SearchAsync("甲", false, timeout.Token)).Name);
+        Assert.Equal("主播 乙", Assert.Single(await index.SearchAsync("883006", "room", timeout.Token)).Name);
+        Assert.Equal("主播 乙", Assert.Single(await index.SearchAsync("12881", "room", timeout.Token)).Name);
+        Assert.Equal("主播 甲", Assert.Single(await index.SearchAsync("甲", "room", timeout.Token)).Name);
         Assert.Empty(await index.BindAsync([new("room", "12881", "主播 甲")], timeout.Token));
         await rooms.UpdateOneAsync(s => s.Id == room.Id, Builders<Streamer>.Update.Set(s => s.IsMonitored, false));
-        Assert.Empty(await index.SearchAsync("甲", false, timeout.Token));
+        Assert.Empty(await index.SearchAsync("甲", "room", timeout.Token));
         await Assert.ThrowsAsync<InfrastructureException>(() => index.BindAsync([new("room", "12881", "主播 乙")], timeout.Token));
     }
 

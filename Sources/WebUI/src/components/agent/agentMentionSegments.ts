@@ -6,6 +6,13 @@ export interface AgentMessageSegment
   mention?: AgentMention
 }
 
+function validIdentity({kind, id}: AgentMention): boolean
+{
+  if (typeof id !== 'string') { return false }
+  if (kind === 'session') { return id.length <= 2048 && id.trim().length > 0 }
+  return (kind === 'user' || kind === 'room') && /^\d{1,24}$/u.test(id)
+}
+
 export function messageSegments(text: string, mentions: readonly AgentMention[] = []): AgentMessageSegment[]
 {
   const segments: AgentMessageSegment[] = []
@@ -14,7 +21,7 @@ export function messageSegments(text: string, mentions: readonly AgentMention[] 
   {
     if (!Number.isInteger(mention.start) || !Number.isInteger(mention.length) || mention.start < end ||
         mention.length < 2 || mention.start + mention.length > text.length || text[mention.start] !== '@' ||
-        !['user','room'].includes(mention.kind) || !/^\d{1,24}$/u.test(mention.id)) { continue }
+        !validIdentity(mention)) { continue }
     if (mention.start > end) { segments.push({text:text.slice(end, mention.start)}) }
     end = mention.start + mention.length
     segments.push({text:text.slice(mention.start, end), mention})

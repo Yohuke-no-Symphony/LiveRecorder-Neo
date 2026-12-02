@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using MongoDB.Bson;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Localization;
@@ -15,6 +17,13 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
 {
     internal const int PAGE_SIZE = 32;
 
+    private static FilterDefinition<BroadcastSession> VisibleAt(DateTime asOfUtc, DateTime? startedBefore = null)
+    {
+        var end = startedBefore ?? asOfUtc;
+        return Builders<BroadcastSession>.Filter.Where(session => session.ProjectionReady && !session.IsHidden && !session.IsTrashed &&
+            session.CreatedAtUtc <= asOfUtc && session.StartedAtUtc < end);
+    }
+
     internal IFindFluent<BroadcastSession, BroadcastSession> Sessions(AgentToolArguments query, DateTime asOfUtc)
     {
         var from = query.Utc("fromUtc");
@@ -25,8 +34,7 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
         }
         var end = to < asOfUtc ? to.Value : asOfUtc;
         var filters = Builders<BroadcastSession>.Filter;
-        var filter = filters.Where(session => session.ProjectionReady && !session.IsHidden && !session.IsTrashed &&
-            session.CreatedAtUtc <= asOfUtc && session.StartedAtUtc < end);
+        var filter = VisibleAt(asOfUtc, end);
         if (from is { } start)
         {
             filter &= filters.Where(session => session.EndedAtUtc == null || session.EndedAtUtc > start);
@@ -53,6 +61,61 @@ internal sealed class AgentRecordingReads(IMongoContext context, AgentArchiveSto
         var items = await DescribeAsync(rows.Take(PAGE_SIZE).ToArray(), asOfUtc, ct);
         return Json(new { items, asOfUtc, nextPage = rows.Count > PAGE_SIZE ? page + 1 : (int?)null, sourceSessionIds = items.Select(s => s.Id) });
     }
+
+    internal async Task<IReadOnlyList<AgentMentionCandidate>> FindMentionsAsync(string term, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        var filters = Builders<BroadcastSession>.Filter;
+        var visible = VisibleAt(now);
+        var sessions = context.Collection<BroadcastSession>("sessions");
+        var rows = new List<BroadcastSession>(PAGE_SIZE);
+        if (term.Length == 0)
+        {
+            await AddAsync(visible);
+        }
+        else
+        {
+            var escaped = Regex.Escape(term);
+            var exact = new BsonRegularExpression("^" + escaped + "$", "i");
+            await AddAsync(visible & (filters.Regex(s => s.Title, exact) | filters.Regex(s => s.Id, exact)));
+            if (rows.Count < PAGE_SIZE)
+            {
+                var contains = new BsonRegularExpression(escaped, "i");
+                var ids = rows.Select(row => row.Id).ToArray();
+                await AddAsync(visible & filters.Nin(s => s.Id, ids) & (filters.Regex(s => s.Title, contains) | filters.Regex(s => s.Id, contains)));
+            }
+        }
+        var descriptions = await DescribeAsync(rows, now, ct);
+        return descriptions.Select(s => new AgentMentionCandidate("session", s.Id, MentionName(s.Title, s.Id),
+            s.StreamerName, s.StartedAtUtc)).ToArray();
+
+        async Task AddAsync(FilterDefinition<BroadcastSession> filter)
+        {
+            var projection = Builders<BroadcastSession>.Projection.Include(s => s.Id).Include(s => s.Title).Include(s => s.StartedAtUtc)
+                .Include(s => s.StreamerId).Include(s => s.RoomId);
+            rows.AddRange(await sessions.Find(filter).SortByDescending(s => s.StartedAtUtc).ThenBy(s => s.Id)
+                .Limit(PAGE_SIZE - rows.Count).Project<BroadcastSession>(projection).ToListAsync(ct));
+        }
+    }
+
+    internal async Task<string[]> BindMentionsAsync(AgentMentionCandidate[] bindings, CancellationToken ct)
+    {
+        var ids = bindings.Select(item => item.Id).Distinct(StringComparer.Ordinal).ToArray();
+        var filter = VisibleAt(DateTime.UtcNow) & Builders<BroadcastSession>.Filter.In(s => s.Id, ids);
+        var rows = await context.Collection<BroadcastSession>("sessions").Find(filter).Project(s => new { s.Id, s.Title }).ToListAsync(ct);
+        if (rows.Count != ids.Length)
+        {
+            throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
+        }
+        var names = rows.ToDictionary(s => s.Id, s => MentionName(s.Title, s.Id));
+        if (bindings.Any(item => item.Name != names[item.Id]))
+        {
+            throw AgentToolArguments.Invalid();
+        }
+        return ids;
+    }
+
+    private static string MentionName(string title, string id) => string.IsNullOrWhiteSpace(title) ? id : title;
 
     internal async Task<JsonNode> EventsAsync(string ownerId, AgentToolArguments query, DateTime asOfUtc, CancellationToken ct, string? turnId)
     {

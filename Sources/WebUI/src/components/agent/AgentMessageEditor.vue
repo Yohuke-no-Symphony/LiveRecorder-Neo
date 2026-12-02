@@ -3,7 +3,7 @@
 </template>
 
 <script setup lang="ts">
-import {onMounted, onScopeDispose, ref, watch} from 'vue'
+import {h, onMounted, onScopeDispose, ref, render, watch} from 'vue'
 import {Slice} from 'prosemirror-model'
 import {EditorState, Plugin, TextSelection} from 'prosemirror-state'
 import {EditorView} from 'prosemirror-view'
@@ -11,10 +11,11 @@ import {closeHistory, history, redo, undo} from 'prosemirror-history'
 import 'prosemirror-view/style/prosemirror.css'
 import {mentionAtCaret, mentionNode, messageDoc, messageSchema, MESSAGE_LIMIT, readMessage, type MentionQuery} from './agentMentions'
 import type {AgentMention, AgentMentionCandidate} from '@/models/agentChat'
+import AgentMentionBadge from './AgentMentionBadge.vue'
 
 const props = defineProps<{text: string; mentions: AgentMention[]; editable: boolean; label: string; placeholder: string
   listId?: string; activeOption?: string; handleKey: (event: KeyboardEvent) => boolean}>()
-const emit = defineEmits<{change:[value: ReturnType<typeof readMessage>]; query:[value?: MentionQuery]}>()
+const emit = defineEmits<{change:[value: ReturnType<typeof readMessage>]; query:[value?: MentionQuery]; composing:[value: boolean]}>()
 const mountPoint = ref<HTMLElement>()
 const empty = ref(!props.text)
 let view: EditorView | undefined
@@ -39,7 +40,8 @@ function attributes(): Record<string, string>
 
 function showQuery(): void
 {
-  emit('query', view && props.editable && !view.composing && view.hasFocus() ? mentionAtCaret(view.state) : undefined)
+  if (view?.composing) { return }
+  emit('query', view && props.editable && view.hasFocus() ? mentionAtCaret(view.state) : undefined)
 }
 
 function publish(): void
@@ -113,6 +115,15 @@ function onKey(editor: EditorView, event: KeyboardEvent): boolean
 onMounted(() => {
   view = new EditorView(mountPoint.value!, {
     state:stateFor(messageDoc(props.text, props.mentions)), editable:() => props.editable, attributes:attributes(),
+    nodeViews: {
+      mention(node) {
+        const dom = document.createElement('span')
+        dom.contentEditable = 'false'
+        const {kind, id, name} = node.attrs
+        render(h(AgentMentionBadge, {kind, id, name}), dom)
+        return {dom, destroy:() => render(null, dom)}
+      },
+    },
     dispatchTransaction(tr) {
       if (!view) { return }
       const previous = view.state
@@ -134,11 +145,16 @@ onMounted(() => {
     handleDOMEvents:{
       focus() { showQuery(); return false },
       blur() { emit('query', undefined); return false },
-      compositionstart() { empty.value = false; emit('query', undefined); return false },
+      compositionstart() {
+        clearTimeout(compositionTimer)
+        empty.value = false
+        emit('composing', true)
+        return false
+      },
       compositionend(_editor, event) {
         compositionEndTime = event.timeStamp
         clearTimeout(compositionTimer)
-        compositionTimer = setTimeout(() => { publish(); showQuery() }, 0)
+        compositionTimer = setTimeout(() => { publish(); showQuery(); emit('composing', false) }, 0)
         return false
       },
     },
@@ -152,18 +168,29 @@ function insertMention(): void
   view.dispatch(view.state.tr.insertText('@').scrollIntoView())
 }
 
+function matchesQuery(editor: EditorView, expected: MentionQuery): boolean
+{
+  const query = mentionAtCaret(editor.state)
+  return props.editable && !editor.composing && query?.from === expected.from && query.to === expected.to && query.query === expected.query
+}
+
+function clearMentionQuery(expected: MentionQuery): void
+{
+  if (!view || !matchesQuery(view, expected)) { return }
+  view.focus()
+  view.dispatch(view.state.tr.delete(expected.from + 1, expected.to).scrollIntoView())
+}
+
 function choose(item: AgentMentionCandidate, expected: MentionQuery): void
 {
-  if (!view || !props.editable || view.composing) { return }
-  const query = mentionAtCaret(view.state)
-  if (!query || query.from !== expected.from || query.to !== expected.to || query.query !== expected.query) { return }
-  const tr = closeHistory(view.state.tr.replaceWith(query.from, query.to, mentionNode(item)))
+  if (!view || !matchesQuery(view, expected)) { return }
+  const tr = closeHistory(view.state.tr.replaceWith(expected.from, expected.to, mentionNode(item)))
   view.focus()
-  view.dispatch(tr.setSelection(TextSelection.create(tr.doc, query.from + 1)).scrollIntoView())
+  view.dispatch(tr.setSelection(TextSelection.create(tr.doc, expected.from + 1)).scrollIntoView())
 }
 
 onScopeDispose(() => { clearTimeout(compositionTimer); view?.destroy(); view = undefined })
-defineExpose({insertMention, choose})
+defineExpose({insertMention, clearMentionQuery, choose})
 </script>
 
 <style scoped>
@@ -175,9 +202,4 @@ defineExpose({insertMention, choose})
   font:inherit; line-height:1.45; color:inherit; white-space:pre-wrap;
 }
 .agent-editor :deep(.agent-input p) { margin:0; }
-.agent-editor :deep(.agent-mention-badge) {
-  padding:0 .25em; border-radius:.36em; background:var(--agent-question-bg); color:var(--agent-question-fg);
-  font-weight:550; box-decoration-break:clone; -webkit-box-decoration-break:clone;
-}
-.agent-editor :deep(.agent-mention-badge.ProseMirror-selectednode) { outline:2px solid rgb(var(--v-theme-primary)); }
 </style>

@@ -3,11 +3,11 @@
         @focusout="onFocusOut">
     <AgentMessageEditor ref="editor" :text="input" :mentions="mentions" :editable="canCompose && !action"
       :label="label" :placeholder="t(canCancel ? 'agentChat.steer' : 'agentChat.prompt')"
-      :list-id="activeQuery ? listId : undefined" :active-option="activeQuery && items.length ? optionId(selected) : undefined"
-      :handle-key="onKeydown" @change="updateInput" @query="detect"/>
+      :list-id="menuOpen ? listId : undefined" :active-option="menuOpen && options.length ? optionId(selected) : undefined"
+      :handle-key="onKeydown" @change="updateInput" @query="detect" @composing="composing = $event"/>
     <div class="agent-input-actions">
       <button type="button" class="agent-mention-trigger" :title="t('agentChat.mentionCandidates')" :aria-label="t('agentChat.mentionCandidates')"
-              :disabled="!canCompose || !!action" @mousedown.prevent @click="editor?.insertMention()"><v-icon icon="mdi-at" size="19"/></button>
+              :disabled="!canCompose || !canMentionRecordings || !!action" @mousedown.prevent @click="editor?.insertMention()"><v-icon icon="mdi-at" size="19"/></button>
       <span class="agent-input-space"/>
       <AgentModelPicker v-model:model="model" v-model:provider-id="providerId" v-model:reasoning-effort="reasoningEffort"
         :models="models" :default-model="defaultModel" :providers="providers" :default-provider-id="defaultProviderId"
@@ -17,30 +17,24 @@
       <button v-if="!canCancel || input.trim()" type="submit" class="agent-round" :aria-label="sendLabel" :title="sendLabel"
               :disabled="!canCompose || !input.trim() || !!action" @mousedown.prevent><v-icon icon="mdi-arrow-up" size="21"/></button>
     </div>
-    <div v-if="activeQuery" class="agent-mention-menu">
-      <ul :id="listId" role="listbox" :aria-label="t('agentChat.mentionCandidates')" :aria-busy="loading">
-        <li v-for="(item, index) in items" :id="optionId(index)" :key="item.kind + item.id"
-            role="option" :aria-selected="index === selected" @mousedown.prevent @click="choose(item)">
-          <span class="agent-mention-name">{{ item.name }}</span>
-          <span class="agent-mention-identity">{{ t(item.kind === 'room' ? 'agentChat.mentionRoom' : 'agentChat.mentionUser') }} · {{ item.id }}</span>
-        </li>
-      </ul>
-      <p v-if="!items.length" role="status">{{ error || t(loading ? 'agentChat.mentionLoading' : 'agentChat.mentionNoMatch') }}</p>
-    </div>
+    <AgentMentionMenu v-if="menuOpen" :list-id="listId" :category="category" :options="options" :selected="selected"
+                      :loading="loading" :error="error" @choose="choose" @back="backToCategories"/>
   </form>
 </template>
 
 <script setup lang="ts">
-import {onMounted, onScopeDispose, ref, shallowRef, useId, watch} from 'vue'
+import {computed, onMounted, onScopeDispose, ref, shallowRef, useId, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {AgentAPI} from '@/apis/AgentAPI'
-import type {AgentMention, AgentMentionCandidate, AgentModelProvider} from '@/models/agentChat'
+import type {AgentMention, AgentMentionCandidate, AgentMentionKind, AgentModelProvider} from '@/models/agentChat'
 import type {MentionQuery} from './agentMentions'
 import AgentMessageEditor from './AgentMessageEditor.vue'
+import AgentMentionMenu from './AgentMentionMenu.vue'
 import AgentModelPicker from './AgentModelPicker.vue'
 
-const props = defineProps<{label: string; sendLabel: string; models?: string[]; defaultModel?: string; providers?: AgentModelProvider[]
-  defaultProviderId?: string; defaultReasoningEffort?: string; mentionScope?: string; canCompose: boolean; canCancel: boolean; action?: 'send' | 'cancel'}>()
+const props = withDefaults(defineProps<{label: string; sendLabel: string; models?: string[]; defaultModel?: string; providers?: AgentModelProvider[]
+  defaultProviderId?: string; defaultReasoningEffort?: string; mentionScope?: string; canCompose: boolean; canCancel: boolean;
+  canMentionRecordings?: boolean; canMentionUsers?: boolean; action?: 'send' | 'cancel'}>(), {canMentionRecordings:true, canMentionUsers:true})
 const emit = defineEmits<{submit: []; cancel: []}>()
 const input = defineModel<string>({required:true})
 const mentions = defineModel<AgentMention[]>('mentions', {required:true})
@@ -55,6 +49,12 @@ const listId = useId()
 const optionId = (index: number) => listId + '-' + index
 const activeQuery = shallowRef<MentionQuery>()
 const items = shallowRef<AgentMentionCandidate[]>([])
+const category = ref<AgentMentionKind>()
+const composing = ref(false)
+const menuOpen = computed(() => !!activeQuery.value && !composing.value)
+const categories = computed<AgentMentionKind[]>(() => props.canMentionUsers ? ['session','user','room'] : ['session','room'])
+const showCategories = computed(() => !category.value && activeQuery.value?.query === '')
+const options = computed(() => showCategories.value ? categories.value : items.value)
 const selected = ref(0)
 const loading = ref(false)
 const error = ref('')
@@ -75,7 +75,9 @@ function updateInput(message: {text: string; mentions: AgentMention[]}): void
 
 function detect(query?: MentionQuery): void
 {
+  if (!props.canMentionRecordings) { query = undefined }
   const old = activeQuery.value
+  if (!query || query.from !== old?.from) { category.value = undefined }
   if (query?.from !== old?.from || query?.to !== old?.to || query?.query !== old?.query) { activeQuery.value = query }
 }
 
@@ -88,27 +90,28 @@ function onFocusOut(event: FocusEvent): void
 {
   if (!(event.relatedTarget instanceof Node) || !form.value?.contains(event.relatedTarget)) { resetSearch() }
 }
-watch(() => [props.mentionScope, props.canCompose, props.action], resetSearch)
-watch(() => activeQuery.value?.query, (query, _, onCleanup) => {
+watch(() => [props.mentionScope, props.canCompose, props.action, props.canMentionRecordings, props.canMentionUsers], resetSearch)
+watch([() => activeQuery.value?.query, category, composing], ([query, kind, isComposing], _, onCleanup) => {
   selected.value = 0
   error.value = ''
-  if (query === undefined) { loading.value = false; items.value = []; return }
-  const exact = cache.get(query)
-  if (exact && exact.expires > Date.now()) { items.value = exact.items; loading.value = false; return }
+  items.value = []
+  loading.value = false
+  if (query === undefined || isComposing || (!kind && !query)) { return }
   const searchTerm = query
-  const term = searchTerm.toLocaleLowerCase()
-  items.value = items.value.filter(candidate => candidate.name.toLocaleLowerCase().includes(term) || candidate.id.includes(term))
+  const key = JSON.stringify([kind, searchTerm])
+  const exact = cache.get(key)
+  if (exact && exact.expires > Date.now()) { items.value = exact.items; return }
   loading.value = true
   const controller = new AbortController()
   async function search(): Promise<void>
   {
     try
     {
-      const page = await AgentAPI.mentions(searchTerm, controller.signal)
+      const page = await AgentAPI.mentions(searchTerm, controller.signal, kind)
       if (controller.signal.aborted) { return }
       items.value = page.items
       if (cache.size >= 12) { cache.delete(cache.keys().next().value!) }
-      cache.set(searchTerm, {items:page.items, expires:Date.now() + 15000})
+      cache.set(key, {items:page.items, expires:Date.now() + 15000})
     }
     catch (reason)
     {
@@ -124,29 +127,44 @@ watch(() => activeQuery.value?.query, (query, _, onCleanup) => {
   const timer = query ? setTimeout(search, 80) : undefined
   if (!query) { void search() }
   onCleanup(() => { clearTimeout(timer); controller.abort() })
-}, {flush:'sync'})
+})
 
-function choose(item: AgentMentionCandidate): void
+function choose(option: AgentMentionKind | AgentMentionCandidate): void
 {
-  if (activeQuery.value) { editor.value?.choose(item, activeQuery.value) }
+  if (!activeQuery.value || composing.value) { return }
+  if (typeof option === 'string') { category.value = option; return }
+  editor.value?.choose(option, activeQuery.value)
+}
+
+function backToCategories(): void
+{
+  const query = activeQuery.value
+  if (!query || composing.value) { return }
+  if (query.query) { editor.value?.clearMentionQuery(query) }
+  category.value = undefined
 }
 
 function onKeydown(event: KeyboardEvent): boolean
 {
   if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) { return false }
-  if (activeQuery.value)
+  if (menuOpen.value)
   {
-    if (event.key === 'Escape') { event.stopPropagation(); detect(); return true }
-    if (items.value.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp'))
+    if (event.key === 'ArrowLeft' && category.value && !activeQuery.value?.query)
     {
-      const count = items.value.length
+      backToCategories()
+      return true
+    }
+    if (event.key === 'Escape') { event.stopPropagation(); detect(); return true }
+    if (options.value.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp'))
+    {
+      const count = options.value.length
       selected.value = (selected.value + (event.key === 'ArrowDown' ? 1 : -1) + count) % count
       document.getElementById(optionId(selected.value))?.scrollIntoView?.({block:'nearest'})
       return true
     }
     if (event.key === 'Enter')
     {
-      const item = items.value[selected.value]
+      const item = options.value[selected.value]
       if (item) { choose(item) }
       return true
     }
@@ -179,38 +197,5 @@ function onKeydown(event: KeyboardEvent): boolean
 .agent-composer[data-focus-input="keyboard"] :deep(.agent-input:focus),
 .agent-composer[data-focus-input="keyboard"] :is(.agent-mention-trigger,.agent-round):focus {
   outline: 2px solid rgb(var(--v-theme-primary)); outline-offset: 1px;
-}
-.agent-mention-menu {
-  position: absolute;
-  z-index: 1;
-  inset-inline: 0;
-  inset-block-end: calc(100% + 6px);
-  max-block-size: min(16rem, 30dvh);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  background: rgb(var(--v-theme-surface));
-  color: rgb(var(--v-theme-on-surface));
-  border: 1px solid rgba(var(--v-theme-on-surface), .18);
-  border-radius: var(--v-border-radius-md, 8px);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .16);
-}
-
-.agent-mention-menu ul { padding: 0; list-style: none; }
-.agent-mention-menu li, .agent-mention-menu p { padding: 8px 12px; }
-.agent-mention-menu li {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0 8px;
-  cursor: pointer;
-}
-.agent-mention-menu li[aria-selected="true"], .agent-mention-menu li:hover {
-  background: rgba(var(--v-theme-primary), .12);
-}
-.agent-mention-name { overflow-wrap: anywhere; }
-.agent-mention-identity, .agent-mention-menu p {
-  font-size: .8125rem;
-  color: rgba(var(--v-theme-on-surface), .76);
 }
 </style>

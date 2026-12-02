@@ -101,29 +101,43 @@ public sealed class AgentDataTools
         }
     }
 
-    /// <summary>搜索当前可见录播中的主播和观众，返回稳定字符串身份。</summary>
-    public async Task<JsonNode> MentionsAsync(string ownerId, string? query, CancellationToken ct)
+    /// <summary>按提及类型和当前账号权限搜索录像、观众及主播。</summary>
+    public async Task<JsonNode> MentionsAsync(string ownerId, string? query, CancellationToken ct, string? kind = null)
     {
-        var user = await UserAsync(ownerId, [PermissionIds.VIEW_RECORDINGS], ct);
         var term = query?.Trim() ?? "";
-        if (term.Length > 2048)
+        if (term.Length > 2048 || kind is not (null or "session" or "room" or "user"))
         {
             throw AgentToolArguments.Invalid();
         }
-        var includeUsers = user.Role == "Admin" || user.Permissions.Contains(PermissionIds.VIEW_OPERATIONS_ANALYTICS);
-        var items = await identities.SearchAsync(term, includeUsers, ct);
-        await RequireAsync(ownerId, includeUsers ? [PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS] : [PermissionIds.VIEW_RECORDINGS], ct);
+        var user = await UserAsync(ownerId, [PermissionIds.VIEW_RECORDINGS], ct);
+        var canReadUsers = user.Role == "Admin" || user.Permissions.Contains(PermissionIds.VIEW_OPERATIONS_ANALYTICS);
+        if (kind == "user" && !canReadUsers)
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_FORBIDDEN, 403);
+        }
+        string[] kinds = kind is not null ? [kind] : canReadUsers ? ["session", "user", "room"] : ["session", "room"];
+        var pages = await Task.WhenAll(kinds.Select(category => category == "session"
+            ? recordings.FindMentionsAsync(term, ct) : identities.SearchAsync(term, category, ct)));
+        var items = pages.SelectMany(page => page.Select((candidate, position) => new { candidate, position }))
+            .OrderByDescending(row => row.candidate.Id.Equals(term, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(row => row.candidate.Name.Equals(term, StringComparison.OrdinalIgnoreCase))
+            .ThenBy(row => row.position).Take(PAGE_SIZE).Select(row => row.candidate);
+        await RequireAsync(ownerId, kinds.Contains("user") ? [PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS]
+            : [PermissionIds.VIEW_RECORDINGS], ct);
         return AgentRecordingReads.Json(new { items });
     }
 
     internal async Task<AgentMentionedText> BindAsync(string ownerId, string text, List<AgentMentionCandidate> bindings, CancellationToken ct)
     {
-        var pending = bindings.Where(item => item.Kind == "user").ToHashSet();
-        string[] permissions = pending.Count == 0 ? [PermissionIds.VIEW_RECORDINGS]
+        string[] permissions = !bindings.Any(item => item.Kind == "user") ? [PermissionIds.VIEW_RECORDINGS]
             : [PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS];
         await RequireAsync(ownerId, permissions, ct);
-        var sessions = await identities.BindAsync(bindings, ct);
-        return new(System.Text.Json.JsonSerializer.Serialize(new { text, mentions = bindings }, JsonFiles.Options), permissions, sessions);
+        var people = bindings.Where(item => item.Kind != "session").ToArray();
+        var selected = bindings.Where(item => item.Kind == "session").ToArray();
+        var origins = people.Length == 0 ? [] : await identities.BindAsync(people, ct);
+        var sessions = selected.Length == 0 ? [] : await recordings.BindMentionsAsync(selected, ct);
+        return new(System.Text.Json.JsonSerializer.Serialize(new { text, mentions = bindings }, JsonFiles.Options), permissions,
+            origins.Union(sessions, StringComparer.Ordinal).ToArray());
     }
 
     /// <summary>按工具参数与回合冻结时间读取内容。</summary>

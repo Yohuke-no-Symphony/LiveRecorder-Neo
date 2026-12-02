@@ -54,8 +54,8 @@ export const AgentAPI = {
   read: (id: string, before?: string, signal?: AbortSignal) =>
     request<AgentConversationSnapshot>(conversation(id) + query({before}), {signal}),
   delete: (id: string) => remove(conversation(id)),
-  mentions: (q: string, signal: AbortSignal) =>
-    request<{items: AgentMentionCandidate[]}>('agent/mentions' + query({q}), {signal}),
+  mentions: (q: string, signal: AbortSignal, kind?: AgentMentionCandidate['kind']) =>
+    request<{items: AgentMentionCandidate[]}>('agent/mentions' + query({q, kind}), {signal}),
   send: (id: string, clientId: string, question: string, mentions: AgentMention[], model?: string, selection?: AgentModelSelection) =>
     post<AgentTurn>(conversation(id) + '/turns', {clientId, question, mentions, model, ...selection}),
   control: (id: string, turnId: string, action: 'stop' | 'continue' | 'steer', text?: string, mentions?: AgentMention[]) =>

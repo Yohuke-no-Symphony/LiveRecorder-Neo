@@ -54,6 +54,7 @@
               v-model:provider-id="draft.providerId" v-model:reasoning-effort="draft.reasoningEffort"
               :providers="providers" :default-provider-id="active?.providerId || defaultProviderId"
               :default-reasoning-effort="active?.reasoningEffort || defaultReasoningEffort"
+              :can-mention-recordings="auth.canViewRecordings" :can-mention-users="auth.canViewOperationsAnalytics"
               :mention-scope="owner + JSON.stringify(auth.user?.permissions)" :models="models" :default-model="active?.model || defaultModel"
               :label="t(active ? 'agentChat.steer' : 'agentChat.message')" :send-label="t(active ? 'agentChat.steer' : 'agentChat.send')"
               :can-compose="!id || !!conversation" :can-cancel="!!active" :action="busy ? 'send' : undefined"
