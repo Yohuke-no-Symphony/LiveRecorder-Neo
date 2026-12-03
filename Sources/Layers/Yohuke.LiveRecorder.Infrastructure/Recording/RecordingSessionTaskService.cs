@@ -36,7 +36,7 @@ public sealed class RecordingSessionTaskService(IMongoContext context, Recording
             if (previous is not null && (previous.WorkerId != workerId || previous.AssignmentId != assignment.Id
                 || previous.Generation != assignment.Generation
                 || previous.Descriptor.StartedAtUtc.Ticks / TimeSpan.TicksPerMillisecond != item.Descriptor.StartedAtUtc.Ticks / TimeSpan.TicksPerMillisecond
-                || previous.Descriptor.LiveTime != item.Descriptor.LiveTime
+                || previous.Descriptor.LiveTime != item.Descriptor.LiveTime || previous.Descriptor.CaptureMode != item.Descriptor.CaptureMode
                 || (previous.Descriptor.LogicalSessionId ?? previous.Descriptor.SessionId) != (item.Descriptor.LogicalSessionId ?? item.Descriptor.SessionId)
                 || (previous.Descriptor.LogicalStartedAtUtc ?? previous.Descriptor.StartedAtUtc).Ticks / TimeSpan.TicksPerMillisecond
                     != (item.Descriptor.LogicalStartedAtUtc ?? item.Descriptor.StartedAtUtc).Ticks / TimeSpan.TicksPerMillisecond))
@@ -79,6 +79,7 @@ public sealed class RecordingSessionTaskService(IMongoContext context, Recording
         }
         if (descriptor.RoomId <= 0 || descriptor.StartedAtUtc == default || descriptor.Title.Length > 1024
             || descriptor.StreamerName.Length > 256 || descriptor.CoverUrl.Length > 4096
+            || !Enum.IsDefined(descriptor.CaptureMode)
             || descriptor.IsClosed && descriptor.EndedAtUtc is null || descriptor.EndedAtUtc < descriptor.StartedAtUtc
             || !double.IsFinite(item.CapturedDurationMs) || item.CapturedDurationMs < 0
             || item.CommittedArchiveBytes < 0 || item.AcknowledgedArchiveBytes < 0

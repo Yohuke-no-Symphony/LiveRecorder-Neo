@@ -262,7 +262,8 @@ internal sealed class RecordingWorkerRuntime
 
     private static WorkerCapabilities Capabilities() => new()
     {
-        RecordingVersion = 2, RecordingUploadAbandonmentVersion = 1, OperatingSystem = RuntimeInformation.OSDescription,
+        RecordingVersion = RecordingAssignment.DATA_ONLY_WORKER_VERSION, RecordingUploadAbandonmentVersion = 1,
+        OperatingSystem = RuntimeInformation.OSDescription,
         Architecture = RuntimeInformation.ProcessArchitecture.ToString()
     };
 

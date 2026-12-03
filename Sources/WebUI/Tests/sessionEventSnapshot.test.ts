@@ -9,7 +9,8 @@ import type { RecordedEvent } from '../src/models/media'
 import { i18n } from '../src/plugins/i18n'
 
 const { read, saved, writes, remove } = vi.hoisted(() => ({ read: vi.fn(), saved: new Map<string, unknown>(), writes: vi.fn(), remove: vi.fn() }))
-const auth = reactive({ user: { id: 'viewer', role: 'User', status: 'Active', permissions: ['recordings.view'] }, canViewRecordings: true })
+const auth = reactive({ user: { id: 'viewer', role: 'User', status: 'Active', permissions: ['recordings.view', 'archives.live.view'] },
+  canViewRecordings: true, canViewLiveArchives: true })
 vi.mock('../src/apis/MediaAPI', () => ({ MediaAPI: { eventSnapshot: read } }))
 vi.mock('../src/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('../src/utilities/previewBrowserCache', () => ({
@@ -62,8 +63,9 @@ beforeEach(() =>
   writes.mockReset()
   remove.mockReset()
   saved.clear()
-  auth.user = { id: 'viewer', role: 'User', status: 'Active', permissions: ['recordings.view'] }
+  auth.user = { id: 'viewer', role: 'User', status: 'Active', permissions: ['recordings.view', 'archives.live.view'] }
   auth.canViewRecordings = true
+  auth.canViewLiveArchives = true
   i18n.global.locale.value = 'zh-CN'
 })
 afterEach(() =>
@@ -75,6 +77,20 @@ afterEach(() =>
 
 describe('完整播放事件的本地快照', () =>
 {
+  it('撤销档案权限后立即移除事件和同传并停止读取，录像观看权仍有效', async () =>
+  {
+    const context = setupFeed(true)
+    await flushPromises()
+    expect(context.state.events.value).toHaveLength(1)
+    auth.canViewLiveArchives = false
+    await nextTick()
+    expect(auth.canViewRecordings).toBe(true)
+    expect(context.state.events.value).toEqual([])
+    expect(context.state.translations.value).toEqual([])
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
   it('乱序新增只归并增量，重复游标页不替换已有对象或触发列表重建', async () =>
   {
     read.mockResolvedValueOnce(snapshot([event(1, 1000), event(3, 9000)]))

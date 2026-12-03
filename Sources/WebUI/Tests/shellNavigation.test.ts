@@ -73,7 +73,7 @@ describe('页面导航与面包屑', () =>
     ['/analytics', ['直播分析']],
     ['/trash', ['个人回收站']],
     ['/account', ['账户设置']],
-    ['/admin/targets', ['管理', '录制管理']],
+    ['/admin/targets', ['管理', '采集管理']],
     ['/admin/accounts', ['管理', 'B站账号']],
     ['/admin/users', ['管理', '用户与邀请']],
     ['/admin/clips', ['管理', '切片管理']],

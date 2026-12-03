@@ -34,21 +34,22 @@
     <div class="media-grid">
       <SessionCard v-for="session in sessions" :key="session.id" :session="session"
                    :streamer-name="streamerNames[session.streamerId]" :selected="session.id === selectedId" pick-mode
+                   :disabled="session.archiveState === 'Missing'" :title="session.archiveState === 'Missing' ? t('archives.eventsMissing') : undefined"
                    @pick="emit('pick', session.id)"/>
     </div>
     <LoadMoreButton :has-more="hasMore" :loading="loadingMore" @load="loadMore"/>
     <EmptyState v-if="!sessions.length && !loading && !sessionError"
-                :title="searchQuery ? t('views.common.noMatchingRecordings') : t('views.common.noRecordings')"/>
+                :title="t('archives.sessionsEmpty')"/>
   </div>
 </template>
 
 <script setup lang="ts">
 import {computed, onScopeDispose, ref, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
-import {MediaAPI} from '@/apis/MediaAPI'
-import {useSessionPages} from '@/composables/useSessionPages'
+import {LiveArchiveAPI} from '@/apis/LiveArchiveAPI'
+import {usePagedSessions} from '@/composables/useSessionPages'
 import {usePolling} from '@/composables/usePolling'
-import type {Streamer} from '@/models/media'
+import type {ArchiveStreamer} from '@/models/liveArchive'
 import {formatNumber} from '@/utilities/format'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LoadMoreButton from '@/components/common/LoadMoreButton.vue'
@@ -61,7 +62,7 @@ const {t} = useI18n()
 const search = ref<string | null>('')
 const searchQuery = ref('')
 const streamerId = ref<string>()
-const streamers = ref<Streamer[]>([])
+const streamers = ref<ArchiveStreamer[]>([])
 const streamerLoading = ref(false)
 const streamerError = ref('')
 const {
@@ -70,9 +71,10 @@ const {
   loadingMore,
   hasMore,
   error: sessionError,
-  reload,
+  retry: retrySessions,
   loadMore
-} = useSessionPages(() => ({streamerId: streamerId.value, search: searchQuery.value}))
+} = usePagedSessions(() => ({streamerId: streamerId.value, search: searchQuery.value}),
+  (id, search, before, take) => LiveArchiveAPI.sessions({streamerId: id, search, before, take}))
 const streamerNames = computed(() => Object.fromEntries(streamers.value.map(streamer => [streamer.id, streamer.name])))
 const selectedStreamer = computed(() => streamers.value.find(streamer => streamer.id === streamerId.value))
 const visibleStreamers = computed(() => streamers.value.filter(streamer => !searchQuery.value || streamer.name.toLowerCase().includes(searchQuery.value.toLowerCase()) || String(streamer.roomId).includes(searchQuery.value)))
@@ -93,7 +95,7 @@ function chooseStreamer(id?: string): void {
 async function loadStreamers(): Promise<void> {
   streamerLoading.value = true
   try {
-    const result = await MediaAPI.streamers()
+    const result = await LiveArchiveAPI.streamers()
     if (!disposed) {
       streamers.value = result
       streamerError.value = ''
@@ -110,7 +112,7 @@ async function loadStreamers(): Promise<void> {
 }
 
 function retry(): void {
-  void reload()
+  void retrySessions()
   void loadStreamers()
 }
 

@@ -1,0 +1,137 @@
+using MongoDB.Bson;
+using Yohuke.LiveRecorder.Domain;
+
+namespace Yohuke.LiveRecorder.Infrastructure.Tasks;
+
+internal static partial class TaskHistoryProjection
+{
+    private static List<BsonDocument> PlatformCollection()
+    {
+        var videos = And(Eq("$Kind", "VideoDirectory"), Eq("$State", "Completed"), Eq("$DirectoryComplete", true));
+        BsonValue selectedBatch = IfNull("$StatisticsBatchId", IfNull("$LastStatisticsBatchId", BsonNull.Value));
+        var scheduling = Or(Ne(IfNull("$StatisticsBatchId", BsonNull.Value), BsonNull.Value), And(
+            Ne(IfNull("$PublishedAtUtc", BsonNull.Value), BsonNull.Value), Eq(selectedBatch, BsonNull.Value),
+            Eq(IfNull("$StatisticsScheduledAtUtc", BsonNull.Value), BsonNull.Value)));
+        var cancelledDispatch = Ne(IfNull("$StatisticsDispatchCancelledAtUtc", BsonNull.Value), BsonNull.Value);
+        var pendingDispatch = And(videos, Gt(IfNull("$ItemCount", 0), 0), scheduling, Eq(cancelledDispatch, false));
+        var undispatched = Maximum(0, new BsonDocument("$subtract", new BsonArray { IfNull("$ItemCount", 0), "$_statistics.Total" }));
+        var queued = Cond(pendingDispatch, undispatched, 0);
+        var cancelled = Cond(cancelledDispatch, undispatched, 0);
+        var cancelledCount = AddNumbers("$_statistics.Cancelled", cancelled);
+        var statisticsEnd = Maximum("$_statistics.FinishedAtUtc", "$StatisticsDispatchCancelledAtUtc");
+        var stats = new BsonDocument
+        {
+            { "Total", AddNumbers("$_statistics.Total", queued, cancelled) },
+            { "Queued", AddNumbers("$_statistics.Queued", queued) },
+            { "Running", "$_statistics.Running" }, { "Completed", "$_statistics.Completed" }, { "Failed", "$_statistics.Failed" },
+            { "Cancelled", cancelledCount }, { "Skipped", "$_statistics.Skipped" }, { "StartedAtUtc", "$_statistics.StartedAtUtc" },
+            { "FinishedAtUtc", statisticsEnd }, { "LastUpdatedAtUtc", Maximum("$_statistics.LastUpdatedAtUtc", "$StatisticsDispatchCancelledAtUtc") },
+            { "Error", "$_statistics.Error" }
+        };
+        var data = new BsonDocument
+        {
+            { "CollectionJob", Fields("_id", "Kind", "State", "CreatedAtUtc", "FinishedAtUtc", "ObservedAtUtc", "RequestStartedAtUtc",
+                "PublishingStartedAtUtc", "PublishedAtUtc", "CollectionStartedAtUtc", "WorkerId", "Page", "Attempts", "TotalCount", "ItemCount", "IsActive",
+                "DirectoryComplete", "StatisticsScheduledAtUtc", "StatisticsBatchId", "LastStatisticsBatchId", "StatisticsDispatchCancelledAtUtc", "Error") },
+            { "Statistics", Cond(videos, stats, BsonNull.Value) },
+            { "Error", IfNull("$Error", "$_statistics.Error") },
+            { "LastUpdatedAtUtc", Maximum("$_statistics.LastUpdatedAtUtc", "$StatisticsDispatchCancelledAtUtc",
+                "$FinishedAtUtc", "$ObservedAtUtc", "$RequestStartedAtUtc", "$CreatedAtUtc") }
+        };
+        return
+        [
+            new("$match", new BsonDocument("Kind", new BsonDocument("$in", new BsonArray { "Followers", "VideoDirectory" }))),
+            Lookup("streamers", "StreamerId", "_source", new("Name", 1)),
+            VideoStatisticsLookup(videos, selectedBatch),
+            new("$set", new BsonDocument("_statistics", IfNull(First("$_statistics"), new BsonDocument
+                { { "Total", 0 }, { "Queued", 0 }, { "Running", 0 }, { "Completed", 0 }, { "Failed", 0 }, { "Cancelled", 0 }, { "Skipped", 0 } }))),
+            Project("platformCollection", Cond(Eq("$Kind", "Followers"), "CollectFollowers", "CollectVideos"),
+                IfNull(First("$_source.Name"), "$StreamerId"), BsonNull.Value, UserOrigin(), Initiator(), IfNull("$Provenance.InitiatorName", ""),
+                IfNull("$_statistics.WorkerId", "$WorkerId"), Cond(videos, VideoState(pendingDispatch, cancelledCount), NormalizedCollectionState()), data,
+                finishedAt: Maximum(statisticsEnd, "$FinishedAtUtc", "$PublishedAtUtc"), attempt: "$Attempts")
+        ];
+    }
+
+    private static BsonDocument VideoStatisticsLookup(BsonValue videos, BsonValue selectedBatch)
+    {
+        var legacyId = new BsonDocument("$split", new BsonArray { "$_id", ":" });
+        var legacyBatch = Cond(Gt(new BsonDocument("$size", legacyId), 1), new BsonDocument("$arrayElemAt", new BsonArray { legacyId, 0 }), "$CreatedAtUtc");
+        var active = Eq(IfNull("$IsActive", true), true);
+        var failed = In("$State", "Failed", "Unavailable");
+        var ranking = new BsonDocument { { "_workerRank", Cond(Ne(IfNull("$WorkerId", BsonNull.Value), BsonNull.Value),
+            Cond(And(active, Eq("$State", "Running")), 2, 1), 0) },
+            { "_failureRank", Cond(And(failed, Ne(IfNull("$Error", BsonNull.Value), BsonNull.Value)), 1, 0) },
+            { "_lastUpdate", Maximum("$FinishedAtUtc", "$PublishedAtUtc", "$ObservedAtUtc", "$RequestStartedAtUtc", "$CreatedAtUtc") } };
+        var group = new BsonDocument
+        {
+            { "_id", "$_batch" }, { "CreatedAtUtc", new BsonDocument("$max", "$CreatedAtUtc") },
+            { "Total", new BsonDocument("$sum", 1) }, { "Queued", SumWhen(And(active, In("$State", "Queued", "WaitingForAccount"))) },
+            { "Running", SumWhen(And(active, Eq("$State", "Running"))) }, { "Completed", SumWhen(Eq("$State", "Completed")) },
+            { "Failed", SumWhen(failed) }, { "Cancelled", SumWhen(Eq("$State", "Cancelled")) }, { "Skipped", SumWhen(Eq("$State", "Skipped")) },
+            { "StartedAtUtc", new BsonDocument("$min", "$CollectionStartedAtUtc") },
+            { "FinishedAtUtc", new BsonDocument("$max", "$FinishedAtUtc") }, { "LastUpdatedAtUtc", new BsonDocument("$max", "$_lastUpdate") },
+            { "WorkerId", Top("_workerRank", "$WorkerId") }, { "Error", Top("_failureRank", Cond(failed, "$Error", BsonNull.Value)) }
+        };
+        return new("$lookup", new BsonDocument
+        {
+            { "from", PlatformCollectionJob.COLLECTION },
+            { "let", new BsonDocument { { "parent", Cond(videos, "$_id", BsonNull.Value) }, { "selectedBatch", selectedBatch } } },
+            { "pipeline", new BsonArray
+            {
+                new BsonDocument("$match", new BsonDocument
+                {
+                    { "Kind", "VideoStatistics" }, { "$expr", And(Ne("$$parent", BsonNull.Value), Eq("$DirectoryJobId", "$$parent")) }
+                }),
+                new BsonDocument("$set", new BsonDocument("_batch", IfNull("$StatisticsBatchId", legacyBatch))),
+                new BsonDocument("$match", new BsonDocument("$expr", Or(Eq("$$selectedBatch", BsonNull.Value), Eq("$_batch", "$$selectedBatch")))),
+                new BsonDocument("$set", ranking), new BsonDocument("$group", group),
+                new BsonDocument("$sort", new BsonDocument { { "CreatedAtUtc", -1 }, { "_id", -1 } }), new BsonDocument("$limit", 1)
+            } },
+            { "as", "_statistics" }
+        });
+    }
+
+    private static BsonDocument VideoState(BsonValue pendingDispatch, BsonValue cancelledCount)
+    {
+        var outstanding = Or(pendingDispatch, Gt("$_statistics.Queued", 0), Gt("$_statistics.Running", 0));
+        var started = Or(Gt("$_statistics.Running", 0), Gt("$_statistics.Completed", 0), Gt("$_statistics.Failed", 0),
+            Ne(IfNull("$_statistics.StartedAtUtc", BsonNull.Value), BsonNull.Value));
+        var hasErrors = Or(Gt("$_statistics.Failed", 0), Gt(cancelledCount, 0));
+        return Cond(outstanding, Cond(started, "Running", "Queued"), Cond(hasErrors,
+            Cond(Gt("$_statistics.Completed", 0), "Partial", Cond(Gt("$_statistics.Failed", 0), "Failed", "Cancelled")), "Completed"));
+    }
+
+    private static List<BsonDocument> GuardCollection() =>
+    [
+        Lookup("streamers", "StreamerId", "_source", new("Name", 1)),
+        Lookup("audience_guard_work", "_id", "_work", new BsonDocument
+        {
+            { "NextPage", 1 }, { "TotalPages", 1 }, { "WorkerId", 1 }, { "CompletedWorkerId", 1 }, { "Attempts", 1 }
+        }),
+        Project("platformCollection", Literal("CollectGuards"), IfNull(First("$_source.Name"), "$StreamerId"), BsonNull.Value,
+            UserOrigin(), Initiator(), IfNull("$Provenance.InitiatorName", ""), IfNull(First("$_work.WorkerId"), First("$_work.CompletedWorkerId")),
+            Cond(Eq("$State", "Published"), "Completed", NormalizedCollectionState()), new BsonDocument
+            {
+                { "GuardSnapshot", Fields("_id", "CreatedAtUtc", "State", "ObservedAtUtc", "CollectionStartedAtUtc", "PublishingStartedAtUtc",
+                    "FinishedAtUtc", "PublishedAtUtc", "MemberCount", "ExpectedCount", "CompletedPages", "TotalPages", "CollectionWaitReason", "Error", "IsActive") },
+                { "GuardNextPage", First("$_work.NextPage") }, { "GuardTotalPages", First("$_work.TotalPages") },
+                { "LastUpdatedAtUtc", Maximum("$FinishedAtUtc", "$PublishingStartedAtUtc", "$CollectionStartedAtUtc", "$ObservedAtUtc", "$CreatedAtUtc") },
+                { "Error", "$Error" }
+            }, finishedAt: Maximum("$FinishedAtUtc", "$PublishedAtUtc"), attempt: First("$_work.Attempts"))
+    ];
+
+    private static BsonDocument NormalizedCollectionState() => Cond(Eq("$State", "WaitingForAccount"), "Queued",
+        Cond(Eq("$State", "Unavailable"), "Failed", "$State"));
+
+    private static BsonDocument Fields(params string[] names) => new(names.Select(name => new BsonElement(name, "$" + name)));
+    private static BsonDocument In(BsonValue value, params string[] options) => new("$in", new BsonArray { value, new BsonArray(options) });
+    private static BsonDocument Gt(BsonValue first, BsonValue second) => new("$gt", new BsonArray { first, second });
+    private static BsonDocument Ne(BsonValue first, BsonValue second) => new("$ne", new BsonArray { first, second });
+    private static BsonDocument Maximum(params BsonValue[] values) => new("$max", new BsonArray(values));
+    private static BsonDocument AddNumbers(params BsonValue[] values) => new("$add", new BsonArray(values));
+    private static BsonDocument SumWhen(BsonValue condition) => new("$sum", Cond(condition, 1, 0));
+    private static BsonDocument Top(string rank, BsonValue output) => new("$top", new BsonDocument
+    {
+        { "sortBy", new BsonDocument { { rank, -1 }, { "_lastUpdate", -1 }, { "_id", -1 } } }, { "output", output }
+    });
+}

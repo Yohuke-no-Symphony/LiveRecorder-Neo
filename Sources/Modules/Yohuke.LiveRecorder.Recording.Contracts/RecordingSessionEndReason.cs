@@ -5,5 +5,6 @@ public enum RecordingSessionEndReason
 {
     None,
     OfflineGraceExpired,
-    MediaTimeout
+    MediaTimeout,
+    MonitoringStopped
 }

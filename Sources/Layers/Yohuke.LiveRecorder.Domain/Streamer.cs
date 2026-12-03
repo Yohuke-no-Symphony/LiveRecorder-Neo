@@ -1,3 +1,5 @@
+using Yohuke.LiveRecorder.Recording.Contracts;
+
 namespace Yohuke.LiveRecorder.Domain;
 
 /// <summary>主播资料及持续录制目标。</summary>
@@ -11,9 +13,11 @@ public sealed class Streamer : Entity
     public string DirectoryName { get; set; } = "";
     public bool Enabled { get; set; } = true;
     public bool IsMonitored { get; set; } = true;
+    public bool? DataCollectionEnabled { get; set; }
     public string? AccountId { get; set; }
     public int? Quality { get; set; }
     public bool? RecordDanmu { get; set; }
+    public RecordingCaptureMode CaptureMode { get; set; }
     public long? SegmentBytes { get; set; }
     public bool IsLive { get; set; }
     public string State { get; set; } = "Waiting";

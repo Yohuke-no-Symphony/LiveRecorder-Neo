@@ -1,4 +1,5 @@
 using MongoDB.Driver;
+using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Application.Tasks;
@@ -34,6 +35,7 @@ public sealed class TaskLogService(TaskHistoryService history, TranscodeWorkerLo
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }
         var workerId = task.WorkerId;
+        var logAttempt = kind == "recording" || task.Attempt == 0 ? (int?)null : task.Attempt;
         if (kind == "transcode")
         {
             var job = await context.Collection<TranscodeJob>("transcodeJobs").Find(value => value.Id == id).FirstOrDefaultAsync(cancellationToken);
@@ -60,6 +62,13 @@ public sealed class TaskLogService(TaskHistoryService history, TranscodeWorkerLo
         {
             workerId = TaskEventLogStore.LOCAL_WORKER_ID;
         }
+        else if (kind == "platformCollection" && stage == PlatformCollectionAssignment.VIDEO_DIRECTORY_STAGE)
+        {
+            workerId = await context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION)
+                .Find(row => row.Id == id && row.Kind == PlatformCollectionAssignment.VIDEO_DIRECTORY)
+                .Project(row => row.WorkerId).FirstOrDefaultAsync(cancellationToken);
+            logAttempt = null;
+        }
         if (string.IsNullOrWhiteSpace(workerId))
         {
             return new();
@@ -68,8 +77,7 @@ public sealed class TaskLogService(TaskHistoryService history, TranscodeWorkerLo
         {
             await RestoreRecordingDiagnosticAsync(workerId, id, cancellationToken);
         }
-        return await logs.ReadTaskAsync(workerId, id, kind == "recording" || task.Attempt == 0 ? null : task.Attempt,
-            stage, after, take, cancellationToken);
+        return await logs.ReadTaskAsync(workerId, id, logAttempt, stage, after, take, cancellationToken);
     }
 
     private async Task RestoreRecordingDiagnosticAsync(string workerId, string sessionId, CancellationToken cancellationToken)

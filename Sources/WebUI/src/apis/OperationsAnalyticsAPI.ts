@@ -1,4 +1,6 @@
 import { query, request } from './APIBase'
+import type { GuardMembershipPage } from '@/models/guardMemberships'
+import type { OperationsAnalyticsSources } from '@/models/operationsAnalytics'
 import type {
   OperationsAnalyticsCombinations, OperationsAnalyticsHistoryFilterOptionsPage, OperationsAnalyticsHistoryFilters,
   OperationsAnalyticsHistoryPage, OperationsAnalyticsMultiRoomShares,
@@ -13,6 +15,10 @@ const presetsPath = BASE + '/presets'
 const presetPath = (id: string) => presetsPath + '/' + encodeURIComponent(id)
 
 export const OperationsAnalyticsAPI = {
+  sessionScope: (sessionId: string, signal?: AbortSignal) =>
+    request<Pick<OperationsAnalyticsQuery, 'roomIds' | 'startDate' | 'endDate'>>(BASE + '/session-scope/' + encodeURIComponent(sessionId), { signal }),
+  sources: (id: string, page: number, signal?: AbortSignal) =>
+    request<OperationsAnalyticsSources>(reportPath(id) + '/sources' + query({ snapshot: true, page }), { signal }),
   rooms: (signal?: AbortSignal) => request<OperationsAnalyticsRooms>(BASE + '/rooms', { signal }),
   presets: (signal?: AbortSignal) => request<OperationsAnalyticsPresets>(presetsPath, { signal }),
   savePreset: (preset: OperationsAnalyticsPresetRequest, id?: string, signal?: AbortSignal) =>
@@ -31,6 +37,8 @@ export const OperationsAnalyticsAPI = {
     request<OperationsAnalyticsReportStatus>(reportPath(id) + query({ snapshot: true }), { signal }),
   combinations: (id: string, page: number, signal?: AbortSignal) =>
     request<OperationsAnalyticsCombinations>(reportPath(id) + '/combinations' + query({ page, snapshot: true }), { signal }),
+  guards: (id: string, page: number, signal?: AbortSignal) =>
+    request<GuardMembershipPage>(reportPath(id) + '/guards' + query({ page, snapshot: true }), { signal }),
   multiRoomShares: (id: string, filters: OperationsAnalyticsMultiRoomSharesQuery, signal?: AbortSignal) =>
     request<OperationsAnalyticsMultiRoomShares>(reportPath(id) + '/multi-room-shares' + query({ snapshot: true }), {
       method: 'POST', body: JSON.stringify(filters), signal,

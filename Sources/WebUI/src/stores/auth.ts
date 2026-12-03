@@ -43,11 +43,17 @@ export const useAuthStore = defineStore('auth', () =>
   const canManageLiveMarkers = computed(() => canViewRecordings.value && hasPermission(PERMISSIONS.manageLiveMarkers))
   const canManageRecordings = computed(() => hasPermission(PERMISSIONS.manageRecordings))
   const canConfigureRecordings = computed(() => canViewRecordings.value && hasPermission(PERMISSIONS.configureRecordings))
-  const canViewAnalytics = computed(() => canViewRecordings.value && hasPermission(PERMISSIONS.viewAnalytics))
+  const canViewLiveArchives = computed(() => hasPermission(PERMISSIONS.viewLiveArchives))
+  const canViewArchiveSnapshots = computed(() => hasPermission(PERMISSIONS.viewArchiveSnapshots))
+  const canViewArchives = computed(() => canViewLiveArchives.value || canViewArchiveSnapshots.value)
+  const canDownloadLiveArchives = computed(() => canViewLiveArchives.value && hasPermission(PERMISSIONS.downloadLiveArchives))
+  const canPurgeLiveArchives = computed(() => canViewLiveArchives.value && hasPermission(PERMISSIONS.purgeLiveArchives))
+  const canViewAnalytics = computed(() => canViewLiveArchives.value && hasPermission(PERMISSIONS.viewAnalytics))
   const canUseAgent = computed(() => hasPermission(PERMISSIONS.useAgent))
-  const canViewOperationsAnalytics = computed(() => canViewRecordings.value && hasPermission(PERMISSIONS.viewOperationsAnalytics))
+  const canViewOperationsAnalytics = computed(() => (canViewLiveArchives.value || canViewRecordings.value) && hasPermission(PERMISSIONS.viewOperationsAnalytics))
   const canPurgeRecordings = computed(() => hasPermission(PERMISSIONS.purgeRecordings))
-  const homePath = computed(() => canViewRecordings.value ? '/' : '/account')
+  const homePath = computed(() => canViewRecordings.value ? '/' : canViewArchives.value ? '/archives'
+    : hasPermission(PERMISSIONS.manageArchiveCollection) ? '/admin/targets' : '/account')
   let initialLoad: Promise<void> | undefined
   let siteMetadataLoaded = false
 
@@ -278,5 +284,5 @@ export const useAuthStore = defineStore('auth', () =>
     initialLoad = undefined
   }
 
-  return { user, sessionGeneration: readonly(sessionGeneration), installed, requiresToken, dataDirectory, recordsDirectory, ready, providers, oauthDraft, isAdmin, hasAccess, canManageRecordings, canConfigureRecordings, canViewAnalytics, canUseAgent, canViewOperationsAnalytics, canPurgeRecordings, canViewRecordings, canDownloadRecordings, canCreateClips, canManageClips, canUploadLiveMarkers, canGenerateLiveMarkers, canManageLiveMarkers, permissionDefinitions, hasPermission, homePath, bootstrap, refresh, login, logout, clearSession, expireSession, setLanguage, setDisplayName, changeAvatar, analyticsPreferenceSaving, setAnalyticsRangePinned, playbackPreferenceSaving, setPlaybackEventRetentionCount }
+  return { user, sessionGeneration: readonly(sessionGeneration), installed, requiresToken, dataDirectory, recordsDirectory, ready, providers, oauthDraft, isAdmin, hasAccess, canManageRecordings, canConfigureRecordings, canViewAnalytics, canUseAgent, canViewOperationsAnalytics, canPurgeRecordings, canViewRecordings, canDownloadRecordings, canCreateClips, canManageClips, canUploadLiveMarkers, canGenerateLiveMarkers, canManageLiveMarkers, canViewLiveArchives, canViewArchiveSnapshots, canViewArchives, canDownloadLiveArchives, canPurgeLiveArchives, permissionDefinitions, hasPermission, homePath, bootstrap, refresh, login, logout, clearSession, expireSession, setLanguage, setDisplayName, changeAvatar, analyticsPreferenceSaving, setAnalyticsRangePinned, playbackPreferenceSaving, setPlaybackEventRetentionCount }
 })

@@ -1,6 +1,7 @@
 <template>
   <ContentCard :title="title">
     <template v-if="$slots.suffix" #suffix><slot name="suffix"/></template>
+    <slot name="summary"/>
     <div v-if="$slots.controls" class="operations-chart-controls"><slot name="controls"/></div>
     <p v-if="description" class="text-caption text-medium-emphasis mb-2">{{ description }}</p>
     <EChartSurface v-if="rows.length && option" :option="option" :height="height"

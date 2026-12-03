@@ -72,7 +72,7 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                     }
                     foreach (var target in targets.Where(x => !workers.ContainsKey(x.Id)))
                     {
-                        if (ownership is not null && await ownership.FindReadyWorkerAsync(stoppingToken) is not null)
+                        if (ownership is not null && await ownership.FindReadyWorkerAsync(stoppingToken, target) is not null)
                         {
                             var reserved = await ownership.GetAsync(target.RoomId, stoppingToken);
                             if (reserved is null || reserved.State == "Released" || reserved.OwnerKind != "Local" || reserved.OwnerId != localOwnerId)
@@ -197,10 +197,13 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                             LastMediaReceivedAtUtc = session.LastMediaReceivedAtUtc,
                             TimeoutAnchorUtc = clock.GetUtcNow().UtcDateTime, LiveTime = session.LiveTime
                         };
-                        lifecycle ??= new(session.Lifecycle, clock, settings.SessionGraceMinutes, timeoutMinutes);
-                        inactivity ??= new(TimeSpan.FromMinutes(timeoutMinutes), clock,
-                            lifecycle.State.LastMediaReceivedAtUtc ?? session.LastMediaReceivedAtUtc ?? lifecycle.State.TimeoutAnchorUtc, cancellationToken);
-                        inactivity.Configure(TimeSpan.FromMinutes(timeoutMinutes));
+                        lifecycle ??= new(session.Lifecycle, clock, settings.SessionGraceMinutes, timeoutMinutes, session.CaptureMode);
+                        if (session.CaptureMode == RecordingCaptureMode.Video)
+                        {
+                            inactivity ??= new(TimeSpan.FromMinutes(timeoutMinutes), clock,
+                                lifecycle.State.LastMediaReceivedAtUtc ?? session.LastMediaReceivedAtUtc ?? lifecycle.State.TimeoutAnchorUtc, cancellationToken);
+                            inactivity.Configure(TimeSpan.FromMinutes(timeoutMinutes));
+                        }
                         if (lifecycle.Evaluate(settings.SessionGraceMinutes, timeoutMinutes) != RecordingSessionEndReason.None)
                         {
                             await StopEventCaptureAsync(eventCapture);
@@ -211,12 +214,12 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                             lifecycle = null;
                             sessionPublished = false;
                             publicationPending = false;
-                            inactivity.Dispose();
+                            inactivity?.Dispose();
                             inactivity = null;
                             pendingRoom = null;
                             continue;
                         }
-                        token = inactivity.Token;
+                        token = inactivity?.Token ?? cancellationToken;
                     }
                     target = await context.Collection<Streamer>("streamers").Find(value => value.Id == id).FirstOrDefaultAsync(token);
                     if (target is null || !target.Enabled || !target.IsMonitored)
@@ -225,6 +228,10 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                     }
                     var room = pendingRoom ?? await GetRoomWithLifecycleAsync(target, lifecycle, false, monitorIntervalSeconds, token);
                     pendingRoom = null;
+                    if (!room.IsLive)
+                    {
+                        await UpdateTargetAsync(target, room, "Waiting", null, token);
+                    }
                     if (session is not null && lifecycle is not null)
                     {
                         lifecycle.ObserveRoom(room.IsLive, GetLiveTime(room), clock.GetUtcNow().UtcDateTime);
@@ -245,7 +252,6 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                             continue;
                         }
                     }
-                    await UpdateTargetAsync(target, room, room.IsLive && sessionPublished ? "Recording" : "Waiting", null, token);
                     if (!room.IsLive)
                     {
                         if (session is not null)
@@ -255,9 +261,54 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                         retryDelay = TimeSpan.FromSeconds(monitorIntervalSeconds);
                         continue;
                     }
+                    await UpdateTargetAsync(target, room, sessionPublished ? "Recording" : "Waiting", null, token);
+                    var dataOnly = (session?.CaptureMode ?? target.CaptureMode) == RecordingCaptureMode.DataOnly;
                     if (AvailableBytes(paths.RecordsDirectory) < settings.MinimumFreeBytes)
                     {
+                        if (dataOnly)
+                        {
+                            await StopEventCaptureAsync(eventCapture);
+                            eventCapture = null;
+                        }
                         throw new InfrastructureException(MessageCode.RECORDING_DISK_SPACE_LOW, 507);
+                    }
+                    if (dataOnly)
+                    {
+                        if (session is null)
+                        {
+                            session = PrepareSession(target, room, GetLiveTime(room), settings);
+                            lifecycle = new(new() { TimeoutAnchorUtc = session.StartedAtUtc, LiveTime = session.LiveTime },
+                                clock, settings.SessionGraceMinutes, timeoutMinutes, session.CaptureMode);
+                            lifecycle.ObserveRoom(true, GetLiveTime(room), clock.GetUtcNow().UtcDateTime);
+                            session.Lifecycle = lifecycle.State;
+                            publicationPending = true;
+                        }
+                        if (eventCapture is { IsCompleted: true })
+                        {
+                            await StopEventCaptureAsync(eventCapture);
+                            eventCapture = null;
+                        }
+                        if (eventCapture is null)
+                        {
+                            capture ??= await PrepareCaptureAsync(session, token);
+                            await RegisterCaptureAsync(session, capture, token);
+                            var captureStartedAt = capture.StartedAtUtc;
+                            var dataLifecycle = lifecycle!;
+                            eventCapture = new(session, target, MediaPaths.Resolve(paths.RecordsDirectory, capture.DirectoryPath),
+                                (value, streamer, writer, stop) => CaptureEventsAsync(value, streamer, writer, dataLifecycle, captureStartedAt, stop),
+                                cancellationToken);
+                            sessionPublished = true;
+                            await projections.PublishLocalAsync(session, [], capture.Id, false, token);
+                        }
+                        if (publicationPending)
+                        {
+                            await PublishSessionAsync(session, target, room, token);
+                            publicationPending = false;
+                        }
+                        await UpdateTargetAsync(target, room, "Recording", null, token);
+                        retrySeconds = 2;
+                        retryDelay = TimeSpan.FromSeconds(monitorIntervalSeconds);
+                        continue;
                     }
                     LiveStreamDescriptor source;
                     try
@@ -277,7 +328,7 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                         {
                             TimeoutAnchorUtc = clock.GetUtcNow().UtcDateTime, LiveTime = GetLiveTime(room)
                         };
-                        lifecycle = new(session.Lifecycle, clock, settings.SessionGraceMinutes, timeoutMinutes);
+                        lifecycle = new(session.Lifecycle, clock, settings.SessionGraceMinutes, timeoutMinutes, session.CaptureMode);
                         lifecycle.ObserveRoom(true, GetLiveTime(room), clock.GetUtcNow().UtcDateTime);
                         session.Lifecycle = lifecycle.State;
                         sessionPublished = false;
@@ -542,7 +593,13 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
     {
         while (true)
         {
-            if (lifecycle.State.LastObservedIsLive == false || lifecycle.Evaluate() != RecordingSessionEndReason.None)
+            if (lifecycle.State.LastObservedIsLive == false)
+            {
+                var offline = initialRoom with { IsLive = false };
+                await UpdateTargetAsync(target, offline, "Waiting", null, cancellationToken);
+                return offline;
+            }
+            if (lifecycle.Evaluate() != RecordingSessionEndReason.None)
             {
                 return initialRoom with { IsLive = false };
             }
@@ -551,6 +608,10 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
             {
                 var room = await GetRoomWithLifecycleAsync(target, lifecycle, true, monitorIntervalSeconds, cancellationToken);
                 lifecycle.ObserveRoom(room.IsLive, GetLiveTime(room), clock.GetUtcNow().UtcDateTime);
+                if (!room.IsLive)
+                {
+                    await UpdateTargetAsync(target, room, "Waiting", null, cancellationToken);
+                }
                 await projections.SynchronizeLifecycleAsync(sessionId, lifecycle.State, cancellationToken);
                 if (!room.IsLive || lifecycle.Evaluate() != RecordingSessionEndReason.None)
                 {
@@ -667,6 +728,8 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
     {
         var now = clock.GetUtcNow().UtcDateTime;
         var zone = TimeZoneInfo.FindSystemTimeZoneById(settings.TimeZone);
+        var dataOnly = target.CaptureMode == RecordingCaptureMode.DataOnly;
+        var hasDanmu = dataOnly || (target.RecordDanmu ?? settings.RecordDanmu);
         var session = new BroadcastSession
         {
             StreamerId = target.Id,
@@ -676,8 +739,11 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
             LiveTime = liveTime,
             StartedAtUtc = now,
             LastMediaAtUtc = now,
-            HasDanmu = target.RecordDanmu ?? settings.RecordDanmu,
-            AutoTranscodeEligible = true
+            CaptureMode = target.CaptureMode,
+            HasDanmu = hasDanmu,
+            ArchiveState = hasDanmu ? SessionArchiveState.Available : SessionArchiveState.NotCaptured,
+            MediaState = dataOnly ? SessionMediaState.None : SessionMediaState.Available,
+            AutoTranscodeEligible = !dataOnly
         };
         var name = TimeZoneInfo.ConvertTimeFromUtc(now, zone).ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
         var streamerDirectory = string.IsNullOrEmpty(target.DirectoryName) ? MediaPaths.SafeName(room.Name) + "_" + room.Uid : target.DirectoryName;
@@ -692,8 +758,11 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
     {
         await JsonFiles.WriteAsync(Path.Combine(paths.RecordsDirectory, target.DirectoryName, "主播信息.json"), room, cancellationToken);
         await TrySaveTargetAsync(target, cancellationToken);
-        await publisher.PublishAsync("session", session.Id, cancellationToken: cancellationToken);
-        await WriteTaskLogAsync(session, "Capturing", "Information", "The local broadcast archive was published after receiving valid media.",
+        await publisher.PublishAsync(RecordingSessionProjectionService.StatusTopic(session.CaptureMode), session.Id, cancellationToken: cancellationToken);
+        var message = session.CaptureMode == RecordingCaptureMode.DataOnly
+            ? "The local broadcast archive was published for event capture."
+            : "The local broadcast archive was published after receiving valid media.";
+        await WriteTaskLogAsync(session, "Capturing", "Information", message,
             cancellationToken, "recording-start:" + session.Id, session.StartedAtUtc);
     }
 
@@ -703,10 +772,11 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
         session.Lifecycle = lifecycle.State;
         await SaveSessionStateAsync(session, cancellationToken);
         await SealCaptureAsync(session, capture, cancellationToken);
-        session.EndedAtUtc = session.LastMediaAtUtc;
+        session.EndedAtUtc = session.CaptureMode == RecordingCaptureMode.DataOnly ? lifecycle.State.EndedAtUtc ?? clock.GetUtcNow().UtcDateTime
+            : session.LastMediaAtUtc;
         session.State = "Completed";
         await projections.SynchronizeLifecycleAsync(session.Id, session.Lifecycle, cancellationToken);
-        await WriteTaskLogAsync(session, "Capturing", "Information", "The local broadcast archive is closed; committed media has been preserved.",
+        await WriteTaskLogAsync(session, "Capturing", "Information", "The local broadcast archive is closed; all committed content has been preserved.",
             cancellationToken, "recording-close:" + session.Id + ":" + session.EndedAtUtc.Value.Ticks / TimeSpan.TicksPerMillisecond, session.EndedAtUtc);
         await WriteTaskLogAsync(session, "Uploading", "Information", "The broadcast archive is stored on the main server; no worker upload is required.",
             cancellationToken, "recording-local-archive:" + session.Id + ":" + session.EndedAtUtc.Value.Ticks / TimeSpan.TicksPerMillisecond, session.EndedAtUtc);
@@ -791,7 +861,7 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
         {
             await SessionManifestFiles.WriteAsync(Path.Combine(MediaPaths.Resolve(paths.RecordsDirectory, session.DirectoryPath), "场次.json"), new SessionManifest { Session = current ?? session, Segments = segments }, cancellationToken);
         }
-        await publisher.PublishAsync("session", session.Id, cancellationToken: cancellationToken);
+        await publisher.PublishAsync(RecordingSessionProjectionService.StatusTopic(session.CaptureMode), session.Id, cancellationToken: cancellationToken);
     }
 
     private async Task UpdateTargetAsync(Streamer target, LiveRoomSnapshot room, string state, string? error, CancellationToken cancellationToken)
@@ -846,6 +916,22 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                 if (manifest is null)
                 {
                     continue;
+                }
+                var stored = await context.Collection<BroadcastSession>("sessions").Find(value => value.Id == manifest.Session.Id)
+                    .FirstOrDefaultAsync(cancellationToken);
+                if (stored is { MediaState: SessionMediaState.InTrash or SessionMediaState.Purged })
+                {
+                    continue;
+                }
+                if (stored is { ArchiveState: SessionArchiveState.Purged } && manifest.Session.ArchiveState != SessionArchiveState.Purged)
+                {
+                    manifest.Session = stored;
+                    manifest.Segments.RemoveAll(segment => segment.Revision != stored.MediaRevision || !File.Exists(MediaPaths.Resolve(paths.RecordsDirectory,
+                        segment.RootRelativePath ?? Path.Combine(stored.DirectoryPath, segment.RelativePath))));
+                }
+                if (manifest.Session.MediaState != SessionMediaState.Available)
+                {
+                    manifest.Segments.Clear();
                 }
                 if (manifest.Captures.Count == 0 && manifest.Session.RecordingAssignmentId is null && manifest.Segments.Count > 0)
                 {

@@ -10,6 +10,25 @@ public sealed class RecordingSessionLifecycleTests
 {
     private static DateTimeOffset StartedAtUtc => new(2026, 11, 17, 0, 0, 0, TimeSpan.Zero);
 
+    /// <summary>仅数据场次在恢复后仍只按平台离线宽限结束。</summary>
+    [Fact]
+    public void DataOnlySessionIgnoresMediaTimeoutAcrossRestart()
+    {
+        var clock = new RecordingLifecycleTimeProvider(StartedAtUtc);
+        var lifecycle = new RecordingSessionLifecycle(new(), clock, 2, 1, RecordingCaptureMode.DataOnly);
+        lifecycle.ObserveRoom(true, 100, clock.GetUtcNow().UtcDateTime);
+        clock.Advance(TimeSpan.FromHours(2));
+        var recovered = new RecordingSessionLifecycle(lifecycle.State, clock, 2, 1, RecordingCaptureMode.DataOnly);
+
+        Assert.Equal(RecordingSessionEndReason.None, recovered.Evaluate());
+        Assert.Null(recovered.State.LastMediaReceivedAtUtc);
+        Assert.Equal(RecordingSessionEndReason.None, recovered.ObserveRoom(false, 100, clock.GetUtcNow().UtcDateTime));
+        clock.Advance(TimeSpan.FromMinutes(2));
+
+        Assert.Equal(RecordingSessionEndReason.OfflineGraceExpired, recovered.Evaluate());
+        Assert.Equal(StartedAtUtc.AddHours(2).AddMinutes(2).UtcDateTime, recovered.State.EndedAtUtc);
+    }
+
     /// <summary>离线查询和重复准备消息只记录第一次离线时刻。</summary>
     [Fact]
     public void OfflineObservationsPreserveTheOriginalGraceDeadline()

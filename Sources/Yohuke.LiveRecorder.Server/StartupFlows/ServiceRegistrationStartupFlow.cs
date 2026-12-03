@@ -45,6 +45,7 @@ internal sealed class ServiceRegistrationStartupFlow : IBuilderStartupFlow
         builder.Services.AddHostedService(provider => provider.GetRequiredService<MediaBandwidthScheduler>());
         builder.Services.AddSingleton<EventArchiveReader>();
         builder.Services.AddSingleton<LibraryService>();
+        builder.Services.AddSingleton<SessionArchiveService>();
         builder.Services.AddSingleton<ClipShareService>();
         builder.Services.AddSingleton<IPasswordHasher<Clip>, PasswordHasher<Clip>>();
         builder.Services.AddSingleton<ClipShareAccessCookie>();
@@ -62,6 +63,7 @@ internal sealed class ServiceRegistrationStartupFlow : IBuilderStartupFlow
         builder.Services.AddSingleton<StorageUsageMetadataService>();
         builder.Services.AddSingleton<CacheCleanupService>();
         builder.Services.AddSingleton<SessionTrashService>();
+        builder.Services.AddSingleton<SessionArchivePurgeService>();
         builder.Services.AddSingleton<SessionSegmentTrashService>();
         builder.Services.AddOptions<ContinuousPlaybackOptions>()
             .Bind(builder.Configuration.GetSection("ContinuousPlayback"))

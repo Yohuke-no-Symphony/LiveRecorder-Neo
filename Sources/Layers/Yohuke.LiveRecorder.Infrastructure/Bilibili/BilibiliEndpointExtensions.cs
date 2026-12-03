@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using MongoDB.Driver;
+using Yohuke.LiveRecorder.Application.Auth;
 using Yohuke.LiveRecorder.Application.Bilibili;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Files;
@@ -9,14 +10,16 @@ using Yohuke.LiveRecorder.Infrastructure.Persistence;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Bilibili;
 
-/// <summary>管理员直播间搜索和账号绑定接口，不接受或返回 Cookie。</summary>
+/// <summary>采集管理的直播间搜索及管理员账号绑定。</summary>
 public static class BilibiliEndpointExtensions
 {
     /// <summary>映射直播间搜索、账号管理及平台登录流程。</summary>
     public static IEndpointRouteBuilder MapBilibiliEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/admin/bilibili").RequireAuthorization(policy => policy.RequireRole("Admin"));
-        group.MapGet("/rooms/search", async (string? keyword, int? page, string? accountId, IBilibiliService service, CancellationToken ct) => Results.Ok(await service.SearchRoomsAsync(keyword ?? "", page ?? 1, accountId, ct)));
+        endpoints.MapGet("/api/admin/bilibili/rooms/search", async (string? keyword, int? page, string? accountId,
+            IBilibiliService service, CancellationToken ct) => Results.Ok(await service.SearchRoomsAsync(keyword ?? "", page ?? 1, accountId, ct)))
+            .RequireAuthorization(UserPermissionNames.MANAGE_ARCHIVE_COLLECTION);
         group.MapGet("/accounts", async (IBilibiliService service, CancellationToken ct) => Results.Ok(await service.ListAccountsAsync(ct)));
         group.MapPut("/accounts/default", async (BilibiliDefaultAccountRequest request, IBilibiliService service, CancellationToken ct) => Results.Ok(await service.SetDefaultAccountAsync(request.AccountId, ct)));
         group.MapPost("/accounts/{id}/qr", async (string id, IBilibiliService service, CancellationToken ct) => Results.Ok(await service.BeginAccountQrAsync(id, ct)));

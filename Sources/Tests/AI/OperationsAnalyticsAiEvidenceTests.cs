@@ -187,6 +187,74 @@ public sealed class OperationsAnalyticsAiEvidenceTests
         }
     }
 
+    /// <summary>个人证据使用房间代号，并保留平台的零天值、未知值及观测日期。</summary>
+    [Fact]
+    public void PersonalGuardEvidencePreservesReportedDaysAndRecordedPayments()
+    {
+        var observedAt = new DateTime(2026, 4, 10, 20, 0, 0, DateTimeKind.Utc);
+        var report = new OperationsAnalyticsReport { Query = new() { RoomIds = ["665532", "665533"] } };
+        var user = new OperationsAnalyticsUserDetail
+        {
+            Uid = "9007199254740993",
+            GuardMemberships =
+            [
+                new("665532", "guard-snapshot-a", observedAt, 3, 0, "Observed", 1, 138m),
+                new("665533", "guard-snapshot-b", observedAt, null, null, "NotListed", 2, 50m),
+                new("100066", "guard-snapshot-private", observedAt, 1, 444, "Observed", 0, 0)
+            ]
+        };
+        var aliases = OperationsAnalyticsAiEvidenceMetrics.RoomAliases(report, "en-US");
+        var evidence = OperationsAnalyticsAiEvidenceMetrics.Build(report, user, [], aliases, "en-US")
+            .Single(item => item.Id == OperationsAnalyticsAiEvidenceMetrics.GUARD_MEMBERSHIP_EVIDENCE_ID);
+
+        Assert.DoesNotContain(user.Uid, evidence.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("guard-snapshot-private", evidence.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("665532", evidence.Text, StringComparison.Ordinal);
+        using var snapshot = JsonDocument.Parse(evidence.Text);
+        var data = snapshot.RootElement;
+        Assert.Equal("BilibiliGuardRoster", data.GetProperty("source").GetString());
+        Assert.Contains("consecutive membership", data.GetProperty("guidance").GetString(), StringComparison.Ordinal);
+        Assert.Equal(2, data.GetProperty("scopedRooms").GetInt32());
+        var rooms = data.GetProperty("rooms").EnumerateArray().ToArray();
+        Assert.Equal("Room 1", rooms[0].GetProperty("room").GetString());
+        Assert.Equal("guard-snapshot-a", rooms[0].GetProperty("snapshotId").GetString());
+        Assert.Equal(observedAt, rooms[0].GetProperty("observedAtUtc").GetDateTime());
+        Assert.Equal(0, rooms[0].GetProperty("accompanyDays").GetInt32());
+        Assert.Equal(138m, rooms[0].GetProperty("guardAmount").GetDecimal());
+        Assert.Equal("NotListed", rooms[1].GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, rooms[1].GetProperty("guardLevel").ValueKind);
+        Assert.Equal(JsonValueKind.Null, rooms[1].GetProperty("accompanyDays").ValueKind);
+        Assert.Equal(2, rooms[1].GetProperty("guardCount").GetInt64());
+    }
+
+    /// <summary>群体证据沿用冻结分组值，并明确房间证据的截取范围。</summary>
+    [Fact]
+    public void GroupGuardEvidenceUsesFrozenCohortsAndBoundedRooms()
+    {
+        var roomIds = Enumerable.Range(800001, 8).Select(id => id.ToString()).ToArray();
+        var report = new OperationsAnalyticsReport { Query = new() { RoomIds = roomIds } };
+        var observedAt = new DateTime(2026, 4, 10, 20, 0, 0, DateTimeKind.Utc);
+        var rooms = roomIds.Select((roomId, index) => new OperationsGuardRoom(roomId, "snapshot-" + index,
+            observedAt, index == 0 ? "Stale" : "Observed", index,
+            [new(3, index, 0, index == 0 ? null : 0m, 0, 0m), new(null, 8, 2, 0.25m, 2, 299m)])).ToArray();
+        var aliases = OperationsAnalyticsAiEvidenceMetrics.RoomAliases(report, "zh-CN");
+        var evidence = OperationsAnalyticsAiEvidenceMetrics.Build(report, null, [], aliases, "zh-CN", guardRooms: rooms)
+            .Single(item => item.Id == OperationsAnalyticsAiEvidenceMetrics.GUARD_MEMBERSHIP_EVIDENCE_ID);
+
+        Assert.DoesNotContain(roomIds[^1], evidence.Text, StringComparison.Ordinal);
+        using var snapshot = JsonDocument.Parse(evidence.Text);
+        Assert.Equal(8, snapshot.RootElement.GetProperty("scopedRooms").GetInt32());
+        var shown = snapshot.RootElement.GetProperty("rooms").EnumerateArray().ToArray();
+        Assert.Equal(6, shown.Length);
+        Assert.Equal("直播间 8", shown[0].GetProperty("room").GetString());
+        Assert.Equal("snapshot-7", shown[0].GetProperty("snapshotId").GetString());
+        Assert.Equal(7, shown[0].GetProperty("coveredUsers").GetInt64());
+        var group = shown[0].GetProperty("groups").EnumerateArray()
+            .Single(entry => entry.GetProperty("guardLevel").ValueKind == JsonValueKind.Null);
+        Assert.Equal(0.25m, group.GetProperty("payingRate").GetDecimal());
+        Assert.Equal(299m, group.GetProperty("guardAmount").GetDecimal());
+    }
+
     /// <summary>新报表证据复用图表数字和归档坐标，个人分析只获得个人活动统计。</summary>
     [Fact]
     public void PublishedActivityEvidenceKeepsNumbersAndSampleLocations()

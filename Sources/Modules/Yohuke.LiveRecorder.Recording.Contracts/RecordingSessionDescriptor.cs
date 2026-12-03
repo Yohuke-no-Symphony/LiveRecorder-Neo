@@ -15,6 +15,7 @@ public sealed record RecordingSessionDescriptor
     public long StreamerUid { get; init; }
     public string CoverUrl { get; init; } = "";
     public bool HasDanmu { get; init; }
+    public RecordingCaptureMode CaptureMode { get; init; }
     public bool IsClosed { get; init; }
     public DateTime? EndedAtUtc { get; init; }
 }

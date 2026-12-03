@@ -48,7 +48,8 @@ public static class ManagementEndpoints
             });
         admin.MapPut("",
             async (JsonElement body, IOptions<HttpJsonOptions> jsonOptions, TaskLogRetentionSettingsService retentionSettings,
-                ISecretProtector protector, AudienceMedalCollectionService collection, ISettingsStore settingsStore, CancellationToken ct) =>
+                ISecretProtector protector, AudienceMedalCollectionService collection, PlatformCollectionService platform,
+                ISettingsStore settingsStore, CancellationToken ct) =>
             {
                 var request = ReadSettingsRequest(body, jsonOptions.Value.SerializerOptions);
                 request.PublicWebUrl = PublicWebUrlPolicy.Normalize(request.PublicWebUrl);
@@ -56,7 +57,14 @@ public static class ManagementEndpoints
                 var hasTaskLogRetention = body.EnumerateObject().Any(property => property.Name.Equals(nameof(ServerSettings.TaskLogRetentionDays), StringComparison.OrdinalIgnoreCase));
                 var hasAudienceMedals = body.EnumerateObject().Any(property =>
                     property.Name.Equals(nameof(ServerSettings.AudienceMedals), StringComparison.OrdinalIgnoreCase));
-                if (hasAudienceMedals)
+                var hasDataCollection = body.EnumerateObject().Any(property =>
+                    property.Name.Equals(nameof(ServerSettings.DataCollection), StringComparison.OrdinalIgnoreCase));
+                if (hasDataCollection)
+                {
+                    var proposed = request.DataCollection ?? throw new InfrastructureException(MessageCode.REQUEST_INVALID);
+                    await platform.ValidateSettingsAsync(proposed, (await settingsStore.GetAsync(ct)).EffectiveDataCollection(), ct);
+                }
+                else if (hasAudienceMedals)
                 {
                     var current = (await settingsStore.GetAsync(ct)).AudienceMedals;
                     if (request.AudienceMedals.WorkerId != current.WorkerId)
@@ -76,9 +84,18 @@ public static class ManagementEndpoints
                     {
                         request.TaskLogRetentionDays = previous.TaskLogRetentionDays;
                     }
-                    if (!hasAudienceMedals)
+                    if (hasDataCollection)
+                    {
+                        request.AudienceMedals = request.DataCollection!.ToLegacyMedals();
+                    }
+                    else if (hasAudienceMedals)
+                    {
+                        request.DataCollection = previous.DataCollection?.WithLegacyMedals(request.AudienceMedals);
+                    }
+                    else
                     {
                         request.AudienceMedals = previous.AudienceMedals;
+                        request.DataCollection = previous.DataCollection;
                     }
                     if (!hasOperationsDefaults)
                     {
@@ -189,6 +206,7 @@ public static class ManagementEndpoints
         var clone = JsonSerializer.Deserialize<ServerSettings>(JsonSerializer.Serialize(value, JsonFiles.Options),
             JsonFiles.Options)!;
         clone.ModelProviders = null;
+        clone.DataCollection = value.EffectiveDataCollection();
         clone.Smtp.Password = "";
         clone.TaskLogRetentionPending = null;
         clone.Agent = AiSettingsSecrets.Redact(value.Agent);
@@ -211,7 +229,7 @@ public static class ManagementEndpoints
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }
-        if (settings.AudienceMedals is null || !settings.AudienceMedals.IsValid())
+        if (settings.AudienceMedals is null || !settings.AudienceMedals.IsValid() || settings.DataCollection?.IsValid() == false)
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }

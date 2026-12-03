@@ -29,8 +29,8 @@ internal sealed class EventArtworkHttpContext : IAsyncDisposable
         {
             var builder = WebApplication.CreateBuilder(["--urls", "http://127.0.0.1:0", "--environment", "Production", "--Logging:LogLevel:Default", "Critical"]);
             builder.Services.AddAuthentication("ArtworkTest").AddScheme<AuthenticationSchemeOptions, EventArtworkTestAuthenticationHandler>("ArtworkTest", _ => { });
-            builder.Services.AddAuthorization(options => options.AddPolicy(UserPermissionNames.VIEW_RECORDINGS, policy =>
-                policy.RequireAuthenticatedUser().RequireClaim(UserPermissionNames.CLAIM_TYPE, UserPermissionNames.VIEW_RECORDINGS)));
+            builder.Services.AddAuthorization(options => options.AddPolicy(UserPermissionNames.VIEW_LIVE_ARCHIVES, policy =>
+                policy.RequireAuthenticatedUser().RequireClaim(UserPermissionNames.CLAIM_TYPE, UserPermissionNames.VIEW_LIVE_ARCHIVES)));
             builder.Services.AddSingleton(TimeProvider.System);
             builder.Services.AddSingleton<IAppPaths>(new AppPaths(context.directory, Path.Combine(context.directory, "records")));
             builder.Services.AddSingleton<IUserAvatarSource>(context.Source);
@@ -39,7 +39,7 @@ internal sealed class EventArtworkHttpContext : IAsyncDisposable
             builder.Services.AddSingleton<EventArchiveReader>();
             builder.Services.AddSingleton<SessionEventReader>();
             builder.Services.AddSingleton<EventArtworkService>();
-            builder.Services.AddSingleton<LibraryService>(_ => throw new InvalidOperationException("Session access must not run before authorization."));
+            builder.Services.AddSingleton<SessionArchiveService>(_ => throw new InvalidOperationException("Archive access must not run before authorization."));
             builder.Services.AddHttpClient("artwork");
             context.App = builder.Build();
             context.App.UseAuthentication();

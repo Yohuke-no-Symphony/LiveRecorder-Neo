@@ -21,6 +21,12 @@ public static class UserPermissionNames
     public const string VIEW_OPERATIONS_ANALYTICS = PermissionIds.VIEW_OPERATIONS_ANALYTICS;
     public const string GENERATE_ANALYTICS = PermissionIds.GENERATE_ANALYTICS;
     public const string PURGE_RECORDINGS = PermissionIds.PURGE_RECORDINGS;
+    public const string VIEW_LIVE_ARCHIVES = PermissionIds.VIEW_LIVE_ARCHIVES;
+    public const string DOWNLOAD_LIVE_ARCHIVES = PermissionIds.DOWNLOAD_LIVE_ARCHIVES;
+    public const string PURGE_LIVE_ARCHIVES = PermissionIds.PURGE_LIVE_ARCHIVES;
+    public const string VIEW_ARCHIVE_SNAPSHOTS = PermissionIds.VIEW_ARCHIVE_SNAPSHOTS;
+    public const string VIEW_ARCHIVE_SNAPSHOT_AUDIENCE = PermissionIds.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE;
+    public const string MANAGE_ARCHIVE_COLLECTION = PermissionIds.MANAGE_ARCHIVE_COLLECTION;
 
     /// <summary>判断已认证账号是否拥有指定权限，管理员拥有全部权限。</summary>
     public static bool IsGranted(ClaimsPrincipal user, string permission) =>

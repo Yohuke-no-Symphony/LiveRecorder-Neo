@@ -18,7 +18,7 @@ namespace Yohuke.LiveRecorder.Identity.Tests;
 /// <summary>验证权限声明、旧用户兼容和注册时的默认权限快照。</summary>
 public sealed class UserPermissionsTests
 {
-    /// <summary>旧数据库账号缺失权限字段时获得已确认的四项成员能力。</summary>
+    /// <summary>旧数据库账号缺失权限字段时获得默认成员能力。</summary>
     [Fact]
     public void LegacyAccountWithoutPermissionFieldKeepsAllOptionalAbilitiesDisabled()
     {

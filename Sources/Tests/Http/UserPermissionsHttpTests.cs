@@ -27,7 +27,9 @@ public sealed class UserPermissionsHttpTests
         var policies = new[]
         {
             UserPermissionNames.MANAGE_RECORDINGS, UserPermissionNames.VIEW_ANALYTICS,
-            UserPermissionNames.PURGE_RECORDINGS, UserPermissionNames.MANAGE_CLIPS
+            UserPermissionNames.PURGE_RECORDINGS, UserPermissionNames.MANAGE_CLIPS,
+            UserPermissionNames.VIEW_LIVE_ARCHIVES, UserPermissionNames.DOWNLOAD_LIVE_ARCHIVES,
+            UserPermissionNames.PURGE_LIVE_ARCHIVES, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS
         };
         for (var mask = 0; mask < (1 << policies.Length); mask++)
         {

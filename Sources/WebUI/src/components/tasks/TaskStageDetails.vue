@@ -8,7 +8,7 @@
         class="mono text-no-wrap">{{ taskStageProgress(stage) }}</span></div>
       <v-progress-linear :model-value="stage.progress ?? 0"
                          :indeterminate="stage.state === 'Running' && stage.progress == null"
-                         :color="stage.state === 'Failed' ? 'error' : stage.state === 'Completed' ? 'success' : 'primary'"
+                         :color="stage.state === 'Failed' ? 'error' : stage.state === 'Partial' ? 'warning' : stage.state === 'Completed' ? 'success' : 'primary'"
                          height="6" rounded :aria-label="t('taskHistory.stageProgress')"/>
     </div>
     <dl class="stage-metrics">

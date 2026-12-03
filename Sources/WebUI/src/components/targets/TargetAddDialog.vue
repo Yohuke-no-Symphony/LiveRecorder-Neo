@@ -7,6 +7,7 @@
                   :disabled="saveBusy" hide-details/>
         <v-switch v-model="enabled" :label="t('views.targets.enableRecording')" :disabled="saveBusy" hide-details/>
       </div>
+      <RecordingCaptureModeField v-model="captureMode" :disabled="saveBusy" class="mb-5"/>
       <v-tabs v-model="tab" color="primary" class="mb-5">
         <v-tab value="search" :disabled="saveBusy">{{ t('components.targets.automaticSearch') }}</v-tab>
         <v-tab value="manual" :disabled="saveBusy">{{ t('components.targets.manualAdd') }}</v-tab>
@@ -62,20 +63,22 @@ import {useI18n} from 'vue-i18n'
 import {MediaAPI} from '@/apis/MediaAPI'
 import {useAction} from '@/composables/useAction'
 import {useLiveRoomSearch} from '@/composables/useLiveRoomSearch'
-import type {BilibiliAccount} from '@/models/auth'
+import type {CollectionAccount, CollectionTarget} from '@/models/dataCollection'
 import type {BilibiliRoomSearchIssue} from '@/models/bilibili'
-import type {Streamer} from '@/models/media'
+import type {RecordingCaptureMode} from '@/models/media'
+import RecordingCaptureModeField from './RecordingCaptureModeField.vue'
 import RoomSearchResults from './RoomSearchResults.vue'
 
-const props = defineProps<{ accounts: BilibiliAccount[]; monitoredRoomIds: readonly string[] }>()
+const props = defineProps<{ accounts: CollectionAccount[]; monitoredRoomIds: readonly string[] }>()
 const open = defineModel<boolean>({required: true})
-const emit = defineEmits<{ added: [target: Streamer] }>()
+const emit = defineEmits<{ added: [target: CollectionTarget] }>()
 const {t} = useI18n()
 const titleId = useId()
 const manualFormId = useId()
 const tab = ref('search')
 const accountId = ref<string | null>(null)
 const enabled = ref(true)
+const captureMode = ref<RecordingCaptureMode>('Video')
 const manualRoomId = ref('')
 const savingRoomId = ref<string | null>(null)
 const accountOptions = computed(() => [{
@@ -121,7 +124,10 @@ async function addRoom(value: string): Promise<void> {
   }
   savingRoomId.value = normalized
   await runSave(async () => {
-    const target = await MediaAPI.createStreamer({roomId, accountId: accountId.value, enabled: enabled.value})
+    const target = await MediaAPI.createStreamer({
+      roomId, accountId: accountId.value, enabled: enabled.value,
+      captureMode: captureMode.value === 'DataOnly' ? captureMode.value : undefined,
+    })
     emit('added', target)
     open.value = false
   })

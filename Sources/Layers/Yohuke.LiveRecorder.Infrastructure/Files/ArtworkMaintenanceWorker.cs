@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
+using Yohuke.LiveRecorder.Infrastructure.Library;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Files;
@@ -23,7 +24,9 @@ public sealed class ArtworkMaintenanceWorker(IMongoContext context, IBootstrapSt
             {
                 if (bootstrap.IsReady)
                 {
-                    var filter = Builders<BroadcastSession>.Filter.Where(x => !x.IsTrashed && !x.IsHidden && x.ProjectionReady && (x.CoverRelativePath == null || x.CoverRelativePath == ""));
+                    var filter = (LibraryService.AvailableMedia | SessionArchiveService.Captured) & Builders<BroadcastSession>.Filter.Where(x =>
+                        !x.IsHidden && (x.CoverRelativePath == null || x.CoverRelativePath == "") &&
+                        (x.MediaState == SessionMediaState.Available || x.CoverUrl != ""));
                     if (coverCursor is not null)
                     {
                         filter &= Builders<BroadcastSession>.Filter.Gt(x => x.Id, coverCursor);
@@ -34,7 +37,14 @@ public sealed class ArtworkMaintenanceWorker(IMongoContext context, IBootstrapSt
                     {
                         try
                         {
-                            await covers.GetAsync(session.Id, stoppingToken);
+                            if (session.MediaState == SessionMediaState.Available)
+                            {
+                                await covers.GetAsync(session.Id, stoppingToken);
+                            }
+                            else
+                            {
+                                await covers.GetArchiveAsync(session.Id, stoppingToken);
+                            }
                         }
                         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                         {

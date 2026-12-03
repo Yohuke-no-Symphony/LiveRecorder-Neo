@@ -1,5 +1,6 @@
 import type { AppLanguage } from '@/localization/types'
 import type { AudienceMedalSettings } from './audienceMedals'
+import type { DataCollectionSettings } from './dataCollection'
 import type { UserPermissions } from './auth'
 import type { BandwidthSettings } from './bandwidth'
 import type { OperationsAnalyticsDefaults } from './operationsAnalytics'
@@ -38,6 +39,7 @@ export interface OAuthProviderSettings
 export interface ServerSettings
 {
   audienceMedals?: AudienceMedalSettings
+  dataCollection?: DataCollectionSettings
   publicWebUrl?: string
   defaultBilibiliAccountId?: string | null
   agent?: AiSettings

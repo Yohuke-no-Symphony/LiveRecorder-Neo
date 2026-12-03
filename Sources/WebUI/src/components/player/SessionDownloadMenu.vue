@@ -9,11 +9,11 @@
       </v-tooltip>
     </template>
     <v-list density="compact">
-      <v-list-item role="menuitem" prepend-icon="mdi-video-outline" :title="t('components.download.video')"
+      <v-list-item v-if="video" role="menuitem" prepend-icon="mdi-video-outline" :title="t('components.download.video')"
                    @click="emit('video')"/>
-      <v-list-item role="menuitem" prepend-icon="mdi-message-text-outline" :title="t('components.download.danmu')"
+      <v-list-item v-if="events" role="menuitem" prepend-icon="mdi-message-text-outline" :title="t('components.download.danmu')"
                    :disabled="!!activeDownload" @click="downloadText(false)"/>
-      <v-list-item role="menuitem" prepend-icon="mdi-translate" :title="t('components.download.translations')"
+      <v-list-item v-if="events" role="menuitem" prepend-icon="mdi-translate" :title="t('components.download.translations')"
                    :disabled="!!activeDownload" @click="downloadText(true)"/>
     </v-list>
   </v-menu>
@@ -27,7 +27,7 @@ import {useI18n} from 'vue-i18n'
 import {MediaAPI} from '@/apis/MediaAPI'
 import {saveDownloadedFile} from '@/utilities/downloadFile'
 
-const props = defineProps<{ sessionId: string }>()
+const props = withDefaults(defineProps<{ sessionId: string; video?: boolean; events?: boolean }>(), {video: true, events: true})
 const emit = defineEmits<{ video: [] }>()
 const {t} = useI18n()
 const activeDownload = shallowRef<AbortController>()

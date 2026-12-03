@@ -66,7 +66,15 @@ public sealed class SessionGroupingService(IMongoContext context, LibraryService
             }
             var result = Projection(first, string.IsNullOrWhiteSpace(title) ? first.Title : title.Trim(), first.StartedAtUtc, details.Max(x => x.Session.EndedAtUtc!.Value), ids);
             result.TranslationDanmuPatternOverride = configuration is null ? patterns[0] : configuration.TranslationDanmuPatternOverride;
-            result.HasDanmu = details.Any(x => x.Session.HasDanmu);
+            result.HasDanmu = details.Any(x => x.Session.ArchiveState != SessionArchiveState.Purged && x.Session.HasDanmu);
+            result.ArchiveState = details.All(x => x.Session.ArchiveState == SessionArchiveState.Purged)
+                ? SessionArchiveState.Purged
+                : details.Any(x => x.Session.ArchiveState == SessionArchiveState.Available)
+                    ? SessionArchiveState.Available
+                    : details.Any(x => x.Session.ArchiveState == SessionArchiveState.Legacy)
+                        ? SessionArchiveState.Legacy
+                        : details.Any(x => x.Session.ArchiveState == SessionArchiveState.Missing)
+                            ? SessionArchiveState.Missing : SessionArchiveState.NotCaptured;
             result.IsPermanent = details.Any(x => x.Session.IsPermanent);
             result.RetentionStartedAtUtc = details.Max(x => x.Session.RetentionStartedAtUtc);
             var sourceBookmarks = await context.Collection<SessionBookmark>("sessionBookmarks")
@@ -88,6 +96,9 @@ public sealed class SessionGroupingService(IMongoContext context, LibraryService
                 }));
             }
             result.EventSources = result.EventSources.OrderBy(x => x.StartOffsetMs + x.FromMs).ToList();
+            result.ArchiveDurationMs = details.Max(detail =>
+                (detail.Session.StartedAtUtc - result.StartedAtUtc).TotalMilliseconds +
+                (detail.Session.ArchiveDurationMs ?? (detail.Session.EndedAtUtc!.Value - detail.Session.StartedAtUtc).TotalMilliseconds));
             if (result.EventSources.Count > 1000)
             {
                 throw new InfrastructureException(MessageCode.GROUPING_TOO_MANY_ARCHIVES);
@@ -123,6 +134,8 @@ public sealed class SessionGroupingService(IMongoContext context, LibraryService
             var original = detail.Session;
             var left = Projection(original, original.Title + "_上", original.StartedAtUtc, original.StartedAtUtc.AddMilliseconds(point), [id]);
             var right = Projection(original, original.Title + "_下", original.StartedAtUtc.AddMilliseconds(point), original.EndedAtUtc!.Value, [id]);
+            var archiveDuration = original.ArchiveDurationMs ?? detail.DurationMs;
+            right.ArchiveDurationMs = Math.Max(0, archiveDuration - point);
             var sourceBookmarks = await context.Collection<SessionBookmark>("sessionBookmarks")
                 .Find(x => x.SessionId == id).ToListAsync(cancellationToken);
             var bookmarks = sourceBookmarks.Select(bookmark => bookmark.OffsetMs < point
@@ -136,7 +149,7 @@ public sealed class SessionGroupingService(IMongoContext context, LibraryService
             }
             foreach (var source in Sources(original))
             {
-                var end = source.ToMs ?? detail.DurationMs - source.StartOffsetMs;
+                var end = source.ToMs ?? archiveDuration - source.StartOffsetMs;
                 if (source.FromMs + source.StartOffsetMs < point)
                 {
                     left.EventSources.Add(new EventArchiveSource { DirectoryPath = source.DirectoryPath, StartOffsetMs = source.StartOffsetMs, FromMs = source.FromMs, ToMs = Math.Min(end, point - source.StartOffsetMs) });
@@ -195,9 +208,15 @@ public sealed class SessionGroupingService(IMongoContext context, LibraryService
     /// <summary>返回原场次或已经投影的事件来源，可按已结束场次的播放终点裁剪尾部。</summary>
     public static IReadOnlyList<EventArchiveSource> Sources(BroadcastSession session, double? playbackEndMs = null)
     {
+        if (session.ArchiveState == SessionArchiveState.Purged)
+        {
+            return [];
+        }
+
         IReadOnlyList<EventArchiveSource> sources = session.EventSources.Count > 0 ? session.EventSources : new[]
         {
-            new EventArchiveSource { DirectoryPath = session.DirectoryPath, FromMs = 0, ToMs = session.EndedAtUtc is { } end ? (end - session.StartedAtUtc).TotalMilliseconds : null }
+            new EventArchiveSource { DirectoryPath = session.DirectoryPath, FromMs = 0,
+                ToMs = session.EndedAtUtc is { } end ? session.ArchiveDurationMs ?? (end - session.StartedAtUtc).TotalMilliseconds : null }
         };
         if (session.EndedAtUtc is null || playbackEndMs is null)
         {
@@ -244,6 +263,8 @@ public sealed class SessionGroupingService(IMongoContext context, LibraryService
         LastMediaAtUtc = end,
         State = "Completed",
         HasDanmu = original.HasDanmu,
+        ArchiveState = original.ArchiveState,
+        ArchiveDurationMs = Math.Max(0, (end - start).TotalMilliseconds),
         TranslationDanmuPatternOverride = original.TranslationDanmuPatternOverride,
         IsPermanent = original.IsPermanent,
         RetentionStartedAtUtc = original.RetentionStartedAtUtc,

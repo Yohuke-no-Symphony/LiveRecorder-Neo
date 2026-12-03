@@ -3,18 +3,20 @@
     <div v-if="event.kind === 'Gap'" class="gap-message">
       <v-icon icon="mdi-video-off-outline" size="15"/>
       <span>{{ event.text || t('components.events.gap') }}</span>
-      <button class="gap-time mono" type="button" @click="$emit('seek', event.offsetMs)">{{
+      <button v-if="!readOnly" class="gap-time mono" type="button" @click="$emit('seek', event.offsetMs)">{{
         formatDuration(event.offsetMs) }}
       </button>
+      <span v-else class="gap-time mono">{{ formatDuration(event.offsetMs) }}</span>
     </div>
     <template v-else>
-      <EventIdentity :session-id="sessionId" :event="event" @seek="$emit('seek', $event)"/>
+      <EventIdentity :session-id="sessionId" :event="event" :read-only="readOnly" @seek="$emit('seek', $event)"/>
       <div class="event-content">
         <DanmuContent v-if="event.kind === 'Danmu'" :event="event" :session-id="sessionId"/>
         <ScContent v-else-if="event.kind === 'SuperChat'" :event="event" :session-id="sessionId"/>
         <GiftContent v-else-if="event.kind === 'Gift'" :event="event"/>
         <GuardContent v-else-if="event.kind === 'Guard'" :event="event"/>
         <RedPocketContent v-else-if="event.kind === 'RedPocket'" :event="event"/>
+        <span v-else>{{ event.text || event.kind }}</span>
       </div>
     </template>
   </div>
@@ -31,7 +33,7 @@ import GiftContent from '@/components/events/GiftContent.vue'
 import GuardContent from '@/components/events/GuardContent.vue'
 import RedPocketContent from '@/components/events/RedPocketContent.vue'
 
-defineProps<{ sessionId: string; event: RecordedEvent }>()
+defineProps<{ sessionId: string; event: RecordedEvent; readOnly?: boolean }>()
 defineEmits<{ seek: [offsetMs: number] }>()
 const {t} = useI18n()
 </script>
@@ -65,10 +67,13 @@ const {t} = useI18n()
   white-space: nowrap;
   font-size: .62rem;
   color: inherit;
+}
+
+button.gap-time {
   cursor: pointer;
 }
 
-.gap-time:hover {
+button.gap-time:hover {
   color: rgb(var(--v-theme-primary));
 }
 

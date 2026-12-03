@@ -4,7 +4,8 @@ import type { SessionTimeline } from '@/models/sessionTimeline'
 import type { SessionBookmark } from '@/models/sessionBookmark'
 import type { SessionTrashResult } from '@/models/sessionLibrary'
 import type { SessionGroupConfiguration } from '@/models/sessionConfiguration'
-import type { Analytics, BroadcastSession, Clip, CreateJob, EventKind, EventPage, MediaJob, PlaybackEventWindow, PlaybackWindow, SessionDetail, StorageVolume, Streamer, TrashEntry, TrashPurgeResult } from '@/models/media'
+import type { Analytics, BroadcastSession, Clip, CreateJob, EventKind, EventPage, MediaJob, PlaybackEventWindow, PlaybackWindow, RecordingCaptureMode, SessionDetail, StorageVolume, Streamer, TrashEntry, TrashPurgeResult } from '@/models/media'
+import type { CollectionTarget } from '@/models/dataCollection'
 import type { SessionEventSnapshot } from '@/models/sessionEventSnapshot'
 import type { ServerPaths, ServerSettings } from '@/models/settings'
 import type { CacheCleanupOptions, CacheCleanupResult, StorageUsageReport } from '@/models/storage'
@@ -29,8 +30,8 @@ function trashPath(management: boolean): string
 
 export const MediaAPI = {
   streamers: () => request<Streamer[]>('streamers'),
-  createStreamer: (body: { roomId: number; accountId?: string | null; enabled?: boolean }) => post<Streamer>('streamers', body),
-  updateStreamer: (id: string, body: { enabled: boolean; accountId?: string | null; quality?: number | null; recordDanmu?: boolean | null; segmentBytes?: number | null }) => put<Streamer>(`streamers/${encodeURIComponent(id)}`, body),
+  createStreamer: (body: { roomId: number; accountId?: string | null; enabled?: boolean; captureMode?: RecordingCaptureMode }) => post<CollectionTarget>('streamers', body),
+  updateStreamer: (id: string, body: { enabled: boolean; accountId?: string | null; quality?: number | null; recordDanmu?: boolean | null; segmentBytes?: number | null; captureMode?: RecordingCaptureMode }) => put<CollectionTarget>(`streamers/${encodeURIComponent(id)}`, body),
   deleteStreamer: (id: string) => remove(`streamers/${encodeURIComponent(id)}`),
   avatar: (id: string) => getServerUrl(`/api/streamers/${encodeURIComponent(id)}/avatar`),
   sessions: (streamerId?: string, search?: string, before?: string, take = 50) => request<BroadcastSession[]>(`sessions${query({ streamerId, search, before, take })}`),

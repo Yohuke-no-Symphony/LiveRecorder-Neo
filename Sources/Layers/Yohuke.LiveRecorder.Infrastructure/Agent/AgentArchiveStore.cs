@@ -16,7 +16,7 @@ using Yohuke.LiveRecorder.Infrastructure.Persistence;
 namespace Yohuke.LiveRecorder.Infrastructure.Agent;
 
 internal sealed class AgentArchiveStore(IMongoContext context, IAppPaths paths, ISettingsStore settings,
-    LibraryService library, EventArchiveReader events)
+    SessionArchiveService archives, LibraryService library, EventArchiveReader events)
 {
     private IMongoCollection<AgentSourceSnapshot> Snapshots => context.Collection<AgentSourceSnapshot>("agent_source_snapshots");
 
@@ -34,10 +34,12 @@ internal sealed class AgentArchiveStore(IMongoContext context, IAppPaths paths, 
         return true;
     }
 
-    internal async Task<SessionDetail> VisibleAsync(string sessionId, CancellationToken ct)
+    internal Task<SessionDetail> VisibleAsync(string sessionId, CancellationToken ct) => archives.GetAnalysisAsync(sessionId, ct);
+
+    internal async Task<SessionDetail> MediaAsync(string sessionId, CancellationToken ct)
     {
         var detail = await library.GetAsync(sessionId, ct);
-        if (detail.Session.IsHidden || detail.Session.IsTrashed || !detail.Session.ProjectionReady)
+        if (detail.Session.IsHidden)
         {
             throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
         }

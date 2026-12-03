@@ -12,6 +12,10 @@ public sealed class AgentIdentityChanges
     /// <summary>登记已提交的场次或主播目录变化。</summary>
     public void Notify(string kind, string id)
     {
+        if (kind == "archive")
+        {
+            kind = "session";
+        }
         if (kind is not ("streamer" or "session") || !pending.TryAdd((kind, id), 0))
         {
             return;

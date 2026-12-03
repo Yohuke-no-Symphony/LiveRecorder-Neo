@@ -1,12 +1,13 @@
 <template>
   <PageHeader :title="t(administration ? 'taskHistory.administrationTitle' : 'taskHistory.personalTitle')">
-    <v-btn variant="outlined" color="error" prepend-icon="mdi-delete-sweep-outline" :disabled="!!actionKey || loading"
+    <v-btn v-if="scope !== 'collection'" variant="outlined" color="error" prepend-icon="mdi-delete-sweep-outline" :disabled="!!actionKey || loading"
            :loading="actionKey === 'preview'" @click="previewClear">{{ t('taskHistory.clearCompleted') }}
     </v-btn>
     <v-btn variant="outlined" prepend-icon="mdi-refresh" :loading="loading" @click="refresh">{{ t('taskHistory.refresh')
       }}
     </v-btn>
   </PageHeader>
+  <slot name="tabs"/>
   <v-alert v-if="pageActionError || error || filterError" type="error" density="compact" class="mb-4">{{ pageActionError
     || error || filterError }}
   </v-alert>
@@ -28,7 +29,7 @@
       }) }}
     </div>
     <TaskTable v-if="items.length || (total === undefined && !error)" :items="items" :initial-loading="total === undefined"
-               :action-key="actionKey" :administration="administration"
+               :action-key="actionKey" :administration="administration" :read-only="scope === 'collection'"
                @stage="openStage" @action="act" @delete="deleteTarget = $event" @interrupt="openRecordingInterruption"
                @abandon-upload="openRecordingUploadAbandonment"/>
     <div v-else-if="total !== undefined" class="task-empty muted">{{ t('taskHistory.empty') }}</div>
@@ -82,11 +83,12 @@ const {t} = useI18n()
 const auth = useAuthStore()
 const route = useRoute()
 const administration = computed(() => props.scope === 'administration')
-const filterStates = computed(() => ['all', 'active', ...(administration.value ? ['Paused'] : []), 'Completed', 'failed', 'Cancelled', 'Skipped'])
+const filterStates = computed(() => ['all', 'active', ...(props.scope !== 'personal' ? ['Paused'] : []), 'Completed', 'failed', 'Cancelled', 'Skipped'])
 const stateFromQuery = (value: unknown) => typeof value === 'string' && filterStates.value.includes(value) ? value : 'all'
-const taskTypes = computed(() => ['Clip', 'LiveMarkers',
+const collectionTypes = ['CollectFollowers', 'CollectGuards', 'CollectVideos', 'CollectAudienceMedals']
+const taskTypes = computed(() => props.scope === 'collection' ? collectionTypes : ['Clip', 'LiveMarkers',
   ...(auth.isAdmin ? ['Transcode', 'Repair', 'Merge'] : []),
-  ...(administration.value ? ['Recording', 'IndexSession', 'CollectAudienceMedals'] : []),
+  ...(administration.value ? ['Recording', 'IndexSession', ...collectionTypes] : []),
   ...(administration.value || auth.canViewOperationsAnalytics ? ['BuildReport'] : [])])
 const typeFromQuery = (value: unknown) => typeof value === 'string' && taskTypes.value.includes(value) ? value : 'all'
 const searchFromQuery = (value: unknown) => typeof value === 'string' ? value.trim() : ''

@@ -111,7 +111,17 @@ public sealed class InstallationService(CurrentInstanceStorage current, Instance
                 settings ??= await LegacySettingsReader.ReadAsync(database, cancellationToken)
                              ?? throw new InfrastructureException(MessageCode.SETUP_RESTORE_SETTINGS_MISSING, 409);
             }
-            settings ??= new() { DefaultUserPermissions = PermissionCatalog.Defaults };
+            settings ??= new()
+            {
+                DefaultUserPermissions = PermissionCatalog.Defaults,
+                DataCollection = new()
+                {
+                    GuardCron = "0 0 * * *",
+                    GuardRecordingCron = "0 * * * *",
+                    FollowerCron = "0 0 * * *",
+                    VideoCron = "0 0 * * *"
+                }
+            };
             if (string.IsNullOrWhiteSpace(settings.AgentSystemPrompt))
             {
                 settings.AgentSystemPrompt = AgentSystemPrompt.DEFAULT;

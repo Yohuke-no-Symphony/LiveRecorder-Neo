@@ -4,6 +4,7 @@ using Yohuke.LiveRecorder.Transcoding.Worker.Execution;
 using Yohuke.LiveRecorder.Worker.Common.Storage;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Analytics.Worker.Configuration;
 using Yohuke.LiveRecorder.Analytics.Worker.Execution;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
@@ -82,7 +83,25 @@ internal static class AnalyticsApplication
         using var transport = new AnalyticsExecutionTransport(options);
         using var sampleTransport = new AudienceMedalWorkerTransport(options);
         using var wall = new AudienceMedalWallReader();
-        var analytics = new AnalyticsWorkerRuntime(log, logs, workspace, transport, new(sampleTransport, wall));
+        using var guardTransport = new GuardRosterWorkerTransport(options);
+        using var roster = new GuardRosterReader();
+        using var platformTransport = new PlatformCollectionTransport(options);
+        using var platformReader = new PlatformCollectionReader();
+        void LogSamplingFailure(string message, string? jobId = null, string? stage = null)
+        {
+            log(message);
+            logs.Append(new() { Level = "Warning", Message = message, JobId = jobId, Stage = stage });
+        }
+        var analytics = new AnalyticsWorkerRuntime(log, logs, workspace, transport, new(sampleTransport, wall),
+            new(guardTransport, roster, message => LogSamplingFailure(message)), new(platformTransport, platformReader, (assignment, message) =>
+            {
+                if (assignment.Kind == PlatformCollectionAssignment.VIDEO_DIRECTORY)
+                {
+                    LogSamplingFailure(message, assignment.JobId, PlatformCollectionAssignment.VIDEO_DIRECTORY_STAGE);
+                    return;
+                }
+                LogSamplingFailure(message);
+            }));
         await new AnalyticsNodeRuntime(options, settings, analytics, workspace, logs, log).RunAsync(cancellationToken);
     }
 

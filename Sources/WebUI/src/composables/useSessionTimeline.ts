@@ -6,7 +6,9 @@ import type { SessionTimeline } from '@/models/sessionTimeline'
 
 const TIMELINE_BUCKET_COUNT = 300
 
-export function useSessionTimeline(sessionId: MaybeRefOrGetter<string>, enabled: MaybeRefOrGetter<boolean>, isLive: MaybeRefOrGetter<boolean>)
+export function useSessionTimeline(sessionId: MaybeRefOrGetter<string>, enabled: MaybeRefOrGetter<boolean>,
+  isLive: MaybeRefOrGetter<boolean>,
+  readTimeline: (id: string, bucketCount: number, signal: AbortSignal) => Promise<SessionTimeline> = MediaAPI.timeline)
 {
   const { t } = useI18n()
   const timeline = shallowRef<SessionTimeline>()
@@ -30,7 +32,7 @@ export function useSessionTimeline(sessionId: MaybeRefOrGetter<string>, enabled:
     error.value = ''
     try
     {
-      const result = await MediaAPI.timeline(toValue(sessionId), TIMELINE_BUCKET_COUNT, signal)
+      const result = await readTimeline(toValue(sessionId), TIMELINE_BUCKET_COUNT, signal)
       if (disposed || signal.aborted || operation !== generation)
       {
         return

@@ -8,6 +8,7 @@ public sealed class RecordingSessionLifecycle
     private readonly Lock gate = new();
     private readonly RecordingSessionLifecycleState state;
     private readonly TimeProvider timeProvider;
+    private readonly RecordingCaptureMode captureMode;
     private long mediaAnchorTimestamp;
     private TimeSpan mediaElapsedAtAnchor;
     private long offlineAnchorTimestamp;
@@ -19,13 +20,14 @@ public sealed class RecordingSessionLifecycle
 
     /// <summary>恢复持久时间对应的已等待时长，此后通过单调时钟推进截止期。</summary>
     public RecordingSessionLifecycle(RecordingSessionLifecycleState state, TimeProvider timeProvider,
-        int sessionGraceMinutes, int streamDisconnectTimeoutMinutes)
+        int sessionGraceMinutes, int streamDisconnectTimeoutMinutes, RecordingCaptureMode captureMode = RecordingCaptureMode.Video)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentOutOfRangeException.ThrowIfNegative(state.Revision);
         this.state = state with { };
         this.timeProvider = timeProvider;
+        this.captureMode = captureMode;
         Configure(sessionGraceMinutes, streamDisconnectTimeoutMinutes);
         var nowUtc = timeProvider.GetUtcNow().UtcDateTime;
         var timestamp = timeProvider.GetTimestamp();
@@ -131,6 +133,21 @@ public sealed class RecordingSessionLifecycle
         }
     }
 
+    /// <summary>Closes a data session when room monitoring ends and all capture owners have drained.</summary>
+    public void StopMonitoring(DateTime stoppedAtUtc)
+    {
+        RequireUtc(stoppedAtUtc, nameof(stoppedAtUtc));
+        lock (gate)
+        {
+            if (EvaluateCore() == RecordingSessionEndReason.None)
+            {
+                state.EndReason = RecordingSessionEndReason.MonitoringStopped;
+                state.EndedAtUtc = stoppedAtUtc;
+                AdvanceRevision();
+            }
+        }
+    }
+
     private RecordingSessionEndReason ObserveCore(bool isLive, long? liveTime, DateTime observedAtUtc)
     {
         if (EvaluateCore() != RecordingSessionEndReason.None)
@@ -173,7 +190,8 @@ public sealed class RecordingSessionLifecycle
             return state.EndReason;
         }
         var timestamp = timeProvider.GetTimestamp();
-        var mediaRemaining = mediaTimeout - mediaElapsedAtAnchor - timeProvider.GetElapsedTime(mediaAnchorTimestamp, timestamp);
+        var mediaRemaining = captureMode == RecordingCaptureMode.DataOnly ? TimeSpan.MaxValue
+            : mediaTimeout - mediaElapsedAtAnchor - timeProvider.GetElapsedTime(mediaAnchorTimestamp, timestamp);
         var offlineRemaining = state.OfflineSinceUtc is null
             ? TimeSpan.MaxValue
             : sessionGrace - offlineElapsedAtAnchor - timeProvider.GetElapsedTime(offlineAnchorTimestamp, timestamp);

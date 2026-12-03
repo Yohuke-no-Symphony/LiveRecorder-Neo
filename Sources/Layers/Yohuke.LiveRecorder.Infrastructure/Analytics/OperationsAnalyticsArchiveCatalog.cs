@@ -22,7 +22,7 @@ internal sealed class OperationsAnalyticsArchiveCatalog(
     internal async Task<OperationsAnalyticsArchive?> FindAsync(string sessionId, CancellationToken cancellationToken)
     {
         var session = await context.Collection<BroadcastSession>("sessions")
-            .Find(value => value.Id == sessionId && value.ProjectionReady && !value.IsHidden && !value.IsTrashed && value.EndedAtUtc != null)
+            .Find(SessionArchiveService.Visible & Builders<BroadcastSession>.Filter.Where(value => value.Id == sessionId && value.EndedAtUtc != null))
             .FirstOrDefaultAsync(cancellationToken);
         if (session?.EndedAtUtc is null)
         {
@@ -30,9 +30,9 @@ internal sealed class OperationsAnalyticsArchiveCatalog(
         }
 
         var settings = await settingsStore.GetAsync(cancellationToken);
-        var segments = await context.Collection<RecordingSegment>("segments")
-            .Find(value => value.SessionId == session.Id && value.Revision == session.MediaRevision)
-            .ToListAsync(cancellationToken);
+        var segments = !SessionArchiveService.UsesMediaTimeline(session) ? []
+            : await context.Collection<RecordingSegment>("segments").Find(value => value.SessionId == session.Id && value.Revision == session.MediaRevision)
+                .ToListAsync(cancellationToken);
         return Create(session, segments, settings);
     }
 
@@ -42,15 +42,16 @@ internal sealed class OperationsAnalyticsArchiveCatalog(
         var (from, to) = range ?? OperationsAnalyticsCalendar.RangeUtc(query, TimeZoneInfo.FindSystemTimeZoneById(settings.TimeZone));
         var roomIds = query.RoomIds.Select(id => long.Parse(id, CultureInfo.InvariantCulture)).ToArray();
         var sessions = await context.Collection<BroadcastSession>("sessions")
-            .Find(value => roomIds.Contains(value.RoomId) && value.ProjectionReady && !value.IsHidden && !value.IsTrashed &&
-                value.EndedAtUtc != null && value.EndedAtUtc > from && value.StartedAtUtc < to)
+            .Find(SessionArchiveService.Visible & Builders<BroadcastSession>.Filter.Where(value => roomIds.Contains(value.RoomId) &&
+                value.EndedAtUtc != null && value.EndedAtUtc > from && value.StartedAtUtc < to))
             .SortBy(value => value.Id).ToListAsync(cancellationToken);
         var results = new List<OperationsAnalyticsArchive>(sessions.Count);
         foreach (var batch in sessions.Chunk(128))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var ids = batch.Select(session => session.Id).ToArray();
-            var segments = await context.Collection<RecordingSegment>("segments")
+            var ids = batch.Where(SessionArchiveService.UsesMediaTimeline)
+                .Select(session => session.Id).ToArray();
+            var segments = ids.Length == 0 ? [] : await context.Collection<RecordingSegment>("segments")
                 .Find(value => ids.Contains(value.SessionId)).ToListAsync(cancellationToken);
             var byRevision = segments.ToLookup(value => (value.SessionId, value.Revision));
             foreach (var session in batch)
@@ -63,7 +64,7 @@ internal sealed class OperationsAnalyticsArchiveCatalog(
 
     private OperationsAnalyticsArchive Create(BroadcastSession session, IEnumerable<RecordingSegment> segments, ServerSettings settings)
     {
-        var detail = SessionTimeline.Build(session, segments, timeProvider.GetUtcNow().UtcDateTime);
+        var detail = SessionArchiveService.BuildAnalysis(session, segments, timeProvider.GetUtcNow().UtcDateTime);
         var duration = Math.Max(0, Math.Min(detail.DurationMs, (session.EndedAtUtc!.Value - session.StartedAtUtc).TotalMilliseconds));
         var pattern = TranslationDanmuPattern.Resolve(session, settings);
         var pathsById = new Dictionary<string, string>(StringComparer.Ordinal);

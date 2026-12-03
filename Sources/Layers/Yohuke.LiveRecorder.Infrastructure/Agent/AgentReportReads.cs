@@ -67,11 +67,12 @@ internal sealed partial class AgentReportReads(IMongoContext context, Operations
         var page = args.Page();
         object? data = section switch
         {
-            "summary" when page == 1 && uid is not null => await reports.LookupAsync(id, owner, uid, ct, true),
+            "summary" when page == 1 && uid is not null => await LookupAsync(id, owner, uid, args.Flag("includePlatformSnapshots"), ct),
             "summary" when page == 1 => report,
             "users" => await UsersAsync(id, owner, args, page, ct),
             "combinations" => await CombinationsAsync(id, owner, page, ct),
             "medals" => await MedalsAsync(id, owner, page, ct),
+            "guards" => await reports.GuardsAsync(id, owner, page, ct, allowStaleSnapshot: true),
             "sources" or "events" => await ArchiveAsync(owner, input, args, section, uid, ct),
             "days" => AgentToolPage.Slice(report.Days, page),
             "rooms" => AgentToolPage.Slice(report.Rooms, page),
@@ -83,6 +84,12 @@ internal sealed partial class AgentReportReads(IMongoContext context, Operations
         return WithLink(AgentRecordingReads.Json(new { input.Query.StartDate, input.Query.EndDate, input.TimeZone,
             input.Fingerprint, input.FromUtc, input.ToUtc, section, data, sourceSessionIds = input.Sources.Select(source => source.SessionId) }),
             id, job.Title, status.Status, input.Query);
+    }
+
+    private async Task<OperationsAnalyticsUserDetail?> LookupAsync(string id, string owner, string uid, bool includePlatform, CancellationToken ct)
+    {
+        var detail = await reports.LookupAsync(id, owner, uid, ct, true);
+        return detail is null || includePlatform ? detail : detail with { GuardMemberships = [] };
     }
 
     private async Task<object> MedalsAsync(string id, string owner, int page, CancellationToken ct)

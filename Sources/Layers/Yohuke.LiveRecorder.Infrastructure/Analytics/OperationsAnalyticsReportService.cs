@@ -8,6 +8,7 @@ using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Files;
+using Yohuke.LiveRecorder.Infrastructure.Library;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
@@ -23,12 +24,13 @@ public sealed class OperationsAnalyticsReportService
     private readonly OperationsAnalyticsScheduler scheduler;
     private readonly OperationsAnalyticsIndexStore indexes;
     private readonly OperationsAnalyticsUserNames userNames;
+    private readonly OperationsGuardAnalyticsService guards;
     private readonly TimeProvider timeProvider;
     private readonly ILogger<OperationsAnalyticsReportService> logger;
 
     internal OperationsAnalyticsReportService(IMongoContext context, ISettingsStore settingsStore, OperationsAnalyticsArchiveCatalog archives,
         OperationsAnalyticsScheduler scheduler, OperationsAnalyticsIndexStore indexes, OperationsAnalyticsUserNames userNames, TimeProvider timeProvider,
-        ILogger<OperationsAnalyticsReportService> logger)
+        ILogger<OperationsAnalyticsReportService> logger, OperationsGuardAnalyticsService guards)
     {
         this.context = context;
         this.settingsStore = settingsStore;
@@ -38,6 +40,7 @@ public sealed class OperationsAnalyticsReportService
         this.userNames = userNames;
         this.timeProvider = timeProvider;
         this.logger = logger;
+        this.guards = guards;
     }
 
     private IMongoCollection<OperationsAnalyticsJob> Jobs => context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION);
@@ -99,6 +102,7 @@ public sealed class OperationsAnalyticsReportService
         {
             job.Id = requestedJobId;
         }
+        job.GuardSnapshots = await guards.FreezeAsync(job.ReportRooms, job.CreatedAtUtc, range.ToUtc, cancellationToken);
         try
         {
             await Jobs.InsertOneAsync(job, cancellationToken: cancellationToken);
@@ -172,19 +176,42 @@ public sealed class OperationsAnalyticsReportService
     public async Task<OperationsAnalyticsUserDetail?> LookupAsync(string id, string ownerId, string uid, CancellationToken cancellationToken,
         bool allowStaleSnapshot = false)
     {
-        var (job, _) = await RequirePublishedAsync(id, ownerId, cancellationToken, allowStaleSnapshot);
+        var (job, report) = await RequirePublishedAsync(id, ownerId, cancellationToken, allowStaleSnapshot);
         var user = await ReadUserAsync(job, uid, cancellationToken);
         if (user is null)
         {
             return null;
         }
-        if (job.ReportQuery?.Uid == user.Detail.Uid)
-        {
-            return user.Detail with { UserName = job.ReportUserName };
-        }
-        var names = await ResolveUserNamesAsync(job, [user], cancellationToken);
-        return user.Detail with { UserName = names.GetValueOrDefault(user.Detail.Uid) };
+        var name = job.ReportQuery?.Uid == user.Detail.Uid ? job.ReportUserName :
+            (await ResolveUserNamesAsync(job, [user], cancellationToken)).GetValueOrDefault(user.Detail.Uid);
+        return await ReadGuardMembershipsAsync(job, report, user.Detail with { UserName = name }, cancellationToken);
     }
+
+    /// <summary>分页读取房间报告中的已冻结大航海付费分组。</summary>
+    public async Task<OperationsGuardPage> GuardsAsync(string id, string ownerId, int page, CancellationToken cancellationToken,
+        bool allowStaleSnapshot = false)
+    {
+        if (page < 1)
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_INVALID);
+        }
+        var (job, report) = await RequirePublishedAsync(id, ownerId, cancellationToken, allowStaleSnapshot);
+        if (report.Query.Uid is not null)
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_INVALID);
+        }
+        var rooms = await ReadGuardRoomsAsync(job, report, cancellationToken);
+        var start = (long)(page - 1) * PAGE_SIZE;
+        var items = start >= rooms.Length ? [] : rooms.Skip((int)start).Take(PAGE_SIZE).ToArray();
+        return new(OperationsGuardAnalyticsService.AsOfUtc(job, report), items, page, PAGE_SIZE, rooms.Length,
+            start + PAGE_SIZE < rooms.Length ? page + 1 : null);
+    }
+
+    internal Task<OperationsAnalyticsUserDetail> ReadGuardMembershipsAsync(OperationsAnalyticsJob job, OperationsAnalyticsReport report,
+        OperationsAnalyticsUserDetail user, CancellationToken ct) => guards.ReadMembershipsAsync(job, report, user, ct);
+
+    internal Task<OperationsGuardRoom[]> ReadGuardRoomsAsync(OperationsAnalyticsJob job, OperationsAnalyticsReport report,
+        CancellationToken ct) => guards.ReadRoomsAsync(job, report, ct);
 
     internal async Task<(OperationsAnalyticsJob Job, OperationsAnalyticsReport Report)> RequirePublishedAsync(
         string id, string ownerId, CancellationToken cancellationToken, bool allowStaleSnapshot = false)
@@ -452,7 +479,7 @@ public sealed class OperationsAnalyticsReportService
     internal async Task<(IReadOnlyList<OperationsAnalyticsRoom> Rooms, IReadOnlyList<string> ArchivedRoomIds)> ReadRoomsAsync(
         CancellationToken cancellationToken, DateTime? archivedAsOfUtc = null)
     {
-        var roomFilter = Builders<BroadcastSession>.Filter.Where(session => !session.IsHidden && !session.IsTrashed && session.ProjectionReady &&
+        var roomFilter = SessionArchiveService.Visible & Builders<BroadcastSession>.Filter.Where(session =>
             session.EndedAtUtc != null && session.RoomId > 0);
         if (archivedAsOfUtc is { } cutoff)
         {

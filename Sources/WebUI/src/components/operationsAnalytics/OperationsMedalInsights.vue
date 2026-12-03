@@ -1,6 +1,6 @@
 <template>
   <ContentCard :title="t('audienceMedals.title')">
-    <template v-if="!readOnly" #header-actions>
+    <template v-if="!readOnly && canCollect" #header-actions>
       <v-btn size="small" variant="tonal" :loading="syncing" :disabled="jobActive" @click="sync">
         {{ t('audienceMedals.syncMissing') }}
       </v-btn>
@@ -32,6 +32,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useAuthStore } from '@/stores/auth'
+import { PERMISSIONS } from '@/models/auth'
 import { AudienceMedalsAPI } from '@/apis/AudienceMedalsAPI'
 import ContentCard from '@/components/common/ContentCard.vue'
 import { useContentResource } from '@/composables/useContentResource'
@@ -47,6 +49,8 @@ import { formatShare, reportingTime } from './reportDisplay'
 
 const props = defineProps<{ report: OperationsAnalyticsReport; readOnly?: boolean }>()
 const { t, locale } = useI18n()
+const auth = useAuthStore()
+const canCollect = computed(() => auth.hasPermission(PERMISSIONS.manageArchiveCollection))
 const controller = new AbortController()
 const { data: insights, loading, error, load } = useContentResource(() => AudienceMedalsAPI.report(props.report.reportId, controller.signal))
 const { data: job, error: jobError, load: loadJob } = useContentResource(() => AudienceMedalsAPI.reportJob(props.report.reportId, controller.signal))
@@ -66,14 +70,14 @@ const cards = computed(() => {
 })
 onMounted(() => {
   void load()
-  if (!props.readOnly) { void loadJob() }
+  if (!props.readOnly && canCollect.value) { void loadJob() }
 })
-usePolling(async () => { if (!props.readOnly && jobActive.value && !syncing.value) { await loadJob() } }, 5000, false)
+usePolling(async () => { if (!props.readOnly && canCollect.value && jobActive.value && !syncing.value) { await loadJob() } }, 5000, false)
 onScopeDispose(() => controller.abort())
 
 async function sync(): Promise<void>
 {
-  if (syncing.value || jobActive.value) { return }
+  if (syncing.value || jobActive.value || !canCollect.value) { return }
   syncing.value = true
   syncError.value = ''
   try { job.value = await AudienceMedalsAPI.syncReport(props.report.reportId) }

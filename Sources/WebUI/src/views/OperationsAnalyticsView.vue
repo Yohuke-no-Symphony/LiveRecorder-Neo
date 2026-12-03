@@ -1,18 +1,21 @@
 <template>
-  <PageHeader v-if="!previewReportId" :title="t(requestedReport && currentScope ? 'operationsAnalytics.types.' + reportType : 'shell.nav.operationsAnalytics')">
+  <PageHeader v-if="!previewReportId">
+    <template #heading><DataAnalysisNavigation/></template>
     <v-btn v-if="requestedReport" variant="text" prepend-icon="mdi-history" @click="showHistory">
       {{ t('operationsAnalytics.history.title') }}
     </v-btn>
-    <v-btn v-if="currentScope && !pending" variant="tonal" prepend-icon="mdi-refresh"
+    <v-btn v-if="auth.canViewLiveArchives && currentScope && !pending" variant="tonal" prepend-icon="mdi-refresh"
            @click="openGeneration($event.currentTarget, reportType, currentScope, true)">
       {{ t('operationsAnalytics.regenerate') }}
     </v-btn>
-    <v-btn color="primary" prepend-icon="mdi-chart-box-outline" @click="openGeneration($event.currentTarget, reportType)">
+    <v-btn v-if="auth.canViewLiveArchives" color="primary" prepend-icon="mdi-chart-box-outline" @click="openGeneration($event.currentTarget, reportType)">
       {{ t(reportType === 'user' ? 'operationsAnalytics.generateUserReport' : 'operationsAnalytics.generate') }}
     </v-btn>
   </PageHeader>
+  <v-alert v-if="prefillError && !previewReportId" type="error" role="alert">{{ prefillError }}</v-alert>
+  <p v-if="prefilled && !previewReportId" class="text-body-2 text-medium-emphasis mb-4">{{ t('archiveData.analysis.prefill') }}</p>
   <div class="operations-layout" :class="{'operations-preview-layout': previewReportId}">
-    <OperationsGenerationDialog v-if="!previewReportId" v-model="generationOpen" :initial-query="generationScope" :catalog="displayCatalog"
+    <OperationsGenerationDialog v-if="!previewReportId && auth.canViewLiveArchives" v-model="generationOpen" :initial-query="generationScope" :catalog="displayCatalog"
                                 :report-type="generationType" :regenerating="regenerating"
                                 :catalog-loading="catalogLoading" :catalog-error="catalogError" :submitting="submitting"
                                 :error="generationError" :room-identity="roomIdentity"
@@ -68,10 +71,14 @@
       </div>
       <OperationsRoomReport v-if="!reportUid" :report="report" :room-identity="roomIdentity" :read-only="Boolean(previewReportId)" @stale="refresh" @user="openLookup"/>
       <OperationsUserReport v-else-if="userDetail" :report="report" :detail="userDetail" :room-identity="roomIdentity"/>
+      <section v-if="auth.canViewAnalytics" id="operations-sources" class="operations-section" tabindex="-1" :aria-label="t('archiveData.analysis.sources')">
+        <OperationsReportSources :report="report" :room-identity="roomIdentity"/>
+      </section>
       <v-footer v-if="!reportUid && lookupOpen" :app="!previewReportId" :order="1" tag="div" color="transparent" class="operations-lookup-dock">
         <div class="page-container operations-lookup-dock-content">
           <OperationsUserLookup :id="lookupPanelId" ref="lookupPanel" v-model:uid="lookupUid" v-model:detail="lookupUser"
-                                :report="report" :room-identity="roomIdentity" :read-only="Boolean(previewReportId)" @stale="refresh" @close="closeLookup"
+                                :report="report" :room-identity="roomIdentity" :read-only="Boolean(previewReportId) || !auth.canViewLiveArchives"
+                                @stale="refresh" @close="closeLookup"
                                 @generate="generateFromLookup"/>
         </div>
       </v-footer>
@@ -90,6 +97,10 @@ import type { AnalyticsSection } from '@/models/analyticsSection'
 import type { OperationsAnalyticsQuery, OperationsAnalyticsReportType, OperationsAnalyticsRoom, OperationsAnalyticsRooms,
   OperationsAnalyticsUserDetail } from '@/models/operationsAnalytics'
 import AnalyticsContents from '@/components/analytics/AnalyticsContents.vue'
+import DataAnalysisNavigation from '@/components/analytics/DataAnalysisNavigation.vue'
+import OperationsReportSources from '@/components/operationsAnalytics/OperationsReportSources.vue'
+import { useAuthStore } from '@/stores/auth'
+import { PERMISSIONS } from '@/models/auth'
 import ContentCard from '@/components/common/ContentCard.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import OperationsArchiveCoverage from '@/components/operationsAnalytics/OperationsArchiveCoverage.vue'
@@ -106,6 +117,11 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const props = defineProps<{previewReportId?: string}>()
+const auth = useAuthStore()
+const canViewSnapshots = computed(() => auth.hasPermission(PERMISSIONS.viewArchiveSnapshots))
+const prefillError = ref('')
+const prefilled = ref(false)
+let prefillController: AbortController | undefined
 const { id, status, loading, error, createError, pending, report, clear, create, open, refresh } = useOperationsAnalytics(Boolean(props.previewReportId))
 const catalog = shallowRef<OperationsAnalyticsRooms>()
 const catalogLoading = ref(false)
@@ -158,9 +174,11 @@ const sections = computed<AnalyticsSection[]>(() => [
     ? [{ id: 'operations-audience', title: t('operationsAnalytics.sections.audience') }] : []),
   ...(!reportUid.value && report.value?.activityInsights
     ? [{ id: 'operations-activity', title: t('operationsAnalytics.activity.title') }] : []),
-  ...(!reportUid.value ? [{ id: 'operations-medals', title: t('audienceMedals.title') }] : []),
+  ...(!reportUid.value && canViewSnapshots.value ? [{ id: 'operations-medals', title: t('audienceMedals.title') }] : []),
+  ...(!reportUid.value && canViewSnapshots.value ? [{ id: 'operations-guards', title: t('operationsAnalytics.guards.title') }] : []),
   { id: 'operations-value-flow', title: t('operationsAnalytics.sections.valueFlow') },
   ...(!reportUid.value ? [{ id: 'operations-users', title: t('operationsAnalytics.sections.users') }] : []),
+  ...(auth.canViewAnalytics ? [{ id: 'operations-sources', title: t('archiveData.analysis.sources') }] : []),
 ])
 
 watch(requestedReport, value =>
@@ -201,8 +219,31 @@ watch(contentsElement, (element, _, onCleanup) =>
   }
 }, { flush: 'post' })
 onMounted(() => { if (!props.previewReportId) { void loadCatalog() } })
+watch(() => route.query.sessionId, async value =>
+{
+  prefillController?.abort()
+  prefilled.value = false
+  prefillError.value = ''
+  if (props.previewReportId || requestedReport.value || typeof value !== 'string' || !value || !auth.canViewAnalytics) { return }
+  prefillController = new AbortController()
+  const { signal } = prefillController
+  try
+  {
+    const scope = await OperationsAnalyticsAPI.sessionScope(value, signal)
+    if (!signal.aborted)
+    {
+      prefilled.value = true
+      openGeneration(null, 'room', scope)
+    }
+  }
+  catch (cause)
+  {
+    if (!signal.aborted) { prefillError.value = cause instanceof Error ? cause.message : t('archiveData.analysis.sessionScopeFailed') }
+  }
+}, { immediate: true })
 onScopeDispose(() =>
 {
+  prefillController?.abort()
   catalogController?.abort()
   userController?.abort()
 })
@@ -285,6 +326,7 @@ async function loadUserDetail(): Promise<void>
 function openGeneration(activator: EventTarget | null, type: OperationsAnalyticsReportType,
   scope?: OperationsAnalyticsQuery, regenerate = false): void
 {
+  if (!auth.canViewLiveArchives) { return }
   generationActivator = activator instanceof HTMLElement ? activator : undefined
   generationProgressId = undefined
   generationScope.value = scope
@@ -323,7 +365,7 @@ function restoreProgressFocus(): void
 
 async function submit(query: OperationsAnalyticsQuery): Promise<void>
 {
-  if (submitting.value) { return }
+  if (submitting.value || !auth.canViewLiveArchives) { return }
   submitting.value = true
   generationError.value = ''
   try
@@ -358,13 +400,13 @@ function selectHistoryType(type: unknown): void
 function openHistory(reportId: string, type = reportType.value)
 {
   return router.push({ query: { ...route.query, type: type === 'user' ? type : undefined, report: reportId,
-    aiJob: undefined, aiTurn: undefined } })
+    aiJob: undefined, aiTurn: undefined, sessionId: undefined } })
 }
 
 function showHistory()
 {
   return router.push({ query: { ...route.query, type: reportType.value === 'user' ? 'user' : undefined, report: undefined,
-    aiJob: undefined, aiTurn: undefined } })
+    aiJob: undefined, aiTurn: undefined, sessionId: undefined } })
 }
 
 async function openLookup(uid?: string, trigger: EventTarget | null = document.activeElement): Promise<void>

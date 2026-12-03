@@ -19,24 +19,30 @@ public static class AnalyticsExportEndpoints
     /// <summary>注册从完整事件观测生成多工作表 Excel 的只读接口。</summary>
     public static IEndpointRouteBuilder MapAnalyticsExportEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/api/sessions/{id}/analytics/export", async (string id, double? fromMs, double? toMs,
-            HttpContext http, LibraryService library, IAppPaths paths, ISettingsStore settingsStore, IMongoContext context,
-            AnalyticsExportService exporter, CancellationToken ct) =>
+        foreach (var route in new[] { "/api/sessions/{id}/analytics/export", "/api/live-archives/{id}/analytics/export" })
         {
-            var detail = await library.GetAsync(id, ct);
-            var pattern = TranslationDanmuPattern.Resolve(detail.Session, await settingsStore.GetAsync(ct));
-            var streamer = await context.Collection<Streamer>("streamers").Find(item => item.Id == detail.Session.StreamerId).FirstOrDefaultAsync(ct);
-            try
-            {
-                var file = await exporter.ExportAsync(detail, paths.RecordsDirectory, pattern, fromMs, toMs, CultureInfo.CurrentUICulture.Name, streamer?.Name, ct);
-                http.Response.Headers.CacheControl = "private, no-store";
-                return Results.File(file.Content, AnalyticsExportFile.CONTENT_TYPE, file.FileName);
-            }
-            catch (RegexMatchTimeoutException)
-            {
-                throw new InfrastructureException(MessageCode.TRANSLATION_DANMU_PATTERN_TIMEOUT);
-            }
-        }).RequireAuthorization(UserPermissionNames.VIEW_RECORDINGS, UserPermissionNames.VIEW_ANALYTICS);
+            endpoints.MapGet(route, ExportAsync).RequireAuthorization(UserPermissionNames.VIEW_LIVE_ARCHIVES,
+                UserPermissionNames.VIEW_ANALYTICS, UserPermissionNames.DOWNLOAD_LIVE_ARCHIVES);
+        }
         return endpoints;
+    }
+
+    private static async Task<IResult> ExportAsync(string id, double? fromMs, double? toMs, HttpContext http,
+        SessionArchiveService archives, IAppPaths paths, ISettingsStore settingsStore, IMongoContext context,
+        AnalyticsExportService exporter, CancellationToken ct)
+    {
+        var detail = await archives.GetAnalysisAsync(id, ct);
+        var pattern = TranslationDanmuPattern.Resolve(detail.Session, await settingsStore.GetAsync(ct));
+        var streamer = await context.Collection<Streamer>("streamers").Find(item => item.Id == detail.Session.StreamerId).FirstOrDefaultAsync(ct);
+        try
+        {
+            var file = await exporter.ExportAsync(detail, paths.RecordsDirectory, pattern, fromMs, toMs, CultureInfo.CurrentUICulture.Name, streamer?.Name, ct);
+            http.Response.Headers.CacheControl = "private, no-store";
+            return Results.File(file.Content, AnalyticsExportFile.CONTENT_TYPE, file.FileName);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            throw new InfrastructureException(MessageCode.TRANSLATION_DANMU_PATTERN_TIMEOUT);
+        }
     }
 }

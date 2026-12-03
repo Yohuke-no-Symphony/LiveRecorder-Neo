@@ -160,24 +160,28 @@ public sealed partial class AudienceMedalCollectionService
 
     private async Task<string?> SelectAccountAsync(string? accountId, CancellationToken ct)
     {
-        var configured = (await settings.GetAsync(ct)).AudienceMedals.AccountId;
+        var configured = (await settings.GetAsync(ct)).EffectiveDataCollection().AccountId;
         return await bilibili.SelectMedalAccountAsync(accountId ?? configured, ct);
     }
 
     private async Task<AudienceMedalJob> CreateAsync(string kind, string? reportId, string? ownerId, string? accountId, CancellationToken ct,
-        string? workerId = null, BroadcastSession? session = null)
+        string? workerId = null, BroadcastSession? session = null, bool refreshSession = false, PlatformCollectionSettings? policy = null)
     {
         await ValidateWorkerAsync(workerId, ct);
         await ValidateAccountAsync(accountId, ct);
+        policy ??= (await settings.GetAsync(ct)).EffectiveDataCollection();
         var job = new AudienceMedalJob
         {
             Kind = kind, ReportId = reportId, OwnerId = ownerId, CreatedAtUtc = Now,
-            WorkerId = workerId ?? (await settings.GetAsync(ct)).AudienceMedals.WorkerId,
-            AccountId = await SelectAccountAsync(accountId, ct)
+            WorkerId = workerId ?? policy.WorkerId,
+            AccountId = await bilibili.SelectMedalAccountAsync(accountId ?? policy.AccountId, ct)
         };
         if (session is not null)
         {
-            job.Id = SessionJobId(session.Id);
+            if (!refreshSession)
+            {
+                job.Id = SessionJobId(session.Id);
+            }
             job.SessionId = session.Id;
             job.SessionTitle = session.Title;
         }
@@ -238,7 +242,7 @@ public sealed partial class AudienceMedalCollectionService
             }
             var users = job.Kind == "Report"
                 ? YieldAsync(captured ?? await reports.ReadMedalAudienceAsync(job.ReportId!, job.OwnerId!, ct, allowStaleSnapshot: true), ct)
-                : eligibility.EnumerateAsync(job.CreatedAtUtc, ct);
+                : eligibility.EnumerateAsync(job.CreatedAtUtc, ct, requireCollection: true);
             await PrepareAsync(job, users, ct);
         }
         catch (Exception error) when (error is InfrastructureException or InvalidDataException or FileNotFoundException)
@@ -302,7 +306,7 @@ public sealed partial class AudienceMedalCollectionService
 
     private async Task PrepareAsync(AudienceMedalJob job, IAsyncEnumerable<string> users, CancellationToken ct)
     {
-        var policy = (await settings.GetAsync(ct)).AudienceMedals;
+        var policy = (await settings.GetAsync(ct)).EffectiveDataCollection().ToLegacyMedals();
         var batch = new HashSet<string>(StringComparer.Ordinal);
         await foreach (var uid in users.WithCancellation(ct))
         {

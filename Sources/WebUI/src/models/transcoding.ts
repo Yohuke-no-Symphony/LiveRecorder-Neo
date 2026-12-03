@@ -105,7 +105,7 @@ export interface WorkerState
   isOnline?: boolean
   configurationRevision: number
   appliedConfigurationRevision: number
-  capabilities?: { operatingSystem: string; architecture: string; toolVersion: string; clippingVersion?: number; recordingVersion?: number; aiExecutionVersion?: number; analyticsExecutionVersion?: number; audienceMedalExecutionVersion?: number; agentExecutionVersion?: number; encoders: { encoder: string; deviceId: string | null; available: boolean; error?: string | null }[] } | null
+  capabilities?: { operatingSystem: string; architecture: string; toolVersion: string; clippingVersion?: number; recordingVersion?: number; aiExecutionVersion?: number; analyticsExecutionVersion?: number; audienceMedalExecutionVersion?: number; platformCollectionExecutionVersion?: number; guardRosterExecutionVersion?: number; agentExecutionVersion?: number; encoders: { encoder: string; deviceId: string | null; available: boolean; error?: string | null }[] } | null
   telemetry?: { cpuPercent: number | null; cpuThreadBudget: number; runningGpu: number; runningCpu: number; runningJobs?: number; activeRecordings?: number; pendingUploadBytes?: number; spoolBytes?: number; freeBytes: number; cpuUnavailableReason?: string | null } | null
   lastSeenAtUtc: string | null
   configurationError: string | null

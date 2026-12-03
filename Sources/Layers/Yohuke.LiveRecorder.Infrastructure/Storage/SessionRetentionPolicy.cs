@@ -9,6 +9,7 @@ public static class SessionRetentionPolicy
     public static DateTime? GetExpiresAtUtc(BroadcastSession session, ServerSettings settings)
     {
         if (settings.RecordingRetentionDays <= 0 || session.IsPermanent || session.IsTrashed || session.IsHidden ||
+            session.MediaState != SessionMediaState.Available ||
             !session.ProjectionReady || session.State == "Recording" || session.EndedAtUtc is not { } endedAt)
         {
             return null;

@@ -45,6 +45,8 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
         if (descriptor.RoomId <= 0 || descriptor.StartedAtUtc == default || descriptor.Title.Length > 1024
             || descriptor.StreamerName.Length > 256 || descriptor.IsClosed && descriptor.EndedAtUtc is null
             || descriptor.EndedAtUtc < descriptor.StartedAtUtc
+            || !Enum.IsDefined(descriptor.CaptureMode)
+            || descriptor.CaptureMode == RecordingCaptureMode.DataOnly && (!descriptor.HasDanmu || descriptor.Lifecycle is null)
             || descriptor.LogicalSessionId is not null && (descriptor.LogicalStartedAtUtc is null || descriptor.LogicalStartedAtUtc > descriptor.StartedAtUtc))
         {
             throw new InfrastructureException("录像场次描述无效。");
@@ -106,7 +108,7 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
                     && descriptor.LogicalSessionId == receipt.Id && descriptor.Lifecycle is not null
                     && descriptor.LogicalStartedAtUtc?.Ticks / TimeSpan.TicksPerMillisecond == receipt.Descriptor.StartedAtUtc.Ticks / TimeSpan.TicksPerMillisecond;
                 if (receipt.Descriptor.StartedAtUtc.Ticks / TimeSpan.TicksPerMillisecond != descriptor.StartedAtUtc.Ticks / TimeSpan.TicksPerMillisecond
-                    || receipt.Descriptor.LiveTime != descriptor.LiveTime
+                    || receipt.Descriptor.LiveTime != descriptor.LiveTime || receipt.Descriptor.CaptureMode != descriptor.CaptureMode
                     || !upgrading && (receipt.Descriptor.LogicalSessionId != descriptor.LogicalSessionId
                         || receipt.Descriptor.LogicalStartedAtUtc?.Ticks / TimeSpan.TicksPerMillisecond != descriptor.LogicalStartedAtUtc?.Ticks / TimeSpan.TicksPerMillisecond))
                 {
@@ -128,7 +130,8 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
                 if (descriptor.IsClosed)
                 {
                     var segments = await Segments.Find(value => value.SessionId == receipt.Id).ToListAsync(cancellationToken);
-                    if (segments.Count == 0 || segments.Any(value => value.Commit is not { IsClosed: true })
+                    if (descriptor.CaptureMode == RecordingCaptureMode.Video && segments.Count == 0
+                        || segments.Any(value => value.Commit is not { IsClosed: true })
                         || descriptor.HasDanmu && receipt.Events is not { IsClosed: true })
                     {
                         throw new InfrastructureException("录像场次只能在媒体与弹幕完整封口后关闭。", 409);
@@ -146,7 +149,8 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
                 await Sessions.UpdateOneAsync(value => value.Id == receipt.Id && value.FinalizedAtUtc == null,
                     Builders<RecordingSessionReceipt>.Update.Set(value => value.FinalizedAtUtc, receipt.FinalizedAtUtc),
                     cancellationToken: cancellationToken);
-                await publisher.PublishAsync("session", RecordingSessionProjectionService.LogicalId(receipt), cancellationToken: cancellationToken);
+                await publisher.PublishAsync(RecordingSessionProjectionService.StatusTopic(descriptor.CaptureMode),
+                    RecordingSessionProjectionService.LogicalId(receipt), cancellationToken: cancellationToken);
             }
         }
         finally
@@ -224,6 +228,10 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
             await using var ingestLock = await MediaJobExecutionLock.AcquireAsync(paths, RecordingIngestPaths.UploadLockKey(sessionId), cancellationToken);
             var assignment = await ownership.RequireAsync(workerId, assignmentId, generation, token, cancellationToken);
             var session = await RequireSessionAsync(assignment, sessionId, cancellationToken);
+            if (kind is "media" or "index" or "prefix")
+            {
+                RequireMediaCapture(session);
+            }
             await RequireActiveLibraryAsync(session, cancellationToken);
             var settings = await settingsStore.GetAsync(cancellationToken);
             if (new DriveInfo(paths.RecordsDirectory).AvailableFreeSpace - MAX_CHUNK_BYTES < StorageService.MediaThreshold(settings))
@@ -469,8 +477,10 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
             await PublishFilePrefixAsync(input, Path.Combine(directory, "事件.jsonl"), commit.CommittedBytes, cancellationToken);
             await PublishFilePrefixAsync(index, Path.Combine(directory, "事件.index.jsonl"), commit.IndexCommittedBytes, cancellationToken, true);
             session.Events = commit;
+            session.Published |= session.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly;
             await Sessions.UpdateOneAsync(value => value.Id == session.Id && value.AssignmentId == assignmentId,
-                Builders<RecordingSessionReceipt>.Update.Set(value => value.Events, commit), cancellationToken: cancellationToken);
+                Builders<RecordingSessionReceipt>.Update.Set(value => value.Events, commit).Set(value => value.Published, session.Published),
+                cancellationToken: cancellationToken);
             await PublishSessionAsync(assignment, session, cancellationToken);
             await CleanupFinalizedAsync(session, cancellationToken);
             return EventAcknowledge(commit);
@@ -566,6 +576,7 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
     private async Task<RecordingSegmentReceipt> RequireSegmentAsync(RecordingAssignmentRecord assignment, RecordingSessionReceipt session,
         string segmentId, CancellationToken cancellationToken, bool create)
     {
+        RequireMediaCapture(session);
         RecordingIngestPaths.RequireId(segmentId);
         var segment = await Segments.Find(value => value.Id == segmentId).FirstOrDefaultAsync(cancellationToken);
         if (segment is null && create)
@@ -587,6 +598,14 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
             throw new InfrastructureException("录像片段归属不符。", 409);
         }
         return segment;
+    }
+
+    private static void RequireMediaCapture(RecordingSessionReceipt session)
+    {
+        if (session.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly)
+        {
+            throw new InfrastructureException("仅数据采集不接受录像片段。", 409);
+        }
     }
 
     private async Task PublishSegmentAsync(RecordingAssignmentRecord assignment, RecordingSessionReceipt session,
@@ -648,15 +667,22 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
             Id = receipt.Id, StreamerId = assignment.TargetId, RoomId = assignment.RoomId, Title = descriptor.Title,
             CoverUrl = descriptor.CoverUrl, LiveTime = descriptor.LiveTime, StartedAtUtc = descriptor.StartedAtUtc,
             DirectoryPath = receipt.DirectoryPath, HasDanmu = descriptor.HasDanmu, AutoTranscodeEligible = true,
+            ArchiveState = SessionArchiveState.NotCaptured,
             RecordingAssignmentId = assignment.Id, RecordingGeneration = assignment.Generation
         };
         var duration = segments.Select(value => value.StartOffsetMs + value.DurationMs).DefaultIfEmpty(0).Max();
         session.LastMediaAtUtc = session.StartedAtUtc.AddMilliseconds(duration);
         session.TotalBytes = segments.Sum(value => value.CommittedBytes);
         session.HasDanmu |= descriptor.HasDanmu;
+        if (descriptor.HasDanmu && receipt.Events is not null)
+        {
+            session.ArchiveState = SessionArchiveState.Available;
+        }
         var sealedSession = await IsSealedAsync(receipt, cancellationToken);
-        var newlyCompleted = sealedSession && session.State != "Completed" &&
-            (await settingsStore.GetAsync(cancellationToken)).AudienceMedals.CollectAfterUpload;
+        var firstCompletion = sealedSession && session.State != "Completed";
+        var newlyCompleted = firstCompletion &&
+            (await settingsStore.GetAsync(cancellationToken)).EffectiveDataCollection()
+                is { MedalsEnabled: true, CollectMedalsAfterUpload: true };
         if (newlyCompleted)
         {
             session.PendingMedalCollectionAtUtc = DateTime.UtcNow;
@@ -664,6 +690,17 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
         session.State = sealedSession ? "Completed" : "Recording";
         session.EndedAtUtc = session.State == "Completed"
             ? descriptor.EndedAtUtc > session.LastMediaAtUtc ? descriptor.EndedAtUtc : session.LastMediaAtUtc : null;
+        if (session.ArchiveState == SessionArchiveState.Available)
+        {
+            session.ArchiveDurationMs = Math.Max(session.ArchiveDurationMs ?? 0,
+                ((session.EndedAtUtc ?? session.LastMediaAtUtc) - session.StartedAtUtc).TotalMilliseconds);
+            if (firstCompletion)
+            {
+                using var reader = new EventArchiveReader();
+                await SessionArchiveMetadata.CompleteAsync(session, segments, paths.RecordsDirectory, reader, cancellationToken,
+                    preserveMediaTimeline: false);
+            }
+        }
         await SessionManifestFiles.WriteAsync(Path.Combine(MediaPaths.Resolve(paths.RecordsDirectory, receipt.DirectoryPath), "场次.json"),
             new() { Session = session, Segments = segments }, cancellationToken);
         if (existing is null)
@@ -674,7 +711,8 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
         {
             var update = Builders<BroadcastSession>.Update.Set(value => value.LastMediaAtUtc, session.LastMediaAtUtc)
                 .Set(value => value.TotalBytes, session.TotalBytes).Set(value => value.State, session.State)
-                .Set(value => value.EndedAtUtc, session.EndedAtUtc).Set(value => value.HasDanmu, session.HasDanmu);
+                .Set(value => value.EndedAtUtc, session.EndedAtUtc).Set(value => value.HasDanmu, session.HasDanmu)
+                .Set(value => value.ArchiveState, session.ArchiveState).Set(value => value.ArchiveDurationMs, session.ArchiveDurationMs);
             if (newlyCompleted)
             {
                 update = update.Set(value => value.PendingMedalCollectionAtUtc, session.PendingMedalCollectionAtUtc);
@@ -708,6 +746,7 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
         var session = await context.Collection<BroadcastSession>("sessions").Find(value => value.Id == logicalId).FirstOrDefaultAsync(cancellationToken);
         return session is null ? receipt.LibraryPublished
             : session.IsTrashed || session.IsHidden || !session.ProjectionReady
+              || session.MediaState is SessionMediaState.InTrash or SessionMediaState.Purged || session.ArchiveState == SessionArchiveState.Purged
               || receipt.Descriptor.LogicalSessionId is null && session.RecordingAssignmentId != receipt.AssignmentId || session.MediaRevision != 1;
     }
 

@@ -1,7 +1,7 @@
 <template>
-  <v-dialog v-model="open" max-width="1180" scrollable :aria-label="t('views.analytics.selectRecording')">
+  <v-dialog v-model="open" max-width="1180" scrollable :aria-label="t('archives.live')">
     <v-card class="session-picker-dialog">
-      <CardHeader :title="t('views.analytics.selectRecording')">
+      <CardHeader :title="t('archives.live')">
         <template #actions>
           <v-btn type="button" icon="mdi-close" variant="text" size="small" :aria-label="t('views.common.close')"
                  @click="open = false"/>

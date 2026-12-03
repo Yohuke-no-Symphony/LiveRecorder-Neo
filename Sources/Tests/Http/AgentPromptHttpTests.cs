@@ -191,7 +191,7 @@ public sealed class AgentPromptHttpTests
             var actual = JsonNode.Parse(await File.ReadAllTextAsync(site.ConfigFile))!["agentSystemPrompt"]!.ToString();
             Assert.Equal(string.IsNullOrWhiteSpace(candidate) ? AgentSystemPrompt.DEFAULT : candidate, actual);
             schema = site.Context.Collection<BsonDocument>("schema_migrations");
-            Assert.Equal("0.6", (await schema.Find(new BsonDocument("_id", "server")).SingleAsync())["Version"].AsString);
+            Assert.Equal("0.7", (await schema.Find(new BsonDocument("_id", "server")).SingleAsync())["Version"].AsString);
         }
     }
 

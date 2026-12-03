@@ -12,7 +12,11 @@ public static class OperationsMedalEndpoints
     public static IEndpointRouteBuilder MapOperationsMedalEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var api = endpoints.MapGroup("/api/operations-analytics/reports/{id}/medals")
-            .RequireAuthorization(UserPermissionNames.VIEW_RECORDINGS, UserPermissionNames.VIEW_OPERATIONS_ANALYTICS);
+            .RequireAuthorization(UserPermissionNames.VIEW_OPERATIONS_ANALYTICS, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS)
+            .RequireAuthorization(policy => policy.RequireAssertion(context =>
+                UserPermissionNames.IsGranted(context.User, UserPermissionNames.VIEW_RECORDINGS) ||
+                UserPermissionNames.IsGranted(context.User, UserPermissionNames.VIEW_LIVE_ARCHIVES)))
+            .AddEndpointFilter(OperationsAnalyticsEndpoints.RequireArchiveForCurrentScope);
         api.AddEndpointFilter(async (invocation, next) =>
         {
             invocation.HttpContext.Response.Headers.CacheControl = "private, no-store";
@@ -22,12 +26,13 @@ public static class OperationsMedalEndpoints
             Results.Ok(await service.ReadAsync(id, user.FindFirstValue(ClaimTypes.NameIdentifier)!, ct, snapshot ?? false)));
         api.MapPost("/sync", async (string id, bool? snapshot, ClaimsPrincipal user, OperationsMedalAnalyticsService service, CancellationToken ct) =>
             Results.Accepted(value: new OperationsMedalJobProgress(
-                await service.QueueAsync(id, user.FindFirstValue(ClaimTypes.NameIdentifier)!, ct, snapshot ?? false))));
+                await service.QueueAsync(id, user.FindFirstValue(ClaimTypes.NameIdentifier)!, ct, snapshot ?? false))))
+            .RequireAuthorization(UserPermissionNames.MANAGE_ARCHIVE_COLLECTION);
         api.MapGet("/sync", async (string id, bool? snapshot, ClaimsPrincipal user, OperationsMedalAnalyticsService service, CancellationToken ct) =>
         {
             var job = await service.StatusAsync(id, user.FindFirstValue(ClaimTypes.NameIdentifier)!, ct, snapshot ?? false);
             return job is null ? Results.NoContent() : Results.Ok(new OperationsMedalJobProgress(job));
-        });
+        }).RequireAuthorization(UserPermissionNames.MANAGE_ARCHIVE_COLLECTION);
         return endpoints;
     }
 }

@@ -23,11 +23,13 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
         var aliases = OperationsAnalyticsAiEvidenceMetrics.RoomAliases(report, language);
         var path = indexes.IndexPath(job);
         var combinations = Array.Empty<OperationsAnalyticsCombination>();
+        OperationsGuardRoom[] guardRooms = [];
         OperationsAnalyticsUserDetail? user = null;
         OperationsAnalyticsEvidenceReference[] references;
         OperationsAnalyticsActivitySample[] activitySamples;
         if (uid is null)
         {
+            guardRooms = await reports.ReadGuardRoomsAsync(job, report, cancellationToken);
             combinations = await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsCombination[]>(path,
                 "combinations/1.json", cancellationToken) ?? [];
             references = inspectionEnabled ? [] : await OperationsAnalyticsReportArtifact.ReadAsync<OperationsAnalyticsEvidenceReference[]>(path,
@@ -40,7 +42,7 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
         {
             var artifact = await reports.ReadUserAsync(job, uid, cancellationToken)
                 ?? throw new InfrastructureException(MessageCode.OPERATIONS_ANALYTICS_REPORT_NOT_FOUND, 404);
-            user = artifact.Detail;
+            user = await reports.ReadGuardMembershipsAsync(job, report, artifact.Detail, cancellationToken);
             references = inspectionEnabled ? [] : artifact.Evidence;
             activitySamples = user.Activity is null ? [] : artifact.ActivitySamples;
         }
@@ -57,7 +59,8 @@ internal sealed class OperationsAnalyticsAiEvidenceBuilder(EventArchiveReader re
         var texts = await ReadTextsAsync(input, ordinary.Concat(activity.SelectMany(sample => new[] { sample.First, sample.Last })),
             user?.Uid, bySession, zone, cancellationToken);
         var verifiedActivity = activity.Where(sample => texts.ContainsKey(sample.First) && texts.ContainsKey(sample.Last)).ToArray();
-        var evidence = OperationsAnalyticsAiEvidenceMetrics.Build(report, user, combinations, aliases, language, verifiedActivity, bySession);
+        var evidence = OperationsAnalyticsAiEvidenceMetrics.Build(report, user, combinations, aliases, language,
+            verifiedActivity, bySession, guardRooms);
         if (!inspectionEnabled)
         {
             var supplemental = await archiveReader.SampleAsync(input, sources, ownerId, user?.Uid, cancellationToken);

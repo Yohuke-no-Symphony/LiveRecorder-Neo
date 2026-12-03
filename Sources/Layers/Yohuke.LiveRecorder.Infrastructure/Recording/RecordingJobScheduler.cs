@@ -92,7 +92,12 @@ public sealed class RecordingJobScheduler(IMongoContext context, IAppPaths paths
             && heartbeat.Telemetry.FreeBytes >= worker.Configuration.MinimumFreeBytes && heartbeat.Telemetry.SpoolBytes < worker.Configuration.MaxCacheBytes
             && owned.Count < worker.Configuration.MaxConcurrentEncodes)
         {
-            foreach (var target in await context.Collection<Streamer>("streamers").Find(value => value.Enabled && value.IsMonitored)
+            var eligible = Builders<Streamer>.Filter.Where(value => value.Enabled && value.IsMonitored);
+            if (worker.Capabilities.RecordingVersion < RecordingAssignment.DATA_ONLY_WORKER_VERSION)
+            {
+                eligible &= Builders<Streamer>.Filter.Ne(value => value.CaptureMode, RecordingCaptureMode.DataOnly);
+            }
+            foreach (var target in await context.Collection<Streamer>("streamers").Find(eligible)
                 .SortBy(value => value.CreatedAtUtc).Limit(500).ToListAsync(cancellationToken))
             {
                 var reserved = await ownership.TryAcquireWorkerAsync(target, workerId, cancellationToken);
@@ -143,7 +148,7 @@ public sealed class RecordingJobScheduler(IMongoContext context, IAppPaths paths
     {
         var ids = sources.Where(value => value.AssignmentId == assignment.Id && value.Generation == assignment.Generation
                 && (value.Descriptor.LogicalSessionId ?? value.Descriptor.SessionId) == logicalId
-                && value.CapturedDurationMs > 0)
+                && (value.CapturedDurationMs > 0 || value.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly))
             .Select(value => value.Descriptor.SessionId).ToHashSet(StringComparer.Ordinal);
         if (currentCaptureId is not null)
         {
@@ -171,7 +176,12 @@ public sealed class RecordingJobScheduler(IMongoContext context, IAppPaths paths
         ServerSettings settings, string accountVersion, CancellationToken cancellationToken)
     {
         var target = await context.Collection<Streamer>("streamers").Find(value => value.Id == assignment.TargetId).FirstOrDefaultAsync(cancellationToken);
-        var enabled = worker.Enabled && target is { Enabled: true, IsMonitored: true } && assignment.State == "Owned";
+        var continuation = worker.Capabilities.RecordingVersion >= 2
+            ? await projections.GetContinuationAsync(assignment.TargetId, cancellationToken) : null;
+        var captureMode = target?.CaptureMode ?? assignment.Definition?.CaptureMode ?? RecordingCaptureMode.Video;
+        var supported = worker.Capabilities.RecordingVersion >= RecordingAssignment.DATA_ONLY_WORKER_VERSION
+            || captureMode == RecordingCaptureMode.Video && continuation?.CaptureMode != RecordingCaptureMode.DataOnly;
+        var enabled = worker.Enabled && target is { Enabled: true, IsMonitored: true } && assignment.State == "Owned" && supported;
         if (!enabled && assignment.State == "Owned")
         {
             await ownership.RequestStopAsync(assignment.Id, cancellationToken);
@@ -184,12 +194,9 @@ public sealed class RecordingJobScheduler(IMongoContext context, IAppPaths paths
             Quality = target?.Quality ?? settings.Quality, SegmentBytes = target?.SegmentBytes ?? settings.SegmentBytes,
             RecordDanmu = target?.RecordDanmu ?? settings.RecordDanmu, SessionGraceMinutes = settings.SessionGraceMinutes,
             RecordingTimeoutMinutes = settings.StreamDisconnectTimeoutMinutes, MonitorIntervalSeconds = settings.MonitorIntervalSeconds,
-            TimeZone = settings.TimeZone
+            TimeZone = settings.TimeZone, CaptureMode = supported ? captureMode : RecordingCaptureMode.Video,
+            Continuation = supported ? continuation : null
         };
-        if (worker.Capabilities.RecordingVersion >= 2)
-        {
-            definition = definition with { Continuation = await projections.GetContinuationAsync(assignment.TargetId, cancellationToken) };
-        }
         var fingerprint = TranscodeAssetRegistry.Hash(JsonSerializer.Serialize(definition with { Name = "", Continuation = null }, WorkerProtocol.JsonOptions)
             + ":" + accountVersion + ":" + target?.AccountId + ":" + settings.DefaultBilibiliAccountId);
         if (assignment.Definition is null || fingerprint != assignment.ConfigurationFingerprint)

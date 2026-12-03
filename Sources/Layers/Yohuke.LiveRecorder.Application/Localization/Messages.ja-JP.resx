@@ -84,6 +84,7 @@
   <data name="LIBRARY_ROOM_ID_REQUIRED" xml:space="preserve"><value>配信ルーム ID を入力してください。</value></data>
   <data name="LIBRARY_ROOM_ALREADY_EXISTS" xml:space="preserve"><value>この配信ルームは既に存在します。</value></data>
   <data name="LIBRARY_RECORDING_PARAMETERS_INVALID" xml:space="preserve"><value>録画パラメーターが無効です。</value></data>
+  <data name="LIBRARY_ARCHIVE_SOURCE_MISSING" xml:space="preserve"><value>この配信のイベントアーカイブファイルが見つかりません。</value></data>
   <data name="LIBRARY_ACCESS_DENIED" xml:space="preserve"><value>この項目へのアクセス権限がありません。</value></data>
   <data name="LIBRARY_CLIP_NOT_FOUND" xml:space="preserve"><value>クリップが存在しません。</value></data>
   <data name="LIBRARY_TRASH_NOT_FOUND" xml:space="preserve"><value>ごみ箱の項目が存在しません。</value></data>
@@ -160,6 +161,7 @@
   <data name="REQUEST_ENDPOINT_NOT_FOUND" xml:space="preserve"><value>API エンドポイントが存在しません。</value></data>
   <data name="REQUEST_WEBUI_NOT_BUILT" xml:space="preserve"><value>WebUI がまだビルドされていません。</value></data>
   <data name="REQUEST_INVALID" xml:space="preserve"><value>リクエストのパラメーターが無効です。</value></data>
+  <data name="AUDIENCE_MEDAL_SESSION_UNAVAILABLE" xml:space="preserve"><value>この配信者には、コメントアーカイブを利用できる終了済みの配信がありません。アーカイブの完了後にファン勲章を収集できます。</value></data>
   <data name="REQUEST_UNAUTHORIZED" xml:space="preserve"><value>ログインしてください。</value></data>
   <data name="REQUEST_FORBIDDEN" xml:space="preserve"><value>この操作を実行する権限がありません。</value></data>
   <data name="REQUEST_RATE_LIMIT" xml:space="preserve"><value>リクエストが多すぎます。しばらくしてからお試しください。</value></data>

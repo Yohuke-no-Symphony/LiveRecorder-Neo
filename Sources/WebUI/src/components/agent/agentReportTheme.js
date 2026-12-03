@@ -12,7 +12,8 @@
 
   window.addEventListener('click', event => {
     const path = event.target.closest?.('a[href]')?.getAttribute('href')
-    const type = path?.startsWith('/sessions/') ? 'agent-report-playback' : path?.startsWith('/operations-analytics?') ? 'agent-report-operations' : undefined
+    const type = path?.startsWith('/sessions/') || path?.startsWith('/archives/live/') ? 'agent-report-playback' :
+      path?.startsWith('/operations-analytics?') ? 'agent-report-operations' : undefined
     if (!type) return
     event.preventDefault()
     if (event.isTrusted) parent.postMessage({type, path}, '*')

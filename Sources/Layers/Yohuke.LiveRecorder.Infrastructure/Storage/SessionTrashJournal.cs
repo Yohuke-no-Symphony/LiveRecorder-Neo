@@ -7,4 +7,6 @@ internal sealed class SessionTrashJournal
 {
     public TrashEntry Entry { get; set; } = new();
     public SessionManifest Manifest { get; set; } = new();
+    public List<SessionMediaTrashFile>? MediaFiles { get; set; }
+    public bool PurgeRequested { get; set; }
 }

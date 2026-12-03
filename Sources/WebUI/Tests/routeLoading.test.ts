@@ -15,6 +15,8 @@ import { AuthAPI } from '../src/apis/AuthAPI'
 import { ApiError } from '../src/apis/APIBase'
 import { usePreferencesStore } from '../src/stores/preferences'
 import { takeSharePassword } from '../src/utilities/sharePassword'
+import { LiveArchiveAPI } from '../src/apis/LiveArchiveAPI'
+import { ArchiveSnapshotsAPI } from '../src/apis/ArchiveSnapshotsAPI'
 import { MediaAPI } from '../src/apis/MediaAPI'
 import { i18n } from '../src/plugins/i18n'
 import type { UserSession } from '../src/models/auth'
@@ -193,4 +195,30 @@ it('分享请求先返回 401 时保留净化过的回跳地址，并隔离迟�
   await flushPromises()
   expect(useAuthStore().user).toBeNull()
   expect(wrapper.get('h1').text()).toBe('登录')
+})
+
+it('主播档案切换页签时保留原头像与标题，平台快照慢请求只影响页签正文', async () =>
+{
+  const viewer = useAuthStore().user!
+  viewer.permissions.push('archives.live.view', 'archives.snapshots.view')
+  const directory = vi.spyOn(LiveArchiveAPI, 'streamers').mockResolvedValue([
+    {id: 'first', roomId: 42, name: '同一位主播', uid: 12, avatarUrl: ''},
+    {id: 'other', roomId: 43, name: '另一位主播', uid: 13, avatarUrl: ''},
+  ])
+  vi.spyOn(LiveArchiveAPI, 'sessions').mockResolvedValue([])
+  const history = deferred<Awaited<ReturnType<typeof ArchiveSnapshotsAPI.snapshots>>>()
+  vi.spyOn(ArchiveSnapshotsAPI, 'snapshots').mockReturnValue(history.promise)
+  const router = await openApp(async () => ({default: ClipsView}))
+  await router.push('/archives/streamers/first/live')
+  await vi.waitFor(() => expect(wrapper.get('.streamer-heading h1').text()).toBe('同一位主播'))
+  const header = wrapper.get('.streamer-heading').element
+  const avatar = wrapper.get('.streamer-heading user-avatar-stub').element
+  await router.push('/archives/streamers/first/guards')
+  await vi.waitFor(() => expect(ArchiveSnapshotsAPI.snapshots).toHaveBeenCalled())
+  expect(wrapper.get('.streamer-heading').element).toBe(header)
+  expect(wrapper.get('.streamer-heading user-avatar-stub').element).toBe(avatar)
+  expect(directory).toHaveBeenCalledTimes(1)
+  history.resolve({items: [], page: 1, pageSize: 20, total: 0})
+  await router.push('/archives/streamers/other/live')
+  await vi.waitFor(() => expect(wrapper.get('.streamer-heading h1').text()).toBe('另一位主播'))
 })

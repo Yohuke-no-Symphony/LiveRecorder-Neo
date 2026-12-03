@@ -1,23 +1,21 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
 import { createVuetify } from 'vuetify'
-import { VTextField } from 'vuetify/components/VTextField'
+import { createPinia, setActivePinia } from 'pinia'
+import { useAuthStore } from '../src/stores/auth'
+import { PERMISSIONS } from '../src/models/auth'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '../src/plugins/i18n'
 import { AudienceMedalsAPI } from '../src/apis/AudienceMedalsAPI'
-import { AuthAPI } from '../src/apis/AuthAPI'
-import { TranscodingAPI } from '../src/apis/TranscodingAPI'
+import { CollectionManagementAPI } from '../src/apis/CollectionManagementAPI'
 import { defaultAudienceMedalSettings, validAudienceMedalSettings, type AudienceMedalJob, type AudienceMedalSnapshot } from '../src/models/audienceMedals'
 import MedalLevelChart from '../src/components/operationsAnalytics/MedalLevelChart.vue'
 import MedalDistributionChart from '../src/components/operationsAnalytics/MedalDistributionChart.vue'
-import MedalCollectionSettings from '../src/components/operationsAnalytics/MedalCollectionSettings.vue'
 import MedalCollectionTaskDialog from '../src/components/operationsAnalytics/MedalCollectionTaskDialog.vue'
 import OperationsChartCard from '../src/components/operationsAnalytics/OperationsChartCard.vue'
 import OperationsMedalHistory from '../src/components/operationsAnalytics/OperationsMedalHistory.vue'
 import OperationsMedalInsights from '../src/components/operationsAnalytics/OperationsMedalInsights.vue'
 import MedalChangesTable from '../src/components/operationsAnalytics/MedalChangesTable.vue'
-import type { BilibiliAccount } from '../src/models/auth'
-import type { Worker } from '../src/models/transcoding'
 import type { OperationsAnalyticsReport } from '../src/models/operationsAnalytics'
 
 const uid = '9223372036854775807'
@@ -47,17 +45,24 @@ function medalJob(values: Partial<AudienceMedalJob> = {}): AudienceMedalJob
 
 function mockCollectionOptions(): void
 {
-  vi.spyOn(AuthAPI, 'bilibiliAccounts').mockResolvedValue([
+  vi.spyOn(CollectionManagementAPI, 'accounts').mockResolvedValue([
     { id: 'valid', userName: '有效账号', status: 'Valid' }, { id: 'expired', userName: '旧账号', status: 'Expired' },
-  ] as BilibiliAccount[])
-  vi.spyOn(TranscodingAPI, 'workers').mockResolvedValue([
-    { id: 'offline', kind: 'Analytics', name: '夜间采样', enabled: true, isOnline: false, capabilities: { audienceMedalExecutionVersion: 1 } },
-    { id: 'online', kind: 'Analytics', name: '白天采样', enabled: true, isOnline: true, capabilities: { audienceMedalExecutionVersion: 1 } },
-    { id: 'old', kind: 'Analytics', name: '旧版分析', enabled: true, isOnline: true, capabilities: { audienceMedalExecutionVersion: 0 } },
-  ] as Worker[])
+  ])
+  vi.spyOn(CollectionManagementAPI, 'workers').mockResolvedValue([
+    { id: 'offline', name: '夜间采样', isOnline: false, capabilities: { audienceMedalExecutionVersion: 1, guardRosterExecutionVersion: 1, platformCollectionExecutionVersion: 1 } },
+    { id: 'online', name: '白天采样', isOnline: true, capabilities: { audienceMedalExecutionVersion: 1, guardRosterExecutionVersion: 1, platformCollectionExecutionVersion: 1 } },
+    { id: 'old', name: '旧版分析', isOnline: true, capabilities: { audienceMedalExecutionVersion: 0, guardRosterExecutionVersion: 0, platformCollectionExecutionVersion: 0 } },
+  ])
 }
 
-beforeEach(() => { i18n.global.locale.value = 'zh-CN' })
+beforeEach(() =>
+{
+  i18n.global.locale.value = 'zh-CN'
+  setActivePinia(createPinia())
+  useAuthStore().user = { id: 'operator', email: '', displayName: '', role: 'User', status: 'Active', permissions: [
+    PERMISSIONS.viewArchiveSnapshots, PERMISSIONS.manageArchiveCollection,
+  ] }
+})
 afterEach(() => vi.restoreAllMocks())
 
 describe('粉丝牌运营分析', () => {
@@ -104,72 +109,6 @@ describe('粉丝牌运营分析', () => {
       expect(card.props('rows')).toHaveLength(17)
       expect(card.props('rows')[0]).toEqual(['主播0 · ' + uid, '粉丝', '未匹配到录像', '17', '85%', '1–10 级 17 人'])
       expect((card.props('option')!.series as { data: number[] }[])[0]!.data).toHaveLength(15)
-    } finally { view.unmount() }
-  })
-
-  it('设置保留采集参数和 Worker 列表入口，启动后始终显示返回的同一任务', async () => {
-    mockCollectionOptions()
-    const settings = { ...defaultAudienceMedalSettings(), accountId: 'expired' }
-    const running = medalJob({ executingWorkerId: 'offline', failed: 4, failureReasons: { InvalidResponse: 3, OtherNewError: 1 } })
-    const cancelled = { ...running, state: 'Cancelled' as const }
-    let current = medalJob({ id: 'previous', state: 'Completed' })
-    const details = vi.spyOn(AudienceMedalsAPI, 'job').mockImplementation(async () => ({
-      job: running, cooldownUntilUtc: '2099-01-01T00:00:00Z',
-    }))
-    vi.spyOn(AudienceMedalsAPI, 'currentJob').mockImplementation(async () => ({ job: current, cooldownUntilUtc: null }))
-    const start = vi.spyOn(AudienceMedalsAPI, 'fetchAll').mockResolvedValue(running)
-    const cancel = vi.spyOn(AudienceMedalsAPI, 'cancel').mockResolvedValue(cancelled)
-    const view = mount(MedalCollectionSettings, { props: { modelValue: settings, disabled: false },
-      global: { plugins: [i18n, createVuetify({ components: { VTextField } })], stubs: { ...stubs, VTextField: false } } })
-    try {
-      await flushPromises()
-      const autoCollect = view.getComponent({ name: 'VSwitch' })
-      expect(autoCollect.attributes('label')).toBe('录像上传完成后自动采集本场观众的粉丝牌')
-      autoCollect.vm.$emit('update:modelValue', false)
-      expect(view.find('input[max="10080"]').exists()).toBe(false)
-      const interval = view.get<HTMLInputElement>('input[type="number"][max="86400"]')
-      await interval.setValue('0.25')
-      expect(interval.element.checkValidity()).toBe(true)
-      expect(settings.requestIntervalSeconds).toBe(0.25)
-      expect(view.get('button[to="/admin/worker-tasks?type=CollectAudienceMedals"]').text()).toBe('查看采集任务列表')
-      expect(view.find('[role="dialog"]').exists()).toBe(false)
-      expect(details).not.toHaveBeenCalled()
-      const runAccount = view.get('select[aria-label="本次全量获取账号"]')
-      expect(runAccount.text()).not.toContain('旧账号')
-      await view.get('select[aria-label="默认采样节点"]').setValue('online')
-      await runAccount.setValue('valid')
-      const runWorker = view.get('select[aria-label="本次全量获取节点"]')
-      expect(runWorker.text()).not.toContain('旧版分析')
-      await runWorker.setValue('offline')
-      await view.findAll('button').find(b => b.text() === '立即获取全部已知观众')!.trigger('click')
-      await flushPromises()
-      expect(start).toHaveBeenCalledExactlyOnceWith('valid', 'offline')
-      expect(settings).toMatchObject({ collectAfterUpload: false, accountId: 'expired', workerId: 'online' })
-      expect(details).toHaveBeenCalledExactlyOnceWith('all', expect.any(AbortSignal))
-      const modal = () => view.get('[role="dialog"]')
-      expect(modal().find('select[aria-label="任务"]').exists()).toBe(false)
-      expect(modal().text()).toContain('执行节点 夜间采样')
-      expect(modal().text()).toContain('发起下一次请求')
-      expect(modal().text()).toContain('牌墙响应格式异常（3 人）')
-      expect(modal().text()).toContain('其他采样错误（1 人）')
-      expect(modal().get('[data-stage-id="CollectingMedals"]').attributes('aria-pressed')).toBe('true')
-      expect(modal().get('.stage-metrics').text()).toContain('5')
-      await modal().get('[data-stage-id="Preparing"]').trigger('click')
-      expect(modal().text()).not.toContain('牌墙响应格式异常')
-      current = running
-      await modal().findAll('button').find(b => b.text() === '关闭')!.trigger('click')
-      await flushPromises()
-      expect(view.find('[role="dialog"]').exists()).toBe(false)
-      expect(cancel).not.toHaveBeenCalled()
-      await view.findAll('button').find(b => b.text() === '采集任务详情')!.trigger('click')
-      await flushPromises()
-      current = medalJob({ id: 'another' })
-      await modal().findAll('button').find(b => b.text() === '取消采集')!.trigger('click')
-      await flushPromises()
-      expect(cancel).toHaveBeenCalledExactlyOnceWith('all')
-      expect(modal().text()).toContain('已取消')
-      expect(details.mock.calls.every(([id]) => id === 'all')).toBe(true)
-      expect(modal().text()).not.toContain('发起下一次请求')
     } finally { view.unmount() }
   })
 
@@ -333,8 +272,8 @@ describe('粉丝牌运营分析', () => {
       succeeded: 1, hidden: 0, failed: 2, failureReasons: undefined,
       stages: [{ id: 'Preparing', state: 'Completed', metrics: [] },
         { id: 'CollectingMedals', state: 'Waiting', substate: 'WaitingForWorker', metrics: [] }] }))
-    const adminWorkers = vi.spyOn(TranscodingAPI, 'workers')
-    const adminAccounts = vi.spyOn(AuthAPI, 'bilibiliAccounts')
+    const adminWorkers = vi.spyOn(CollectionManagementAPI, 'workers')
+    const adminAccounts = vi.spyOn(CollectionManagementAPI, 'accounts')
     const adminDetails = vi.spyOn(AudienceMedalsAPI, 'job')
     const view = mount(OperationsMedalInsights, { props: {
       report: { reportId: 'report', timeZone: 'Asia/Shanghai' } as OperationsAnalyticsReport,

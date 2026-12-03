@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using MongoDB.Driver;
@@ -15,6 +16,58 @@ namespace Yohuke.LiveRecorder.Http.Tests;
 /// <summary>验证多个物理采集来源对同一逻辑场次的持续投影。</summary>
 public sealed class RecordingLogicalSessionTests
 {
+    /// <summary>仅数据补传以封口的事件归档完成，原场次不会接受视频片段。</summary>
+    [MongoHttpFact]
+    public async Task DataOnlyIngestPublishesACompletedZeroSegmentSession()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        await fixture.App.Services.GetServices<IHostedService>().OfType<RecordingSupervisor>().Single().StopAsync(CancellationToken.None);
+        var worker = (await fixture.App.Services.GetRequiredService<TranscodeWorkerService>()
+            .CreateAsync("仅数据节点", "Recording", CancellationToken.None)).Worker;
+        var target = new Streamer { RoomId = 74128, Name = "仅数据主播", CaptureMode = RecordingCaptureMode.DataOnly };
+        await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(target);
+        var ownership = fixture.App.Services.GetRequiredService<RecordingOwnershipService>();
+        Assert.Null(await ownership.TryAcquireWorkerAsync(target, worker.Id, CancellationToken.None));
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").UpdateOneAsync(value => value.Id == worker.Id,
+            Builders<TranscodeWorker>.Update.Set(value => value.Capabilities.RecordingVersion, RecordingAssignment.DATA_ONLY_WORKER_VERSION));
+        var assignment = (await ownership.TryAcquireWorkerAsync(target, worker.Id, CancellationToken.None))!;
+        var token = ownership.Token(assignment);
+        var started = DateTime.UtcNow.AddHours(-1);
+        var ended = started.AddMinutes(42);
+        var descriptor = new RecordingSessionDescriptor
+        {
+            SessionId = "data-only-capture", RoomId = target.RoomId, StartedAtUtc = started, CaptureMode = target.CaptureMode,
+            HasDanmu = true, Lifecycle = new() { Revision = 1, LastObservedIsLive = true, LastObservationAtUtc = started }
+        };
+        var ingestion = fixture.App.Services.GetRequiredService<RecordingIngestService>();
+        await ingestion.RegisterSessionAsync(worker.Id, assignment.Id, assignment.Generation, token, descriptor, CancellationToken.None);
+
+        var rejected = await Assert.ThrowsAsync<Yohuke.LiveRecorder.Application.InfrastructureException>(() => ingestion.GetOffsetAsync(worker.Id,
+            assignment.Id, assignment.Generation, token, descriptor.SessionId, "video", "media", null, 1, CancellationToken.None));
+        Assert.Equal(409, rejected.StatusCode);
+        var events = new RecordingEventCommit { IndexSha256 = Convert.ToHexStringLower(SHA256.HashData([])), IsClosed = true };
+        await ingestion.CommitEventsAsync(worker.Id, assignment.Id, assignment.Generation, token, descriptor.SessionId, events, CancellationToken.None);
+        var closed = descriptor with
+        {
+            IsClosed = true, EndedAtUtc = ended, Lifecycle = new()
+            {
+                Revision = 2, LastObservedIsLive = false, LastObservationAtUtc = ended,
+                EndReason = RecordingSessionEndReason.OfflineGraceExpired, EndedAtUtc = ended
+            }
+        };
+        await ingestion.RegisterSessionAsync(worker.Id, assignment.Id, assignment.Generation, token, closed, CancellationToken.None);
+        await ingestion.RegisterSessionAsync(worker.Id, assignment.Id, assignment.Generation, token, closed, CancellationToken.None);
+
+        var session = await fixture.Context.Collection<BroadcastSession>("sessions").Find(value => value.Id == descriptor.SessionId).SingleAsync();
+        Assert.Equal("Completed", session.State);
+        Assert.Equal(SessionMediaState.None, session.MediaState);
+        Assert.Equal(SessionArchiveState.Available, session.ArchiveState);
+        Assert.Equal(TimeSpan.FromMinutes(42).TotalMilliseconds, session.ArchiveDurationMs.GetValueOrDefault(), 0);
+        Assert.False(session.AutoTranscodeEligible);
+        Assert.False(await fixture.Context.Collection<RecordingSegment>("segments").Find(value => value.SessionId == session.Id).AnyAsync());
+    }
+
     /// <summary>暂停并交接后保留播放身份和独立弹幕时间映射。</summary>
     [MongoHttpFact]
     public async Task PausedCapturesRetainOneLogicalSessionAndIndependentEventSources()
@@ -31,6 +84,10 @@ public sealed class RecordingLogicalSessionTests
             LastMediaAtUtc = started, DirectoryPath = "streamer/logical-session",
             Lifecycle = new() { TimeoutAnchorUtc = started, LastMediaReceivedAtUtc = started, LastObservedIsLive = true }
         };
+        await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(new Streamer
+        {
+            Id = session.StreamerId, RoomId = session.RoomId, Uid = 123, DataCollectionEnabled = true
+        });
         await fixture.Context.Collection<BroadcastSession>("sessions").InsertOneAsync(session);
         await projection.RegisterLocalCaptureAsync(session, "first-capture", session.DirectoryPath, started, "first-assignment", 1, CancellationToken.None);
         var first = new RecordingSegment

@@ -4,6 +4,10 @@ import { PERMISSIONS } from '@/models/auth'
 import { keepSharePassword } from '@/utilities/sharePassword'
 import { refreshRouteSession, sessionRedirect } from './access'
 import { routePage } from './routePage'
+import { archiveSnapshotRoutes } from './archiveSnapshotRoutes'
+
+const archiveViewing = [PERMISSIONS.viewLiveArchives, PERMISSIONS.viewArchiveSnapshots]
+const archivesBreadcrumb = {titleKey: 'archives.title', to: '/archives'} as const
 
 const applicationRoutes: RouteRecordRaw[] = [
   { path: '/setup', component: routePage(() => import('@/views/SetupView.vue')), meta: { public: true, titleKey: 'views.setup.title' } },
@@ -14,6 +18,20 @@ const applicationRoutes: RouteRecordRaw[] = [
   { path: '/oauth/callback/:providerId', component: routePage(() => import('@/views/OAuthCallbackView.vue')), meta: { public: true, titleKey: 'views.oauth.signingIn' } },
   { path: '/access', component: routePage(() => import('@/views/AccessView.vue')), meta: { public: true } },
   { path: '/', component: routePage(() => import('@/views/LibraryView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library' }] } },
+  { path: '/archives', name: 'archives', component: routePage(() => import('@/views/ArchiveLibraryView.vue')), meta: { anyPermission: archiveViewing, breadcrumbs: [archivesBreadcrumb] } },
+  {
+    path: '/archives/streamers/:streamerId', name: 'archive-streamer', component: routePage(() => import('@/views/ArchiveStreamerView.vue')),
+    meta: {anyPermission: archiveViewing, breadcrumbs: [archivesBreadcrumb]},
+    redirect: to => ({name: 'archive-streamer-overview', params: to.params, query: to.query, hash: to.hash}),
+    children: [
+      {path: 'overview', name: 'archive-streamer-overview', component: routePage(() => import('@/components/archives/ArchiveOverview.vue')),
+        props: true, meta: {anyPermission: archiveViewing, breadcrumbs: [archivesBreadcrumb, {titleKey: 'archives.overviewTitle'}]}},
+      {path: 'live', name: 'archive-streamer-live', component: routePage(() => import('@/components/archives/ArchiveLiveSessions.vue')),
+        props: true, meta: {permissions: [PERMISSIONS.viewLiveArchives], breadcrumbs: [archivesBreadcrumb, {titleKey: 'archives.live'}]}},
+      ...archiveSnapshotRoutes,
+    ],
+  },
+  { path: '/archives/live/:id', name: 'archive-live-session', component: routePage(() => import('@/views/ArchiveSessionView.vue')), meta: { permissions: [PERMISSIONS.viewLiveArchives], breadcrumbs: [archivesBreadcrumb, {titleKey: 'archives.session'}] } },
   { path: '/streamers/:id', component: routePage(() => import('@/views/StreamerView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library', to: '/' }, { titleKey: 'shell.nav.streamerRecordings' }] } },
   { path: '/sessions/:id', component: routePage(() => import('@/views/SessionView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library', to: '/' }, { titleKey: 'shell.nav.playRecording' }] } },
   { path: '/clips', component: routePage(() => import('@/views/ClipsView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.clips' }] } },
@@ -22,11 +40,11 @@ const applicationRoutes: RouteRecordRaw[] = [
   { path: '/users/:userId', name: 'user-profile', component: routePage(() => import('@/views/UserProfileView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.userProfile' }] } },
   { path: '/jobs', component: routePage(() => import('@/views/JobsView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.jobs' }] } },
   { path: '/trash', component: routePage(() => import('@/views/TrashView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.trash' }] } },
-  { path: '/analytics', component: routePage(() => import('@/views/AnalyticsView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.viewAnalytics], breadcrumbs: [{ titleKey: 'shell.nav.analytics' }] } },
-  { path: '/operations-analytics', component: routePage(() => import('@/views/OperationsAnalyticsView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.viewOperationsAnalytics], breadcrumbs: [{ titleKey: 'shell.nav.operationsAnalytics' }] } },
+  { path: '/analytics', component: routePage(() => import('@/views/AnalyticsView.vue')), meta: { permissions: [PERMISSIONS.viewLiveArchives, PERMISSIONS.viewAnalytics], breadcrumbs: [{ titleKey: 'shell.nav.analytics' }] } },
+  { path: '/operations-analytics', component: routePage(() => import('@/views/OperationsAnalyticsView.vue')), meta: { permissions: [PERMISSIONS.viewOperationsAnalytics], anyPermission: [PERMISSIONS.viewLiveArchives, PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.operationsAnalytics' }] } },
   { path: '/agent/:conversationId?', name: 'agent-chat', component: routePage(() => import('@/views/AgentView.vue')), meta: { permissions: [PERMISSIONS.useAgent], fillViewport: true, breadcrumbs: [{ titleKey: 'shell.nav.agent' }] } },
   { path: '/account', component: routePage(() => import('@/views/AccountView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.account' }] } },
-  { path: '/admin/targets', component: routePage(() => import('@/views/TargetsView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.targets' }] } },
+  { path: '/admin/targets', component: routePage(() => import('@/views/TargetsView.vue')), meta: { permissions: [PERMISSIONS.manageArchiveCollection], breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.targets' }] } },
   { path: '/admin/accounts', component: routePage(() => import('@/views/AccountsView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.accounts' }] } },
   { path: '/admin/users', component: routePage(() => import('@/views/UsersView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.users' }] } },
   { path: '/admin/clips', component: routePage(() => import('@/views/ClipManagementView.vue')), meta: { permissions: [PERMISSIONS.manageClips], breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.clipManagement' }] } },

@@ -1,6 +1,16 @@
 import type { TaskStage } from './taskHistory'
+import type { GuardMembership } from './guardMemberships'
 
 export type OperationsAnalyticsReportType = 'room' | 'user'
+
+export interface OperationsAnalyticsSources
+{
+  items: { sessionId: string; roomId: string; startedAtUtc: string; fromMs: number; toMs: number }[]
+  page: number
+  pageSize: number
+  total: number
+  nextPage?: number | null
+}
 
 export interface OperationsAnalyticsQuery
 {
@@ -360,6 +370,7 @@ export interface OperationsAnalyticsUserDetail
   firstRevenueAtUtc?: string | null
   interactionsByHour: Record<number, number>
   activity?: OperationsAnalyticsUserActivity | null
+  guardMemberships?: GuardMembership[] | null
 }
 
 export const operationsAnalyticsRankMetrics = ['Revenue', 'Interactions', 'Rooms', 'SuperChat', 'Gifts', 'Guard'] as const

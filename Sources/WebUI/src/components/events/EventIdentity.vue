@@ -9,10 +9,11 @@
         <EventBadges :event="event"/>
       </div>
     </div>
-    <button class="event-time mono" type="button"
+    <button v-if="!readOnly" class="event-time mono" type="button"
             :aria-label="`${t('components.player.position')} ${formatDuration(event.offsetMs, true)}`"
             @click="$emit('seek', event.offsetMs)">{{ formatDuration(event.offsetMs) }}
     </button>
+    <span v-else class="event-time mono">{{ formatDuration(event.offsetMs) }}</span>
   </div>
 </template>
 
@@ -27,7 +28,7 @@ import AudienceUidCopy from '@/components/common/AudienceUidCopy.vue'
 import EventAvatar from '@/components/events/EventAvatar.vue'
 import EventBadges from '@/components/events/EventBadges.vue'
 
-const props = defineProps<{ sessionId: string; event: RecordedEvent }>()
+const props = defineProps<{ sessionId: string; event: RecordedEvent; readOnly?: boolean }>()
 defineEmits<{ seek: [offsetMs: number] }>()
 const {t} = useI18n()
 const pocket = computed(() => props.event.kind === 'RedPocket' ? redPocketData(props.event) : undefined)
@@ -89,10 +90,13 @@ const appearance = computed(() => appearances[props.event.kind])
   line-height: 1.4;
   white-space: nowrap;
   color: rgba(var(--v-theme-on-surface), .4);
+}
+
+button.event-time {
   cursor: pointer;
 }
 
-.event-time:hover {
+button.event-time:hover {
   color: rgb(var(--v-theme-primary));
 }
 

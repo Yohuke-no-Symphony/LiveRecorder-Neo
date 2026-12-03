@@ -10,6 +10,8 @@ public sealed class SessionEventCapture : IAsyncDisposable
     private readonly CancellationTokenSource cancellation;
     private readonly Task capture;
 
+    internal bool IsCompleted => capture.IsCompleted;
+
     /// <summary>创建归档队列并启动接收，调用方必须异步释放。</summary>
     public SessionEventCapture(BroadcastSession session, Streamer target, string directory, Func<BroadcastSession, Streamer, SessionEventWriter?, CancellationToken, Task> receive, CancellationToken cancellationToken, bool archive = true)
     {

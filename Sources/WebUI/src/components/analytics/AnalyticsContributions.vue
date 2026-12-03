@@ -160,7 +160,7 @@ import GiftContent from '@/components/events/GiftContent.vue'
 import GuardContent from '@/components/events/GuardContent.vue'
 import RedPocketContent from '@/components/events/RedPocketContent.vue'
 
-const props = defineProps<{ sessionId: string; durationMs: number; range?: AnalyticsRange; refreshKey?: number }>()
+const props = withDefaults(defineProps<{ sessionId: string; durationMs: number; range?: AnalyticsRange; refreshKey?: number; playable?: boolean }>(), {playable: true})
 const {t} = useI18n()
 const router = useRouter()
 const kind = ref<ContributionKind>('SuperChat')
@@ -224,7 +224,7 @@ function batteryValue(value: number | null): string {
 }
 
 function canPlay(offsetMs: number): boolean {
-  return Number.isFinite(offsetMs) && offsetMs >= 0 && offsetMs <= props.durationMs
+  return props.playable && Number.isFinite(offsetMs) && offsetMs >= 0 && offsetMs <= props.durationMs
 }
 
 function playbackUrl(offsetMs: number): string {

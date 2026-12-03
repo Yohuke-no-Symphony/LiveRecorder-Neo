@@ -1,5 +1,5 @@
 import {operationsReportId} from '@/utilities/operationsReportLink'
-import {isPlaybackLink} from '@/utilities/playbackLink'
+import {isArchiveEvidenceLink, isPlatformArchiveLink, isPlaybackLink} from '@/utilities/playbackLink'
 
 export type MarkdownBlock = {kind: 'heading' | 'code' | 'paragraph'; value: string} | {kind: 'list' | 'ordered'; items: string[]}
   | {kind: 'table'; head: string[]; rows: string[][]}
@@ -93,7 +93,7 @@ export function markdownTokens<F extends FileLink>(value: string, files: readonl
     const label = match[3] || target
     const reportId = operationsReportId(target)
     if (reportId) { tokens.push({kind:'operations', label, reportId}); continue }
-    if (isPlaybackLink(target) || /^https?:\/\//iu.test(target)) { tokens.push({kind:'url', label, url:target}); continue }
+    if (isPlaybackLink(target) || isArchiveEvidenceLink(target) || isPlatformArchiveLink(target) || /^https?:\/\//iu.test(target)) { tokens.push({kind:'url', label, url:target}); continue }
     let path = target
     try { path = decodeURIComponent(target) } catch { /* A literal percent sign is valid in a filename. */ }
     const file = files.find(item => item.id === path || item.name === path || path.endsWith('/' + item.name))

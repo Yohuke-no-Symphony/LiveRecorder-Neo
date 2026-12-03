@@ -131,6 +131,32 @@ describe('统一任务表格', () =>
     expect(wrapper.get('select[aria-label="类型"]').text()).not.toContain('粉丝牌采集')
   })
 
+  it('采集管理员在后台任务中筛选系统采集并展开阶段，撤权后退出采集视图', async () =>
+  {
+    const auth = useAuthStore()
+    auth.user = { ...viewer(), permissions: ['archives.collect.manage'] }
+    const item = task({
+      id: 'video-batch', kind: 'platformCollection', type: 'CollectVideos', title: '主播甲', origin: 'Automatic',
+      sessionId: '', canViewResults: false, stages: [
+        { id: 'CollectingVideoDirectory', state: 'Completed', metrics: [] },
+        { id: 'CollectingVideoStatistics', state: 'Running', metrics: [{ key: 'processedVideos', value: 4, unit: 'number' }] },
+      ],
+    })
+    api.list.mockImplementation((scope: string) => Promise.resolve(page(scope === 'collection' ? [item] : [])))
+    const wrapper = await open(false, '?tab=collection&type=CollectVideos')
+    expect(api.list).toHaveBeenCalledWith('collection', expect.objectContaining({ type: 'CollectVideos' }), expect.any(AbortSignal))
+    expect(wrapper.get('select[aria-label="类型"]').text()).toContain('大航海采集')
+    expect(wrapper.text()).not.toContain('清空已完成')
+    await findButton(wrapper.get('[data-job-id="video-batch"]'), '主播甲').trigger('click')
+    expect(wrapper.get('.stage-task-title').text()).toBe('主播甲')
+    expect(wrapper.get('.stage-metrics').text()).toContain('已处理视频')
+    auth.user = viewer()
+    await flushPromises()
+    expect(wrapper.find('[data-job-id="video-batch"]').exists()).toBe(false)
+    expect(wrapper.find('.stage-metrics').exists()).toBe(false)
+    expect(api.list.mock.calls.at(-1)?.[0]).toBe('personal')
+  })
+
   it('个人页默认全部并仅调用统一的权限分页接口，表格保留创建人和紧凑badge', async () =>
   {
     const wrapper = await open()

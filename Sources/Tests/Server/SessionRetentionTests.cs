@@ -60,7 +60,7 @@ public sealed class SessionRetentionTests
         await service.MaintainAsync();
 
         var current = await SessionAsync(fixture, session.Id);
-        Assert.Equal(expectedTrashed, current.IsTrashed);
+        Assert.Equal(expectedTrashed ? SessionMediaState.InTrash : SessionMediaState.Available, current.MediaState);
         var entries = await fixture.Mongo.Collection<TrashEntry>("trash").Find(x => x.EntityId == session.Id)
             .ToListAsync();
         if (expectedTrashed)
@@ -96,10 +96,10 @@ public sealed class SessionRetentionTests
         await service.MaintainAsync();
 
         var restored = await SessionAsync(fixture, session.Id);
-        Assert.False(restored.IsTrashed);
+        Assert.Equal(SessionMediaState.Available, restored.MediaState);
         Assert.True(restored.RetentionStartedAtUtc >= beforeRestore);
         var manifest = await ReadManifestAsync(fixture, session);
-        Assert.False(manifest.Session.IsTrashed);
+        Assert.Equal(SessionMediaState.Available, manifest.Session.MediaState);
         Assert.Equal(restored.RetentionStartedAtUtc!.Value.ToString("yyyyMMddHHmmss"),
             manifest.Session.RetentionStartedAtUtc!.Value.ToString("yyyyMMddHHmmss"));
         Assert.Empty(await fixture.Mongo.Collection<TrashEntry>("trash").Find(x => x.EntityId == session.Id)
@@ -124,7 +124,7 @@ public sealed class SessionRetentionTests
         var service = new SessionTrashService(fixture.Mongo, fixture.Settings, fixture.Paths);
         await service.SetPermanentAsync(session.Id, true);
         await service.MaintainAsync();
-        Assert.False((await SessionAsync(fixture, session.Id)).IsTrashed);
+        Assert.Equal(SessionMediaState.Available, (await SessionAsync(fixture, session.Id)).MediaState);
         Assert.True((await ReadManifestAsync(fixture, session)).Session.IsPermanent);
         var beforeCancellation = DateTime.UtcNow;
 
@@ -135,7 +135,7 @@ public sealed class SessionRetentionTests
         Assert.NotNull(cancelled.RetentionStartedAtUtc);
         Assert.InRange(cancelled.RetentionStartedAtUtc.Value, beforeCancellation, DateTime.UtcNow);
         var current = await SessionAsync(fixture, session.Id);
-        Assert.False(current.IsTrashed);
+        Assert.Equal(SessionMediaState.Available, current.MediaState);
         Assert.False(current.IsPermanent);
         Assert.InRange(current.RetentionStartedAtUtc!.Value,
             cancelled.RetentionStartedAtUtc.Value.AddMilliseconds(-1), cancelled.RetentionStartedAtUtc.Value);
@@ -147,12 +147,12 @@ public sealed class SessionRetentionTests
 
         fixture.Settings.Settings.RecordingRetentionDays = 7;
         await service.MaintainAsync();
-        Assert.False((await SessionAsync(fixture, session.Id)).IsTrashed);
+        Assert.Equal(SessionMediaState.Available, (await SessionAsync(fixture, session.Id)).MediaState);
         Assert.Equal(cancelled.RetentionStartedAtUtc.Value.AddDays(7),
             SessionRetentionPolicy.GetExpiresAtUtc(cancelled, fixture.Settings.Settings));
         await service.SetPermanentAsync(session.Id, true);
         await service.TrashAsync(session.Id, "member");
-        Assert.True((await SessionAsync(fixture, session.Id)).IsTrashed);
+        Assert.Equal(SessionMediaState.InTrash, (await SessionAsync(fixture, session.Id)).MediaState);
         Assert.True((await SessionAsync(fixture, session.Id)).IsPermanent);
     }
 
@@ -265,7 +265,7 @@ public sealed class SessionRetentionTests
         await service.MaintainAsync();
 
         var current = await SessionAsync(fixture, session.Id);
-        Assert.False(current.IsTrashed);
+        Assert.Equal(SessionMediaState.Available, current.MediaState);
         Assert.Equal(session.IsPermanent, current.IsPermanent);
         Assert.Equal(session.RetentionStartedAtUtc?.ToString("yyyyMMddHHmmss"),
             current.RetentionStartedAtUtc?.ToString("yyyyMMddHHmmss"));
@@ -286,7 +286,7 @@ public sealed class SessionRetentionTests
         var error = await Assert.ThrowsAsync<InfrastructureException>(() => service.SetPermanentAsync(session.Id, true));
 
         Assert.Equal(404, error.StatusCode);
-        Assert.True((await SessionAsync(fixture, session.Id)).IsTrashed);
+        Assert.Equal(SessionMediaState.InTrash, (await SessionAsync(fixture, session.Id)).MediaState);
     }
 
     private static Task<BroadcastSession> SessionAsync(JobTestContext fixture, string id) =>

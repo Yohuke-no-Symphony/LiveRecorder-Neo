@@ -52,6 +52,10 @@ public static class PlaybackEventSnapshotEndpoints
             SessionEventSnapshotService snapshots, CancellationToken ct) =>
         {
             var detail = await library.GetAsync(id, ct);
+            if (detail.Session.ArchiveState == SessionArchiveState.Purged)
+            {
+                throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
+            }
             var pattern = TranslationDanmuPattern.Resolve(detail.Session, await settingsStore.GetAsync(ct));
             var result = await snapshots.ReadAsync(detail, paths.RecordsDirectory, pattern, cursor,
                 http.Request.Headers.IfNoneMatch.ToString(), ct);
@@ -70,7 +74,7 @@ public static class PlaybackEventSnapshotEndpoints
             }
             PlaybackEventResponse.Prepare(snapshot.Items);
             return Results.Json(snapshot, SnapshotJsonOptions);
-        }).RequireAuthorization(UserPermissionNames.VIEW_RECORDINGS);
+        }).RequireAuthorization(UserPermissionNames.VIEW_RECORDINGS, UserPermissionNames.VIEW_LIVE_ARCHIVES);
         return endpoints;
     }
 

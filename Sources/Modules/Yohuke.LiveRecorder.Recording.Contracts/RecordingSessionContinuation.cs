@@ -5,5 +5,6 @@ public sealed record RecordingSessionContinuation
 {
     public string LogicalSessionId { get; set; } = "";
     public DateTime StartedAtUtc { get; set; }
+    public RecordingCaptureMode CaptureMode { get; set; }
     public RecordingSessionLifecycleState Lifecycle { get; set; } = new();
 }

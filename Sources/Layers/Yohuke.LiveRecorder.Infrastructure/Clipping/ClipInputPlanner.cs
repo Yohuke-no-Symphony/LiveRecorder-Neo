@@ -6,6 +6,7 @@ using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
 using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Jobs;
+using Yohuke.LiveRecorder.Infrastructure.Library;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 
@@ -160,7 +161,7 @@ public sealed class ClipInputPlanner(IMongoContext context, IAppPaths paths, IIn
     private async Task<BroadcastSession> RequireSessionAsync(MediaJob job, CancellationToken cancellationToken)
     {
         var session = await context.Collection<BroadcastSession>("sessions")
-            .Find(value => value.Id == job.SessionId && !value.IsTrashed && !value.IsHidden && value.ProjectionReady)
+            .Find(LibraryService.AvailableMedia & Builders<BroadcastSession>.Filter.Where(value => value.Id == job.SessionId && !value.IsHidden))
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new InfrastructureException("切片源场次不可用。", 410);
         var ids = job.SourceSegments.Select(value => value.Id).ToArray();

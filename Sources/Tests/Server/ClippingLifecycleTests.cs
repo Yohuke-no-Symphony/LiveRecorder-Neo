@@ -379,7 +379,7 @@ public sealed class ClippingLifecycleTests
         Assert.True((await fixture.Jobs.Mongo.Collection<Clip>("clips").Find(value => value.Id == job.Id).SingleAsync()).IsTrashed);
     }
 
-    /// <summary>A committed pending output remains referenced while its original session is permanently removed.</summary>
+    /// <summary>A committed pending output remains available after its source recording is permanently removed.</summary>
     [Fact]
     public async Task PendingPublicationSurvivesSourceSessionTrashAndPurge()
     {
@@ -401,7 +401,7 @@ public sealed class ClippingLifecycleTests
         var trash = new SessionTrashService(fixture.Jobs.Mongo, fixture.Jobs.Settings, fixture.Jobs.Paths);
         await trash.TrashAsync(session.Id, "admin");
         var entry = await fixture.Jobs.Mongo.Collection<TrashEntry>("trash").Find(value => value.EntityId == session.Id).SingleAsync();
-        Assert.True(entry.RetainedInPlace);
+        Assert.False(entry.RetainedInPlace);
         await trash.PurgeAsync(entry);
         Assert.True(File.Exists(file));
         var current = await fixture.Jobs.Mongo.Collection<MediaJob>("jobs").Find(value => value.Id == job.Id).SingleAsync();

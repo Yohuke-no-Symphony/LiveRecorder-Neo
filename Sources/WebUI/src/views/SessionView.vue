@@ -61,7 +61,7 @@
                 </template>
               </v-tooltip>
             </div>
-            <SessionActionBar :finished="isFinished">
+            <SessionActionBar :finished="isFinished" :has-archive="detail.session.hasDanmu">
               <template #copy>
                 <v-tooltip :text="t('sharing.copyPlayback')" location="top">
                   <template #activator="{ props: tooltipProps }">
@@ -99,7 +99,8 @@
                 </v-tooltip>
               </template>
               <template #download>
-                <SessionDownloadMenu :session-id="id" @video="downloadOpen = true"/>
+                <SessionDownloadMenu :session-id="id" :video="auth.canDownloadRecordings"
+                                     :events="auth.canDownloadLiveArchives && detail.session.hasDanmu" @video="downloadOpen = true"/>
               </template>
               <template #clip>
                 <v-tooltip :text="t('views.session.createClip')" location="top">
@@ -391,7 +392,7 @@ const {
   loading: timelineLoading,
   error: timelineError,
   refresh: refreshTimeline
-} = useSessionTimeline(() => id, () => !!detail.value?.session.hasDanmu, isLive)
+} = useSessionTimeline(() => id, () => auth.canViewLiveArchives && !!detail.value?.session.hasDanmu, isLive)
 const isFinished = computed(() => !!detail.value?.session.endedAtUtc && !isLive.value)
 const showSegmentActions = computed(() => auth.canManageRecordings && !detail.value?.session.isHidden)
 const segmentDeletionUnavailable = computed(() => {

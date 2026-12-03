@@ -1,0 +1,335 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Xunit;
+using Yohuke.LiveRecorder.Analytics.Contracts;
+using Yohuke.LiveRecorder.Analytics.Worker;
+using Yohuke.LiveRecorder.Analytics.Worker.Execution;
+using Yohuke.LiveRecorder.Analytics.Worker.Storage;
+using Yohuke.LiveRecorder.Analytics.Worker.Transport;
+using Yohuke.LiveRecorder.Transcoding.Contracts;
+using Yohuke.LiveRecorder.Transcoding.Worker.Configuration;
+
+namespace Yohuke.LiveRecorder.Http.Tests;
+
+/// <summary>验证主站公开指标采样的字段口径、WBI 请求限频、凭据边界与幂等结果回传。</summary>
+public sealed class PlatformCollectionWorkerTests
+{
+    private const string OWNER = "9007199254740993";
+    private const string BVID = "BV17x411w7KC";
+    private const string NAV = """{"code":-101,"data":{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}""";
+    private const string DIRECTORY = """
+        {"code":0,"data":{"page":{"pn":1,"ps":30,"count":1},"list":{"vlist":[
+          {"aid":170001,"bvid":"BV17x411w7KC","mid":9007199254740993,"title":"公开视频", "created":1730000000,
+           "pic":"//i0.hdslb.com/cover.jpg","length":"01:02"}]}}}
+        """;
+
+    [Fact]
+    public void ReadsExactFollowerZeroAndKeepsUidAsString()
+    {
+        using var body = JsonDocument.Parse("""{"code":0,"data":{"card":{"mid":"9007199254740993"},"follower":0}}""");
+        var result = PlatformCollectionParser.Parse(body.RootElement, Lease(PlatformCollectionAssignment.FOLLOWERS), DateTime.UtcNow);
+        Assert.Equal("Complete", result.Status);
+        Assert.Equal(0, result.FollowerCount);
+        Assert.Null(result.Directory);
+        Assert.Null(result.Video);
+    }
+
+    [Fact]
+    public void ParsesDirectoryMetadataAndPreservesPositiveLargeAuthorUid()
+    {
+        using var body = JsonDocument.Parse(DIRECTORY);
+        var result = PlatformCollectionParser.Parse(body.RootElement, Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY), DateTime.UtcNow);
+        Assert.Equal("Complete", result.Status);
+        var page = Assert.IsType<PlatformVideoDirectory>(result.Directory);
+        var video = Assert.Single(page.Videos);
+        Assert.Equal(OWNER, video.StreamerUid);
+        Assert.Equal("170001", video.Aid);
+        Assert.Equal(BVID, video.Bvid);
+        Assert.Equal(62, video.DurationSeconds);
+        Assert.Equal("https://i0.hdslb.com/cover.jpg", video.CoverUrl);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1730000000).UtcDateTime, video.PublishedAtUtc);
+    }
+
+    [Fact]
+    public void AcceptsAnExplicitlyEmptyDirectoryWithANullVideoList()
+    {
+        using var body = JsonDocument.Parse("""{"code":0,"data":{"page":{"pn":1,"ps":30,"count":0},"list":{"vlist":null}}}""");
+        var result = PlatformCollectionParser.Parse(body.RootElement, Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY), DateTime.UtcNow);
+        Assert.Equal("Complete", result.Status);
+        var page = Assert.IsType<PlatformVideoDirectory>(result.Directory);
+        Assert.Equal(0, page.TotalCount);
+        Assert.Empty(page.Videos);
+    }
+
+    [Fact]
+    public void SeparatesCoinCountFromLikesAndFavoritesAndRetainsUnknownCounters()
+    {
+        using var body = JsonDocument.Parse("""
+            {"code":0,"data":{"aid":170001,"bvid":"BV17x411w7KC","owner":{"mid":9007199254740993},
+              "stat":{"view":"--","like":0,"coin":2,"favorite":3,"reply":null}}}
+            """);
+        var result = PlatformCollectionParser.Parse(body.RootElement, Lease(PlatformCollectionAssignment.VIDEO_STATISTICS), DateTime.UtcNow);
+        Assert.Equal("Complete", result.Status);
+        var video = Assert.IsType<PlatformVideoStatistics>(result.Video);
+        Assert.Null(video.ViewCount);
+        Assert.Equal(0, video.LikeCount);
+        Assert.Equal(2, video.CoinCount);
+        Assert.Equal(3, video.FavoriteCount);
+        Assert.Null(video.CommentCount);
+    }
+
+    [Theory]
+    [InlineData("Followers", """{"code":0,"data":{"card":{"mid":7},"follower":10}}""", "Failed", "InvalidResponse")]
+    [InlineData("Followers", """{"code":0,"data":{"card":{"mid":9007199254740993}}}""", "Failed", "InvalidResponse")]
+    [InlineData("VideoDirectory", """{"code":0,"data":{"page":{"pn":1,"ps":30,"count":1},"list":{"vlist":[]}}}""", "Failed", "IncompleteDirectory")]
+    [InlineData("VideoDirectory", """{"code":0,"data":{"page":{"pn":2,"ps":30,"count":0},"list":{"vlist":[]}}}""", "Failed", "InvalidResponse")]
+    [InlineData("VideoDirectory", """{"code":0,"data":{"page":{"pn":1,"ps":30,"count":1},"list":{"vlist":null}}}""", "Failed", "InvalidResponse")]
+    [InlineData("VideoDirectory", """{"code":0,"data":{"page":{"pn":1,"ps":30,"count":0},"list":{}}}""", "Failed", "InvalidResponse")]
+    [InlineData("VideoDirectory", """{"code":0,"data":{"is_risk":true,"page":{"pn":1,"ps":30,"count":0},"list":{"vlist":null}}}""", "RateLimited", "PlatformCooldown")]
+    [InlineData("VideoDirectory", """{"code":0,"data":{"v_voucher":"private-platform-challenge"}}""", "RateLimited", "PlatformCooldown")]
+    [InlineData("VideoDirectory", """{"code":-101}""", "Failed", "AccountUnavailable")]
+    [InlineData("VideoDirectory", """{"code":-400,"message":"private-platform-detail"}""", "Failed", "ApiError")]
+    [InlineData("VideoDirectory", """{"code":-352,"message":"private-platform-detail"}""", "RateLimited", "PlatformCooldown")]
+    [InlineData("VideoStatistics", """{"code":-404}""", "Unavailable", "VideoUnavailable")]
+    [InlineData("VideoStatistics", """{"code":62002}""", "Unavailable", "VideoUnavailable")]
+    [InlineData("VideoStatistics", """{"code":0,"data":{"aid":170001,"bvid":"BV17x411w7KC","owner":{"mid":7},"stat":{"view":1}}}""", "Failed", "InvalidResponse")]
+    public void RejectsMissingAndCrossScopeDataWithoutInventingZerosOrDeletedState(string kind, string json, string status, string error)
+    {
+        using var body = JsonDocument.Parse(json);
+        var result = PlatformCollectionParser.Parse(body.RootElement, Lease(kind), DateTime.UtcNow);
+        Assert.Equal(status, result.Status);
+        Assert.Equal(error, result.Error);
+        Assert.Null(result.FollowerCount);
+        Assert.Null(result.Directory);
+        Assert.Null(result.Video);
+    }
+
+    [Fact]
+    public async Task ReusesWbiSignerAndSeparatesNavFromCookieBoundDirectoryRequestByInterval()
+    {
+        var calls = new List<(string Path, long Started)>();
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (request, _) =>
+        {
+            calls.Add((request.RequestUri!.AbsolutePath, Stopwatch.GetTimestamp()));
+            Assert.Null(request.Headers.Authorization);
+            Assert.False(request.Headers.Contains("X-Worker-Id"));
+            Assert.False(request.Headers.Contains("X-Platform-Lease-Token"));
+            if (request.RequestUri.AbsolutePath.EndsWith("/nav", StringComparison.Ordinal))
+            {
+                Assert.False(request.Headers.Contains("Cookie"));
+                return Task.FromResult(Json(NAV));
+            }
+            Assert.Equal("/x/space/wbi/arc/search", request.RequestUri.AbsolutePath);
+            Assert.Contains("SESSDATA=platform-session", Assert.Single(request.Headers.GetValues("Cookie")), StringComparison.Ordinal);
+            Assert.Contains("w_rid=", request.RequestUri.Query, StringComparison.Ordinal);
+            Assert.Contains("wts=", request.RequestUri.Query, StringComparison.Ordinal);
+            Assert.Contains("order=pubdate", request.RequestUri.Query, StringComparison.Ordinal);
+            return Task.FromResult(Json(DIRECTORY));
+        }));
+        var lease = Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY);
+        Assert.Equal("Complete", (await reader.ReadAsync(lease, new("123", "SESSDATA=platform-session"), default)).Status);
+        Assert.Equal(2, calls.Count);
+        Assert.True(Stopwatch.GetElapsedTime(calls[0].Started, calls[1].Started) >= TimeSpan.FromMilliseconds(90));
+        Assert.Equal("Complete", (await reader.ReadAsync(lease, new("123", "SESSDATA=platform-session"), default)).Status);
+        Assert.Equal(3, calls.Count);
+    }
+
+    [Fact]
+    public async Task ReportsSignerRateLimitWithRetryAfterBeforeAnyDirectoryFetch()
+    {
+        var calls = 0;
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (request, _) =>
+        {
+            calls++;
+            Assert.EndsWith("/nav", request.RequestUri!.AbsolutePath, StringComparison.Ordinal);
+            var response = new HttpResponseMessage(HttpStatusCode.PreconditionFailed);
+            response.Headers.RetryAfter = new(TimeSpan.FromSeconds(180));
+            return Task.FromResult(response);
+        }));
+        var result = await reader.ReadAsync(Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY), new("123", "cookie"), default);
+        Assert.Equal("RateLimited", result.Status);
+        Assert.Equal(180, result.RetryAfterSeconds);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task ReportsTheDirectoryApiCodeWithoutLoggingCredentialsOrResponseText()
+    {
+        var diagnostics = new List<string>();
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (request, _) =>
+            Task.FromResult(Json(request.RequestUri!.AbsolutePath.EndsWith("/nav", StringComparison.Ordinal) ? NAV :
+                """{"code":-400,"message":"private-platform-detail"}"""))));
+
+        var result = await reader.ReadAsync(Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY), new("123", "SESSDATA=platform-session"),
+            default, diagnostics.Add);
+
+        Assert.Equal("ApiError", result.Error);
+        var line = Assert.Single(diagnostics);
+        Assert.Contains("API code -400", line);
+        Assert.DoesNotContain("private-platform-detail", line);
+        Assert.DoesNotContain("platform-session", line);
+        Assert.DoesNotContain("w_rid", line);
+    }
+
+    [Fact]
+    public async Task DirectoryCredentialsAreRetrievedByLeaseAndNeverForwardedToCoordinatorResults()
+    {
+        var options = new WorkerConnectionOptions { ApiBaseUrl = "https://coordinator.example", WorkerId = "worker", Secret = "key" };
+        var completions = 0;
+        var credentials = 0;
+        using var transport = new PlatformCollectionTransport(options, new AiWorkerTestHttpHandler(respond: async (request, ct) =>
+        {
+            Assert.False(request.Headers.Contains("Cookie"));
+            if (request.RequestUri!.AbsolutePath.EndsWith("/claim", StringComparison.Ordinal))
+            {
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY), options: WorkerProtocol.JsonOptions) };
+            }
+            Assert.Equal("token", Assert.Single(request.Headers.GetValues("X-Platform-Lease-Token")));
+            if (request.Method == HttpMethod.Get)
+            {
+                credentials++;
+                Assert.EndsWith("/job/credentials", request.RequestUri.AbsolutePath, StringComparison.Ordinal);
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new AudienceMedalCredentials("123", "SESSDATA=platform-session")) };
+            }
+            completions++;
+            var json = await request.Content!.ReadAsStringAsync(ct);
+            Assert.DoesNotContain("platform-session", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("cookie", json, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("Complete", JsonSerializer.Deserialize<PlatformCollectionResult>(json, WorkerProtocol.JsonOptions)!.Status);
+            return new(HttpStatusCode.NoContent);
+        }));
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (request, _) =>
+            Task.FromResult(Json(request.RequestUri!.AbsolutePath.EndsWith("/nav", StringComparison.Ordinal) ? NAV : DIRECTORY))));
+        Assert.NotNull(await new PlatformCollectionSampling(transport, reader).RunOnceAsync(default));
+        Assert.Equal(1, credentials);
+        Assert.Equal(1, completions);
+    }
+
+    [Fact]
+    public async Task ReturnsBoundedFailureWhenRequiredRequestSpacingCannotFitTheLease()
+    {
+        var calls = 0;
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (_, _) =>
+        {
+            calls++;
+            return Task.FromResult(Json(NAV));
+        }));
+        var lease = Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY) with
+        {
+            RequestIntervalSeconds = 3600,
+            LeaseUntilUtc = DateTime.UtcNow.AddSeconds(10)
+        };
+        var result = await reader.ReadAsync(lease, new("123", "cookie"), default);
+        Assert.Equal("Failed", result.Status);
+        Assert.Equal("RequestIntervalExceedsLease", result.Error);
+        Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData("Followers")]
+    [InlineData("VideoStatistics")]
+    public async Task NeverFetchesOrSendsCookiesForPublicMetricsAndRetriesOnlyTheResult(string kind)
+    {
+        var options = new WorkerConnectionOptions { ApiBaseUrl = "https://coordinator.example", WorkerId = "worker", Secret = "key" };
+        var completions = 0;
+        var platformCalls = 0;
+        using var transport = new PlatformCollectionTransport(options, new AiWorkerTestHttpHandler(respond: async (request, ct) =>
+        {
+            Assert.Equal("Bearer key", request.Headers.Authorization!.ToString());
+            Assert.False(request.Headers.Contains("Cookie"));
+            if (request.RequestUri!.AbsolutePath.EndsWith("/claim", StringComparison.Ordinal))
+            {
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(Lease(kind), options: WorkerProtocol.JsonOptions) };
+            }
+            Assert.EndsWith("/job/complete", request.RequestUri.AbsolutePath, StringComparison.Ordinal);
+            Assert.Equal("token", Assert.Single(request.Headers.GetValues("X-Platform-Lease-Token")));
+            var result = await request.Content!.ReadFromJsonAsync<PlatformCollectionResult>(WorkerProtocol.JsonOptions, ct);
+            Assert.Equal("Complete", result!.Status);
+            Assert.Equal(kind, result.Kind);
+            return new(++completions == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.NoContent);
+        }));
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (request, _) =>
+        {
+            platformCalls++;
+            Assert.Null(request.Headers.Authorization);
+            Assert.False(request.Headers.Contains("Cookie"));
+            return Task.FromResult(Json(kind == PlatformCollectionAssignment.FOLLOWERS
+                ? """{"code":0,"data":{"card":{"mid":9007199254740993},"follower":10}}"""
+                : """{"code":0,"data":{"aid":170001,"bvid":"BV17x411w7KC","owner":{"mid":9007199254740993},"stat":{"view":10}}}"""));
+        }));
+        Assert.NotNull(await new PlatformCollectionSampling(transport, reader).RunOnceAsync(default));
+        Assert.Equal(1, platformCalls);
+        Assert.Equal(2, completions);
+    }
+
+    [Fact]
+    public async Task RotatesAllSamplingQueuesWhileEveryQueueHasWork()
+    {
+        var options = new WorkerConnectionOptions { ApiBaseUrl = "https://coordinator.example", WorkerId = "worker", Secret = "key" };
+        var claimed = new List<string>();
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        HttpMessageHandler Coordinator(string kind) => new AiWorkerTestHttpHandler(respond: (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/claim", StringComparison.Ordinal))
+            {
+                claimed.Add(kind);
+                if (claimed.Count == 6)
+                {
+                    observed.TrySetResult();
+                }
+                object lease = kind switch
+                {
+                    "Medal" => new AudienceMedalAssignment("medal", OWNER, "token", DateTime.UtcNow.AddMinutes(2)),
+                    "Guard" => new GuardRosterAssignment("guard", 100, OWNER, 1, "token", DateTime.UtcNow.AddMinutes(2), 0.1),
+                    _ => Lease(PlatformCollectionAssignment.FOLLOWERS)
+                };
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(lease, lease.GetType(), options: WorkerProtocol.JsonOptions)
+                });
+            }
+            if (request.Method == HttpMethod.Get)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new AudienceMedalCredentials("123", "cookie") { RequestIntervalSeconds = 0.1 })
+                });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+        });
+        using var medalTransport = new AudienceMedalWorkerTransport(options, Coordinator("Medal"));
+        using var wall = new AudienceMedalWallReader(new AiWorkerTestHttpHandler(respond: (_, _) =>
+            Task.FromResult(Json("""{"code":0,"data":{"close_space_medal":1}}"""))));
+        using var guardTransport = new GuardRosterWorkerTransport(options, Coordinator("Guard"));
+        using var roster = new GuardRosterReader(new AiWorkerTestHttpHandler(respond: (_, _) =>
+            Task.FromResult(Json("""{"code":0,"data":{"info":{"num":0,"page":1,"now":1},"top3":[],"list":[]}}"""))));
+        using var platformTransport = new PlatformCollectionTransport(options, Coordinator("Platform"));
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (_, _) =>
+            Task.FromResult(Json("""{"code":0,"data":{"card":{"mid":9007199254740993},"follower":10}}"""))));
+        using var transport = new AnalyticsExecutionTransport(options);
+        using var workspace = new AnalyticsWorkspace("platform-rotation-test", _ => { });
+        var runtime = new AnalyticsWorkerRuntime(_ => { }, new(), workspace, transport, new(medalTransport, wall),
+            new(guardTransport, roster), new(platformTransport, reader));
+        using var stopping = new CancellationTokenSource();
+        var heartbeat = runtime.WaitForNextHeartbeatAsync(TimeSpan.FromMinutes(1), stopping.Token);
+        try
+        {
+            await observed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal(new[] { "Medal", "Guard", "Platform", "Medal", "Guard", "Platform" }, claimed.Take(6));
+            Assert.False(heartbeat.IsCompleted);
+        }
+        finally
+        {
+            await stopping.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => heartbeat);
+            await runtime.StopAsync();
+        }
+    }
+
+    private static PlatformCollectionAssignment Lease(string kind) =>
+        new("job", kind, OWNER, "token", DateTime.UtcNow.AddMinutes(2), 0.1, Bvid: kind == PlatformCollectionAssignment.VIDEO_STATISTICS ? BVID : null);
+
+    private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };
+}

@@ -47,7 +47,11 @@ public sealed class ServerSettings : Entity
     public BandwidthSettings Bandwidth { get; set; } = new();
     public TranscodingSettings Transcoding { get; set; } = new();
     public AudienceMedalSettings AudienceMedals { get; set; } = new();
+    public PlatformCollectionSettings? DataCollection { get; set; }
     public OperationsAnalyticsDefaults OperationsAnalyticsDefaults { get; set; } = new();
     [System.Text.Json.Serialization.JsonPropertyName("oauthProviders")]
     public List<OAuthProviderSettings> OAuthProviders { get; set; } = [];
+
+    /// <summary>读取新设置，旧数据库沿用原粉丝牌节点、账号与间隔。</summary>
+    public PlatformCollectionSettings EffectiveDataCollection() => DataCollection ?? new PlatformCollectionSettings().WithLegacyMedals(AudienceMedals);
 }

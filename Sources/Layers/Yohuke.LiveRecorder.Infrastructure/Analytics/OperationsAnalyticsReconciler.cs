@@ -4,6 +4,7 @@ using MongoDB.Driver;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
+using Yohuke.LiveRecorder.Infrastructure.Library;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
@@ -39,8 +40,7 @@ internal sealed class OperationsAnalyticsReconciler(IMongoContext context, Curre
             {
                 var sessions = context.Collection<BroadcastSession>("sessions");
                 var jobs = context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION);
-                var sessionFilter = Builders<BroadcastSession>.Filter.Where(value =>
-                    value.EndedAtUtc != null && value.ProjectionReady && !value.IsHidden && !value.IsTrashed);
+                var sessionFilter = SessionArchiveService.Visible & Builders<BroadcastSession>.Filter.Where(value => value.EndedAtUtc != null);
                 var now = timeProvider.GetUtcNow().UtcDateTime;
                 await reports.PreparePendingAsync(stoppingToken);
                 await history.CleanupPendingAsync(stoppingToken);

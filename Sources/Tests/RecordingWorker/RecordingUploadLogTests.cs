@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Yohuke.LiveRecorder.Application.Media;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Files;
+using Yohuke.LiveRecorder.Recording.Contracts;
 using Yohuke.LiveRecorder.Recording.Worker.Storage;
 using Yohuke.LiveRecorder.Recording.Worker.Transport;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
@@ -14,6 +15,49 @@ namespace Yohuke.LiveRecorder.Recording.Worker.Tests;
 /// <summary>Verifies broadcast-scoped logs around durable recording upload acknowledgements.</summary>
 public sealed class RecordingUploadLogTests
 {
+    /// <summary>Event-only captures are finalized and acknowledged even when the event stream was empty.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DataOnlyBroadcastPublishesWithoutAReportedMediaSegment(bool hasEvent)
+    {
+        using var fixture = new RecordingWorkerFixture();
+        using var spool = fixture.Spool();
+        var assignment = fixture.Assignment with { CaptureMode = RecordingCaptureMode.DataOnly };
+        spool.SaveAssignment(assignment, fixture.DirectoryPath);
+        var session = spool.CreateSession(assignment, new()
+        {
+            SessionId = "data-session", RoomId = assignment.RoomId, StartedAtUtc = DateTime.UtcNow,
+            CaptureMode = assignment.CaptureMode, HasDanmu = true, Lifecycle = new()
+        }, fixture.DirectoryPath);
+        if (hasEvent)
+        {
+            await using var writer = new SessionEventWriter(Path.Combine(session.DirectoryPath, "弹幕"),
+                commit => spool.RecordEventsAsync(session.DirectoryPath, commit));
+            await writer.WriteAsync(new RecordedEventEnvelope { Text = "data only event", OffsetMs = 1 });
+        }
+        spool.CloseSession(session.DirectoryPath, DateTime.UtcNow);
+        using var handler = new RecordingUploadLogTestHandler();
+        using var transfer = new RecordingFileTransfer(new() { ApiBaseUrl = "https://test.invalid", WorkerId = "worker", Secret = "secret" }, handler);
+        using var cancellation = new CancellationTokenSource();
+        var upload = new RecordingSpoolUploader(spool, transfer, () => fixture.Configuration, _ => false, _ => { })
+            .RunAsync(cancellation.Token);
+        try
+        {
+            await WaitAsync(() => !Directory.Exists(session.DirectoryPath));
+
+            Assert.Empty(spool.Sessions(includeDrafts: true));
+            Assert.Equal(2, handler.Registrations);
+            Assert.Equal(0, handler.SegmentCommits);
+            Assert.Equal(1, handler.EventCommits);
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => upload);
+        }
+    }
+
     /// <summary>Actual media, events and final archive acknowledgements retain one broadcast identity through cleanup.</summary>
     [Fact]
     public async Task UploadAcknowledgementsAreLoggedAgainstTheirSessionAndStage()

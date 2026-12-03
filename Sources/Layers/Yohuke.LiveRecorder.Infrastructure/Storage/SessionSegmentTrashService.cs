@@ -338,7 +338,7 @@ public sealed class SessionSegmentTrashService(IMongoContext context, ISettingsS
         var session = await context.Collection<BroadcastSession>("sessions").Find(x => x.Id == sessionId)
                           .FirstOrDefaultAsync(cancellationToken)
                       ?? throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
-        if (session.IsTrashed)
+        if (session.IsTrashed || session.MediaState != SessionMediaState.Available)
         {
             throw new InfrastructureException(MessageCode.SEGMENT_TRASH_SESSION_TRASHED, 409);
         }

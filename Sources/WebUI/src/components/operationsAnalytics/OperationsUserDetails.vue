@@ -3,7 +3,8 @@
     <OperationsSummaryCards :cards="summary" compact/>
     <OperationsSummaryCards v-if="activitySummary.length" :cards="activitySummary" compact/>
     <slot/>
-    <OperationsMedalHistory :key="detail.uid" :uid="detail.uid" :time-zone="report.timeZone"/>
+    <OperationsGuardMembership v-if="canViewAudience" :memberships="detail.guardMemberships" :time-zone="report.timeZone" :room-identity="roomIdentity"/>
+    <OperationsMedalHistory v-if="canViewAudience" :key="detail.uid" :uid="detail.uid" :time-zone="report.timeZone"/>
     <OperationsDataTable v-if="compact" :label="roomTitle" :headers="roomHeaders" :rows="roomRows"/>
     <ContentCard v-else :title="roomTitle">
       <OperationsDataTable :label="roomTitle" :headers="roomHeaders" :rows="roomRows"/>
@@ -18,6 +19,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useAuthStore } from '@/stores/auth'
+import { PERMISSIONS } from '@/models/auth'
 import type { EChartsCoreOption } from 'echarts/core'
 import { analyticsChartTooltip } from '@/components/analytics/analyticsChartTooltip'
 import ContentCard from '@/components/common/ContentCard.vue'
@@ -26,6 +29,7 @@ import { formatMoney, formatNumber } from '@/utilities/format'
 import OperationsChartCard from './OperationsChartCard.vue'
 import OperationsDataTable from './OperationsDataTable.vue'
 import OperationsMetricsBreakdown from './OperationsMetricsBreakdown.vue'
+import OperationsGuardMembership from './OperationsGuardMembership.vue'
 import OperationsMedalHistory from './OperationsMedalHistory.vue'
 import OperationsSummaryCards from './OperationsSummaryCards.vue'
 import { formatShare, hourLabel, interactionCount, useReportChartStyle, type OperationsRoomIdentity } from './reportDisplay'
@@ -37,6 +41,8 @@ const props = defineProps<{
   compact?: boolean
 }>()
 const { t } = useI18n()
+const auth = useAuthStore()
+const canViewAudience = computed(() => auth.hasPermission(PERMISSIONS.viewArchiveSnapshots) && auth.hasPermission(PERMISSIONS.viewArchiveSnapshotAudience))
 const { axes, palette } = useReportChartStyle()
 const roomTitle = computed(() => t('operationsAnalytics.roomOverview'))
 const summary = computed(() => [

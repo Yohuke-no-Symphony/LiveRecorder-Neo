@@ -14,5 +14,9 @@ public sealed record WorkerCapabilities
     public int AgentExecutionVersion { get; set; }
     public int AnalyticsExecutionVersion { get; set; }
     public int AudienceMedalExecutionVersion { get; set; }
+    public int GuardRosterExecutionVersion { get; set; }
+    public int PlatformCollectionExecutionVersion { get; set; }
+    public int PlatformFollowerExecutionVersion { get; set; }
+    public int PlatformVideoExecutionVersion { get; set; }
     public List<EncoderCapability> Encoders { get; set; } = [];
 }

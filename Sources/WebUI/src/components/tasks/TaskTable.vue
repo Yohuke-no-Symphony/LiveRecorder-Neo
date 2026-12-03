@@ -6,7 +6,7 @@
       <th>{{ t('taskHistory.task') }}</th>
       <th>{{ t('taskHistory.creator') }}</th>
       <th>{{ t('taskHistory.stagesLabel') }}</th>
-      <th class="task-actions-heading">{{ t('taskHistory.actions') }}</th>
+      <th v-if="!readOnly" class="task-actions-heading">{{ t('taskHistory.actions') }}</th>
     </tr>
     </thead>
     <tbody v-if="initialLoading" aria-hidden="true">
@@ -15,7 +15,7 @@
         <td class="task-description"><SkeletonBlock width="76%"/><div class="task-badges"><SkeletonBlock width="6em" height="20px" rounded="10px"/></div></td>
         <td class="task-creator"><div class="task-person"><SkeletonBlock width="26px" height="26px" rounded="50%"/><SkeletonBlock width="4em"/></div></td>
         <td class="task-stage-cell"><SkeletonBlock width="65%" height="6px"/></td>
-        <td class="task-actions"><div class="action-buttons"><SkeletonBlock width="32px" height="32px" rounded="50%"/></div></td>
+        <td v-if="!readOnly" class="task-actions"><div class="action-buttons"><SkeletonBlock width="32px" height="32px" rounded="50%"/></div></td>
       </tr>
     </tbody>
     <tbody v-else>
@@ -31,12 +31,12 @@
         <time class="task-time" :datetime="task.createdAtUtc">{{ formatDate(task.createdAtUtc) }}</time>
       </td>
       <td class="task-description">
-        <button v-if="administration && task.kind === 'audienceMedal'" type="button" class="task-title"
-                :title="taskTitle(task)" @click="emit('stage', task, '')">{{ taskTitle(task) }}</button>
+        <button v-if="(administration && task.kind === 'audienceMedal') || ((task.kind === 'platformCollection' || readOnly) && task.stages.length)" type="button" class="task-title"
+                :title="rowTitle(task)" @click="emit('stage', task, '')">{{ rowTitle(task) }}</button>
         <a v-else-if="task.canViewResults && task.sessionId" class="task-title"
-           :title="taskTitle(task)" :href="recordingUrl(task)" target="_blank"
-           rel="noopener noreferrer">{{ taskTitle(task) }}</a>
-        <strong v-else class="task-title" :title="taskTitle(task)">{{ taskTitle(task) }}</strong>
+           :title="rowTitle(task)" :href="recordingUrl(task)" target="_blank"
+           rel="noopener noreferrer">{{ rowTitle(task) }}</a>
+        <strong v-else class="task-title" :title="rowTitle(task)">{{ rowTitle(task) }}</strong>
         <MedalSessionLink v-if="task.audienceMedalKind === 'Session' && task.sessionId" :session-id="task.sessionId" :session-title="task.title"/>
         <div class="task-badges">
           <v-chip size="x-small">{{ taskTypeLabel(task.type) }}</v-chip>
@@ -47,7 +47,7 @@
                   :title="task.workerOnline === false ? t('taskHistory.workerOffline') : undefined">{{ task.workerId ===
             'local' ? t('taskHistory.localWorker') : task.workerName || task.workerId }}<v-icon v-if="task.workerOnline === false" icon="mdi-lan-disconnect" size="12" class="ml-1"/>
           </v-chip>
-          <v-chip v-else-if="task.kind === 'audienceMedal' && ['Preparing', 'Queued', 'Running', 'Paused'].includes(task.state)"
+          <v-chip v-else-if="['audienceMedal', 'platformCollection'].includes(task.kind) && ['Preparing', 'Queued', 'Running', 'Paused'].includes(task.state)"
                   size="x-small">{{ t('taskHistory.unassignedWorker') }}</v-chip>
         </div>
       </td>
@@ -63,7 +63,7 @@
       <td class="task-stage-cell">
         <TaskStages :stages="task.stages" :task-type="task.type" @select="emit('stage', task, $event)"/>
       </td>
-      <td class="task-actions">
+      <td v-if="!readOnly" class="task-actions">
         <div class="action-buttons">
           <v-tooltip v-for="action in actions(task)" :key="action.key" :text="action.label">
             <template #activator="{ props: tooltipProps }">
@@ -95,7 +95,8 @@ import UserIdentityLink from '@/components/common/UserIdentityLink.vue'
 import TaskStages from './TaskStages.vue'
 import MedalSessionLink from '@/components/operationsAnalytics/MedalSessionLink.vue'
 
-const props = defineProps<{ items: TaskSummary[]; actionKey?: string; administration: boolean; initialLoading?: boolean }>()
+const props = defineProps<{ items: TaskSummary[]; actionKey?: string; administration: boolean; initialLoading?: boolean; readOnly?: boolean }>()
+const rowTitle = (task: TaskSummary): string => props.readOnly && task.title ? task.title : taskTitle(task)
 const emit = defineEmits<{
   stage: [task: TaskSummary, id: string];
   action: [task: TaskSummary, action: 'cancel' | 'retry'];

@@ -12,9 +12,11 @@ internal static class OperationsAnalyticsAiEvidenceMetrics
     private const int ROOM_LIMIT = 12;
     private const int COMBINATION_LIMIT = 8;
     private const int ACTIVITY_LIMIT = 8;
+    private const int GUARD_ROOM_LIMIT = 6;
     internal const string CROSS_ROOM_EVIDENCE_ID = "m6";
     internal const string TIME_ACTIVITY_EVIDENCE_ID = "m7";
     internal const string PAYMENT_COHORTS_EVIDENCE_ID = "m8";
+    internal const string GUARD_MEMBERSHIP_EVIDENCE_ID = "m9";
 
     internal static IReadOnlyDictionary<string, string> RoomAliases(OperationsAnalyticsReport report, string language)
     {
@@ -34,7 +36,8 @@ internal static class OperationsAnalyticsAiEvidenceMetrics
     internal static List<AiAudienceEvidence> Build(OperationsAnalyticsReport report, OperationsAnalyticsUserDetail? user,
         OperationsAnalyticsCombination[] combinations, IReadOnlyDictionary<string, string> aliases, string language,
         IReadOnlyList<OperationsAnalyticsActivitySample>? activitySamples = null,
-        IReadOnlyDictionary<string, AiAudienceArchiveSource>? sourcesBySession = null)
+        IReadOnlyDictionary<string, AiAudienceArchiveSource>? sourcesBySession = null,
+        IReadOnlyList<OperationsGuardRoom>? guardRooms = null)
     {
         var labels = Labels(language);
         var metrics = user?.Metrics ?? report.Totals;
@@ -84,7 +87,59 @@ internal static class OperationsAnalyticsAiEvidenceMetrics
         }
         AddActivityEvidence(evidence, report, user, aliases, labels.CrossRoom, labels.Activity, labels.Cohorts,
             activitySamples ?? [], sourcesBySession);
+        AddGuardMembershipEvidence(evidence, user, guardRooms ?? [], aliases, language);
         return evidence;
+    }
+
+    private static void AddGuardMembershipEvidence(List<AiAudienceEvidence> evidence, OperationsAnalyticsUserDetail? user,
+        IReadOnlyList<OperationsGuardRoom> guardRooms, IReadOnlyDictionary<string, string> aliases, string language)
+    {
+        object[] rooms;
+        int scopedRooms;
+        if (user is not null)
+        {
+            var scoped = user.GuardMemberships.Where(room => aliases.ContainsKey(room.RoomId)).ToArray();
+            scopedRooms = scoped.Length;
+            rooms = scoped.OrderByDescending(room => room.Status == "Observed").ThenByDescending(room => room.GuardCount)
+                .Take(GUARD_ROOM_LIMIT).Select(room => new
+                {
+                    Room = aliases[room.RoomId], room.SnapshotId, room.ObservedAtUtc, room.Status,
+                    room.GuardLevel, room.AccompanyDays, room.GuardCount, room.GuardAmount
+                }).ToArray();
+        }
+        else
+        {
+            var scoped = guardRooms.Where(room => aliases.ContainsKey(room.RoomId)).ToArray();
+            scopedRooms = scoped.Length;
+            rooms = scoped.OrderByDescending(room => room.CoveredUsers)
+                .ThenByDescending(room => room.Groups.Sum(group => group.InteractionUsers))
+                .Take(GUARD_ROOM_LIMIT).Select(room => new
+                {
+                    Room = aliases[room.RoomId], room.SnapshotId, room.ObservedAtUtc, room.Status,
+                    room.CoveredUsers, room.Groups
+                }).ToArray();
+        }
+        if (rooms.Length == 0)
+        {
+            return;
+        }
+
+        var (label, guidance) = language switch
+        {
+            "en-US" => ("Bilibili guard observations and recorded payments",
+                "Accompany days are the value reported by Bilibili's companionship leaderboard. They cannot establish consecutive membership or total days paid for. Tiers: 1 Governor, 2 Admiral, 3 Captain. Null and NotListed mean unknown; zero days is a reported value. Stale observations describe the observation date. Guard purchases and paid amounts come from the report's recordings. Each group's paying rate covers all recorded payment categories and uses its interacting users in that room."),
+            "ja-JP" => ("Bilibili 大航海の観測と記録された支払い",
+                "陪伴日数は Bilibili の陪伴ランキングが返した数値です。連続加入日数や累計支払日数は確認できません。等級は 1 総督、2 提督、3 艦長です。null と NotListed は不明、0 日は観測値です。古い観測は記録時点の情報です。購入件数と支払額はレポート範囲内の録画記録に基づきます。課金率は全課金種別が対象で、分母はそのルームで反応した当該グループのユーザー数です。"),
+            _ => ("B 站大航海观测与录播付费",
+                "陪伴天数是 B 站陪伴榜返回的数值，无法确认连续在舰时长或累计付费天数。档位为 1 总督、2 提督、3 舰长。null 和 NotListed 表示未知，0 天是实测值。较早观测只描述当时的情况。大航海购买次数和实付金额来自报表范围内的录播。分组付费率涵盖所有已记录的付费类型，以该直播间该组的互动人数为分母。")
+        };
+        evidence.Add(Item(GUARD_MEMBERSHIP_EVIDENCE_ID, label, new
+        {
+            Source = "BilibiliGuardRoster",
+            Guidance = guidance,
+            ScopedRooms = scopedRooms,
+            Rooms = rooms
+        }));
     }
 
     private static void AddActivityEvidence(List<AiAudienceEvidence> evidence, OperationsAnalyticsReport report,

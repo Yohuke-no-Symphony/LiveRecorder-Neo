@@ -118,7 +118,8 @@ public sealed class MediaJobWorker(IMongoContext context, IBootstrapStore bootst
                 job.MutationKey = job.SessionId;
             }
             var settings = await settingsStore.GetAsync(cancellation.Token);
-            session = await context.Collection<BroadcastSession>("sessions").Find(x => x.Id == job.SessionId).FirstOrDefaultAsync(cancellation.Token)
+            session = await context.Collection<BroadcastSession>("sessions")
+                      .Find(LibraryService.AvailableMedia & Builders<BroadcastSession>.Filter.Eq(x => x.Id, job.SessionId)).FirstOrDefaultAsync(cancellation.Token)
                       ?? throw new InfrastructureException(MessageCode.JOB_SOURCE_SESSION_NOT_FOUND, 404);
             jobRoot = MediaPaths.Resolve(paths.RecordsDirectory, Path.Combine(".work", "jobs", job.Id));
             Directory.CreateDirectory(jobRoot);

@@ -1,0 +1,22 @@
+import { query, request } from './APIBase'
+import type { ArchiveCollectionStatus, ArchivePage, ArchiveSnapshot, ArchiveSnapshotAudience,
+  ArchiveSnapshotComparison, ArchiveSnapshotKind, ArchiveSnapshotQuery, ArchiveVideoDirectory } from '@/models/archiveSnapshots'
+
+const streamerPath = (id: string) => 'archives/streamers/' + encodeURIComponent(id)
+
+export const ArchiveSnapshotsAPI = {
+  collection: (id: string, signal?: AbortSignal) => request<ArchiveCollectionStatus>(streamerPath(id) + '/collection', { signal }),
+  setCollection: (id: string, enabled: boolean, signal?: AbortSignal) =>
+    request<ArchiveCollectionStatus>(streamerPath(id) + '/collection', { method: 'PUT', body: JSON.stringify({ enabled }), signal }),
+  refresh: (id: string, kind: ArchiveSnapshotKind, signal?: AbortSignal) =>
+    request<void>(streamerPath(id) + '/collection/refresh', { method: 'POST', body: JSON.stringify({ kind }), signal }),
+  snapshots: (id: string, filters: ArchiveSnapshotQuery, signal?: AbortSignal) =>
+    request<ArchivePage<ArchiveSnapshot>>(streamerPath(id) + '/snapshots' + query({ ...filters }), { signal }),
+  compare: (id: string, kind: ArchiveSnapshotKind, beforeId: string, afterId: string, bvid?: string, signal?: AbortSignal) =>
+    request<ArchiveSnapshotComparison>(streamerPath(id) + '/snapshots/compare' + query({ kind, beforeId, afterId, bvid }), { signal }),
+  videos: (id: string, page: number, signal?: AbortSignal) =>
+    request<ArchiveVideoDirectory>(streamerPath(id) + '/videos' + query({ page }), { signal }),
+  audience: (id: string, snapshotId: string, kind: 'guards' | 'medals', page: number, signal?: AbortSignal) =>
+    request<ArchivePage<ArchiveSnapshotAudience>>(streamerPath(id) + '/snapshots/' + encodeURIComponent(snapshotId)
+      + '/audience' + query({ kind, page }), { signal }),
+}

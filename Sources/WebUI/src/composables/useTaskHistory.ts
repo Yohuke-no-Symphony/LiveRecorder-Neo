@@ -6,6 +6,7 @@ import { AiAnalysisAPI } from '@/apis/AiAnalysisAPI'
 import { AudienceMedalsAPI } from '@/apis/AudienceMedalsAPI'
 import { TranscodingAPI } from '@/apis/TranscodingAPI'
 import { useAuthStore } from '@/stores/auth'
+import { PERMISSIONS } from '@/models/auth'
 import type { TaskClearPreview, TaskQuery, TaskScope, TaskSummary } from '@/models/taskHistory'
 import { taskKey } from '@/utilities/taskHistory'
 import { usePolling } from './usePolling'
@@ -31,7 +32,8 @@ export function useTaskHistory(scope: () => TaskScope, filters: () => TaskQuery)
   const clearPreview = ref<TaskClearPreview>()
   const clearFilter = ref<TaskQuery>()
   const page = computed(() => cursors.value.length + 1)
-  const mayRead = computed(() => auth.hasAccess && (scope() !== 'administration' || auth.isAdmin))
+  const mayRead = computed(() => auth.hasAccess && (scope() !== 'administration' || auth.isAdmin)
+    && (scope() !== 'collection' || auth.hasPermission(PERMISSIONS.manageArchiveCollection)))
   const identity = computed(() => JSON.stringify([auth.user?.id, auth.user?.role, auth.user?.status, [...(auth.user?.permissions ?? [])].sort(), scope()]))
   let disposed = false
   let contextRevision = 0
@@ -57,7 +59,7 @@ export function useTaskHistory(scope: () => TaskScope, filters: () => TaskQuery)
       total.value = result.total
       nextCursor.value = result.nextCursor
       error.value = ''
-      if (selectedTask.value && selectedTask.value.kind !== 'audienceMedal')
+      if (selectedTask.value && (selectedTask.value.kind !== 'audienceMedal' || scope() === 'collection'))
       {
         const target = selectedTask.value
         const selected = result.items.find(item => taskKey(item) === taskKey(target))

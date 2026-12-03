@@ -1,11 +1,11 @@
 <template>
   <v-card class="session-playback-sidebar">
     <v-tabs v-model="tab" grow density="compact" color="primary">
-      <v-tab value="events">{{ t('liveMarkers.eventsTab') }}</v-tab>
-      <v-tab value="translations">{{ t('translations.tab') }}</v-tab>
+      <v-tab v-if="auth.canViewLiveArchives" value="events">{{ t('liveMarkers.eventsTab') }}</v-tab>
+      <v-tab v-if="auth.canViewLiveArchives" value="translations">{{ t('translations.tab') }}</v-tab>
       <v-tab value="markers">{{ t('liveMarkers.recordsTab') }}</v-tab>
     </v-tabs>
-    <section v-if="tab === 'events' && eventTarget && !dismissed && (focusedEvent || targetUnavailable)"
+    <section v-if="auth.canViewLiveArchives && tab === 'events' && eventTarget && !dismissed && (focusedEvent || targetUnavailable)"
              class="event-reference" :aria-label="t('agentChat.referencedEvent')">
       <header>
         <strong>{{ t('agentChat.referencedEvent') }}</strong>
@@ -14,7 +14,7 @@
       <EventMessageRow v-if="focusedEvent" :session-id="sessionId" :event="focusedEvent" @seek="emit('seek', $event)"/>
       <span v-else>{{ t('agentChat.eventUnavailable') }}</span>
     </section>
-    <EventFeed v-show="tab === 'events'" class="sidebar-panel" :active="tab === 'events'" :session-id="sessionId"
+    <EventFeed v-if="auth.canViewLiveArchives" v-show="tab === 'events'" class="sidebar-panel" :active="tab === 'events'" :session-id="sessionId"
                :offset-ms="offsetMs" :enabled="hasDanmu" :is-live="isLive" :navigation-revision="navigationRevision"
                :retention-count="auth.user?.playbackEventRetentionCount ?? DEFAULT_PLAYBACK_EVENT_RETENTION_COUNT"
                @seek="emit('seek', $event)">
@@ -22,7 +22,7 @@
         <PlaybackEventSettings/>
       </template>
     </EventFeed>
-    <SessionTranslationPanel v-show="tab === 'translations'" class="sidebar-panel" :active="tab === 'translations'"
+    <SessionTranslationPanel v-if="auth.canViewLiveArchives" v-show="tab === 'translations'" class="sidebar-panel" :active="tab === 'translations'"
                              :session-id="sessionId" :duration-ms="durationMs" :offset-ms="offsetMs" :enabled="hasDanmu"
                              :is-live="isLive" :configuration-revision="configurationRevision"
                              @seek="emit('seek', $event)" @configure="emit('configure')"/>
@@ -63,7 +63,10 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ seek: [offsetMs: number]; configure: [] }>()
 const {t} = useI18n()
 const auth = useAuthStore()
-const tab = ref('events')
+const tab = ref(auth.canViewLiveArchives ? 'events' : 'markers')
+watch(() => auth.canViewLiveArchives, allowed => {
+  if (!allowed) { tab.value = 'markers' }
+})
 watch([() => props.sessionId, () => props.showLiveMarkers, () => props.liveMarkerFileId], () => {
   if (props.showLiveMarkers || props.liveMarkerFileId) {
     tab.value = 'markers'
@@ -72,7 +75,7 @@ watch([() => props.sessionId, () => props.showLiveMarkers, () => props.liveMarke
 const dismissed = ref(false)
 watch([() => props.sessionId, () => props.eventTarget], () => {
   dismissed.value = false
-  if (props.eventTarget) tab.value = 'events'
+  if (props.eventTarget && auth.canViewLiveArchives) tab.value = 'events'
 }, {immediate: true})
 const snapshot = provideSessionEventSnapshot({
   sessionId: () => props.sessionId,

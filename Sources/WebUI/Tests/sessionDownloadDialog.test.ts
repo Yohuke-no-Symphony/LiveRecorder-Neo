@@ -126,7 +126,7 @@ describe('录播原始分段下载', () =>
       session: {
         id: 'session-1', createdAtUtc: '2026-11-13T00:00:00Z', streamerId: 'streamer-1', roomId: 100,
         title: '测试录播', coverUrl: '', startedAtUtc: '2026-11-13T00:00:00Z', endedAtUtc: '2026-11-13T00:00:10Z',
-        lastMediaAtUtc: '2026-11-13T00:00:10Z', state: 'Completed', hasDanmu: false,
+        lastMediaAtUtc: '2026-11-13T00:00:10Z', state: 'Completed', hasDanmu: true,
         totalBytes: 2048, isTrashed: false, isPermanent: false, expiresAtUtc: '2026-11-20T00:00:10Z', mediaRevision: 1,
       },
       segments, durationMs: 10000, gaps: [],
@@ -139,7 +139,7 @@ describe('录播原始分段下载', () =>
     const pinia = createPinia()
     useAuthStore(pinia).user = {
       id: 'viewer', email: 'viewer@example.test', displayName: 'Viewer', role: 'User',
-      status: 'Active', permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.downloadRecordings],
+      status: 'Active', permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.downloadRecordings, PERMISSIONS.viewLiveArchives, PERMISSIONS.downloadLiveArchives],
     }
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/sessions/:id', component: SessionView }] })
     await router.push('/sessions/session-1')

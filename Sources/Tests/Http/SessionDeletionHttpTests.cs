@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using MongoDB.Bson;
 using MongoDB.Driver;
 using Xunit;
 using Yohuke.LiveRecorder.Domain;
@@ -14,6 +15,63 @@ namespace Yohuke.LiveRecorder.Http.Tests;
 /// <summary>通过真实 HTTP 和隔离媒体文件验证录播回收、批量结果、权限及重启恢复。</summary>
 public sealed class SessionDeletionHttpTests
 {
+    /// <summary>升级兼容未落盘的历史事件和既有查看权限，重试不会再次触发账号会话版本变化。</summary>
+    [MongoHttpFact]
+    public async Task LiveArchiveUpgradeKeepsLegacyVisibilityAndGrantsOnlyPreviouslyAvailableReads()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        var viewer = await fixture.CreateUserAsync("archive-migration-viewer@example.test");
+        var downloader = await fixture.CreateUserAsync("archive-migration-downloader@example.test");
+        var downloadOnly = await fixture.CreateUserAsync("archive-migration-download-only@example.test");
+        var users = fixture.Context.Collection<UserAccount>("users");
+        var update = Builders<UserAccount>.Update;
+        await users.UpdateOneAsync(x => x.Id == viewer.Id, update.Set(x => x.Permissions,
+            new PermissionSet([PermissionIds.VIEW_RECORDINGS])));
+        await users.UpdateOneAsync(x => x.Id == downloader.Id, update.Set(x => x.Permissions,
+            new PermissionSet([PermissionIds.VIEW_RECORDINGS, PermissionIds.DOWNLOAD_RECORDINGS])));
+        await users.UpdateOneAsync(x => x.Id == downloadOnly.Id, update.Set(x => x.Permissions,
+            new PermissionSet([PermissionIds.DOWNLOAD_RECORDINGS])));
+        var manifest = await SeedAsync(fixture);
+        manifest.Session.HasDanmu = true;
+        await fixture.Context.Collection<BroadcastSession>("sessions").ReplaceOneAsync(x => x.Id == manifest.Session.Id,
+            manifest.Session);
+        await JsonFiles.WriteAsync(Path.Combine(fixture.StoragePath, manifest.Session.DirectoryPath, "场次.json"), manifest);
+        var diskOnly = await SeedAsync(fixture, publishToDatabase: false);
+        var config = JsonNode.Parse(await File.ReadAllTextAsync(fixture.ConfigFile))!.AsObject();
+        config["defaultUserPermissions"] = new JsonArray(PermissionIds.VIEW_RECORDINGS, PermissionIds.DOWNLOAD_RECORDINGS);
+        await File.WriteAllTextAsync(fixture.ConfigFile, config.ToJsonString());
+        var scope = new BsonDocument("_id", "server");
+        await fixture.Context.Collection<BsonDocument>("schema_migrations").UpdateOneAsync(scope,
+            Builders<BsonDocument>.Update.Set("Version", "0.6"));
+
+        await fixture.RestartAsync();
+
+        users = fixture.Context.Collection<UserAccount>("users");
+        Assert.Contains(PermissionIds.VIEW_LIVE_ARCHIVES, (await users.Find(x => x.Id == viewer.Id).SingleAsync()).Permissions);
+        Assert.DoesNotContain(PermissionIds.DOWNLOAD_LIVE_ARCHIVES, (await users.Find(x => x.Id == viewer.Id).SingleAsync()).Permissions);
+        var member = await users.Find(x => x.Id == downloader.Id).SingleAsync();
+        Assert.Contains(PermissionIds.VIEW_LIVE_ARCHIVES, member.Permissions);
+        Assert.Contains(PermissionIds.DOWNLOAD_LIVE_ARCHIVES, member.Permissions);
+        Assert.DoesNotContain(PermissionIds.PURGE_LIVE_ARCHIVES, member.Permissions);
+        Assert.DoesNotContain(PermissionIds.DOWNLOAD_LIVE_ARCHIVES,
+            (await users.Find(x => x.Id == downloadOnly.Id).SingleAsync()).Permissions);
+        var archive = await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == manifest.Session.Id).SingleAsync();
+        Assert.Equal(SessionArchiveState.Missing, archive.ArchiveState);
+        Assert.Equal(SessionMediaState.Available, archive.MediaState);
+        Assert.True(await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == diskOnly.Session.Id).AnyAsync());
+        Assert.True(await fixture.Context.Collection<RecordingSegment>("segments").Find(x => x.SessionId == diskOnly.Session.Id).AnyAsync());
+        var saved = JsonNode.Parse(await File.ReadAllTextAsync(fixture.ConfigFile))!["defaultUserPermissions"]!.AsArray();
+        Assert.Contains(PermissionIds.DOWNLOAD_LIVE_ARCHIVES, saved.Select(value => value!.GetValue<string>()));
+
+        await fixture.Context.Collection<BsonDocument>("schema_migrations").UpdateOneAsync(scope,
+            Builders<BsonDocument>.Update.Set("Version", "0.6"));
+        await fixture.RestartAsync();
+
+        Assert.Equal(member.SessionVersion, (await fixture.Context.Collection<UserAccount>("users")
+            .Find(x => x.Id == downloader.Id).SingleAsync()).SessionVersion);
+    }
+
     /// <summary>管理员删除场次后立即隐藏录播，重复删除不会创建多个回收条目。</summary>
     [MongoHttpFact]
     public async Task AdministratorCanTrashOneSessionAndRepeatedDeleteIsIdempotent()
@@ -73,7 +131,8 @@ public sealed class SessionDeletionHttpTests
         Assert.DoesNotContain(completed.Session.Id, visible);
         Assert.Contains(recording.Session.Id, visible);
         Assert.True(File.Exists(MediaFile(fixture, recording)));
-        Assert.False((await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == recording.Session.Id).SingleAsync()).IsTrashed);
+        Assert.Equal(SessionMediaState.Available,
+            (await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == recording.Session.Id).SingleAsync()).MediaState);
         Assert.Equal(1, await fixture.Context.Collection<TrashEntry>("trash").CountDocumentsAsync(x => x.Kind == "Session"));
     }
 
@@ -145,7 +204,8 @@ public sealed class SessionDeletionHttpTests
         using var memberPurge = await browser.SendAsync(HttpMethod.Delete, "/api/trash/" + entry.Id);
         Assert.Equal(HttpStatusCode.Forbidden, memberRestore.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, memberPurge.StatusCode);
-        Assert.True((await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == manifest.Session.Id).SingleAsync()).IsTrashed);
+        Assert.Equal(SessionMediaState.InTrash,
+            (await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == manifest.Session.Id).SingleAsync()).MediaState);
         Assert.True(Directory.Exists(Path.Combine(fixture.StoragePath, entry.TrashRelativePath)));
     }
 
@@ -272,7 +332,8 @@ public sealed class SessionDeletionHttpTests
         Assert.Equal(HttpStatusCode.Forbidden, forbiddenClipPurge.StatusCode);
         using var purged = await browser.SendAsync(HttpMethod.Delete, "/api/admin/trash/" + entry.Id);
         Assert.Equal(HttpStatusCode.NoContent, purged.StatusCode);
-        Assert.False(await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == manifest.Session.Id).AnyAsync());
+        Assert.Equal(SessionMediaState.Purged,
+            (await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == manifest.Session.Id).SingleAsync()).MediaState);
         Assert.False(Directory.Exists(Path.Combine(fixture.StoragePath, entry.TrashRelativePath)));
         Assert.True(await fixture.Context.Collection<Clip>("clips").Find(x => x.Id == clip.Id).AnyAsync());
     }
@@ -359,7 +420,8 @@ public sealed class SessionDeletionHttpTests
         var granted = await PurgeBatchAsync(browser, "/api/admin/trash/purge", sessionEntry.Id, otherEntry.Id);
         Assert.True(granted[sessionEntry.Id]["success"]!.GetValue<bool>());
         Assert.False(granted[otherEntry.Id]["success"]!.GetValue<bool>());
-        Assert.False(await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == manifest.Session.Id).AnyAsync());
+        Assert.Equal(SessionMediaState.Purged,
+            (await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == manifest.Session.Id).SingleAsync()).MediaState);
         Assert.True(File.Exists(otherPath));
 
         var administrator = await PurgeBatchAsync(fixture.Admin, "/api/admin/trash/purge", otherEntry.Id);
@@ -393,7 +455,8 @@ public sealed class SessionDeletionHttpTests
         var results = await PurgeBatchAsync(fixture.Admin, "/api/admin/trash/purge", sessionEntry.Id, segmentEntry.Id);
         Assert.All(results.Values, result => Assert.True(result["success"]!.GetValue<bool>(), result["error"]?.GetValue<string>()));
         Assert.False(await fixture.Context.Collection<TrashEntry>("trash").Find(x => x.Id == sessionEntry.Id || x.Id == segmentEntry.Id).AnyAsync());
-        Assert.False(await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == sessionId).AnyAsync());
+        Assert.Equal(SessionMediaState.Purged,
+            (await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == sessionId).SingleAsync()).MediaState);
         Assert.False(File.Exists(segmentFile));
         Assert.False(Directory.Exists(sessionDirectory));
     }

@@ -12,7 +12,8 @@
       </CardHeader>
       <div v-if="referencePath" class="playback-reference" ref="reference">
         <AgentOperationsReportLink v-if="operationsId" :report-id="operationsId" :label="t('agentChat.operationsPreview')" @preview="collapse"/>
-        <a v-else :href="referencePath" target="_blank" rel="noopener noreferrer">{{ t('agentChat.openPlayback') }}</a>
+        <a v-else :href="referencePath" target="_blank" rel="noopener noreferrer">{{
+          t(isArchiveEvidenceLink(referencePath) ? 'agentChat.openArchive' : 'agentChat.openPlayback') }}</a>
         <v-btn icon="mdi-close" variant="text" size="x-small" :aria-label="t('agentChat.close')" @click="referencePath = ''"/>
       </div>
       <ContentLoadError v-if="failed" :message="t('agentChat.reportLoadFailed')" @retry="retry++"/>
@@ -30,7 +31,7 @@ import reportThemeScript from './agentReportTheme.js?raw'
 import {AgentAPI} from '@/apis/AgentAPI'
 import AgentOperationsReportLink from './AgentOperationsReportLink.vue'
 import {operationsReportId} from '@/utilities/operationsReportLink'
-import {isPlaybackLink} from '@/utilities/playbackLink'
+import {isArchiveEvidenceLink, isPlaybackLink} from '@/utilities/playbackLink'
 import type {AgentArtifact} from '@/models/agentChat'
 import CardHeader from '@/components/common/CardHeader.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
@@ -47,7 +48,7 @@ const operationsId = computed(() => operationsReportId(referencePath.value))
 async function receivePlaybackReference(event: MessageEvent) {
   if (!frame.value || event.source !== frame.value.contentWindow || event.origin !== 'null') return
   const {type, path} = event.data ?? {}
-  if (!(type === 'agent-report-playback' && isPlaybackLink(path)) &&
+  if (!(type === 'agent-report-playback' && (isPlaybackLink(path) || isArchiveEvidenceLink(path))) &&
       !(type === 'agent-report-operations' && operationsReportId(path))) return
   referencePath.value = path
   await nextTick()

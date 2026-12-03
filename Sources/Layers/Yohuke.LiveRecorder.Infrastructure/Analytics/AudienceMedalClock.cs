@@ -10,6 +10,8 @@ internal sealed class AudienceMedalClock
     public string? LeaseTokenHash { get; set; }
     public string? AccountVersion { get; set; }
     public DateTime? LeaseUntilUtc { get; set; }
+    public DateTime? GuardLeaseUntilUtc { get; set; }
+    public string? GuardLeaseTokenHash { get; set; }
     public string? CompletedTokenHash { get; set; }
     public string? CompletedWorkerHash { get; set; }
     public string? CompletedJobId { get; set; }

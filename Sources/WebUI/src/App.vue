@@ -8,7 +8,7 @@
       </v-card>
     </div>
     <AppShell v-else-if="showShell" :key="auth.user?.id">
-      <router-view v-if="canAccessRoute(route.meta, auth)" :key="route.name === 'agent-chat' ? 'agent-chat' : route.path"/>
+      <router-view v-if="canAccessRoute(route.meta, auth)" :key="pageKey"/>
       <ContentLoading v-else/>
     </AppShell>
     <router-view v-else-if="auth.ready && route.meta.public" :key="route.path"/>
@@ -36,6 +36,12 @@ const route = useRoute()
 const router = useRouter()
 const {t, locale} = useI18n()
 const startupError = ref('')
+const pageKey = computed(() => {
+  if (route.matched[0]?.name === 'archive-streamer') {
+    return `archive-streamer:${route.params.streamerId}`
+  }
+  return route.name === 'agent-chat' ? 'agent-chat' : route.path
+})
 const showShell = computed(() => !startupError.value && auth.ready && route.matched.length > 0 && auth.hasAccess && !route.meta.public)
 watchEffect(() => {
   document.documentElement.lang = locale.value

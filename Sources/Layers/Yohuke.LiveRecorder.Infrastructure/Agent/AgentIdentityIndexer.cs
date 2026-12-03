@@ -12,7 +12,7 @@ using Yohuke.LiveRecorder.Infrastructure.Persistence;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Agent;
 
-internal sealed class AgentIdentityIndexer(AgentIdentityIndex index, IMongoContext context, IAppPaths paths, LibraryService library, EventArchiveReader events)
+internal sealed class AgentIdentityIndexer(AgentIdentityIndex index, IMongoContext context, IAppPaths paths, SessionArchiveService archives, EventArchiveReader events)
 {
     private long archiveReads;
     internal long ArchiveReads => Interlocked.Read(ref archiveReads);
@@ -68,7 +68,7 @@ internal sealed class AgentIdentityIndexer(AgentIdentityIndex index, IMongoConte
     {
         var session = await context.Collection<BroadcastSession>("sessions").Find(s => s.Id == sessionId).FirstOrDefaultAsync(ct);
         var previous = await index.Checkpoints.Find(s => s.Id == sessionId).FirstOrDefaultAsync(ct);
-        if (session is null || session.IsHidden || session.IsTrashed || !session.ProjectionReady)
+        if (session is null || session.IsHidden || session.IsTrashed || !session.ProjectionReady || session.ArchiveState == SessionArchiveState.Purged)
         {
             await index.Checkpoints.DeleteOneAsync(s => s.Id == sessionId, ct);
             await index.Rows.DeleteManyAsync(r => r.Kind == "user" && r.SourceId == sessionId, ct);
@@ -110,7 +110,7 @@ internal sealed class AgentIdentityIndexer(AgentIdentityIndex index, IMongoConte
             {
                 await index.Checkpoints.DeleteOneAsync(s => s.Id == session.Id, ct);
             }
-            var detail = await library.GetAsync(session.Id, ct);
+            var detail = await archives.GetAnalysisAsync(session.Id, ct);
             var scopes = SessionGroupingService.Sources(detail.Session, detail.DurationMs);
             if (AgentIdentityIndex.Projection(detail.Session) != projection)
             {

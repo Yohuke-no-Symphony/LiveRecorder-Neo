@@ -4,6 +4,7 @@ using MongoDB.Driver;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
 using Yohuke.LiveRecorder.Infrastructure.Files;
+using Yohuke.LiveRecorder.Infrastructure.Library;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Transcoding;
@@ -96,7 +97,7 @@ public sealed class TranscodeAssetRegistry(IMongoContext context, IAppPaths path
             .Find(x => x.AssetId == assetId && x.IsClosed).ToListAsync(cancellationToken);
         var ids = segments.Select(x => x.SessionId).Distinct().ToArray();
         var sessions = await context.Collection<BroadcastSession>("sessions")
-            .Find(x => ids.Contains(x.Id) && !x.IsTrashed && !x.IsHidden && x.ProjectionReady && x.EndedAtUtc != null)
+            .Find(LibraryService.AvailableMedia & Builders<BroadcastSession>.Filter.Where(x => ids.Contains(x.Id) && !x.IsHidden && x.EndedAtUtc != null))
             .ToListAsync(cancellationToken);
         var entityIds = ids.Concat(segments.Select(x => x.Id)).ToArray();
         var trash = await context.Collection<TrashEntry>("trash")

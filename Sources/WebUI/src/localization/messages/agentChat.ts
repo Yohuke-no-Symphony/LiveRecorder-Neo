@@ -21,7 +21,7 @@ export const agentChatZh = {
   },
   operationsPreview: '预览运营报表', openOperationsPage: '打开完整运营报表',
   operationsDenied: '当前账号没有查看此运营报表的权限。', operationsUnavailable: '此报表已删除，或当前账号无权查看。',
-  referencedEvent: '引用的弹幕或事件', eventUnavailable: '这条记录已不在当前录像中。', openPlayback: '打开引用的回放',
+  referencedEvent: '引用的弹幕或事件', eventUnavailable: '这条记录已不在当前录像中。', openPlayback: '打开引用的回放', openArchive: '打开引用的直播档案',
   tools: {
     list_sessions: "查找直播场次",
     request_user_input: '向你提问',
@@ -98,7 +98,7 @@ export const agentChatEn: MessageSchema<typeof agentChatZh> = {
   },
   operationsPreview: 'Preview operations report', openOperationsPage: 'Open full operations report',
   operationsDenied: 'Your account does not have permission to view this operations report.', operationsUnavailable: 'This report has been deleted or is unavailable to your account.',
-  referencedEvent: 'Referenced chat or event', eventUnavailable: 'This event is no longer available in this recording.', openPlayback: 'Open referenced playback',
+  referencedEvent: 'Referenced chat or event', eventUnavailable: 'This event is no longer available in this recording.', openPlayback: 'Open referenced playback', openArchive: 'Open referenced live archive',
   tools: {
     list_sessions: "Find recordings",
     request_user_input: 'Ask you a question',
@@ -176,7 +176,7 @@ export const agentChatJa: MessageSchema<typeof agentChatZh> = {
   },
   operationsPreview: '配信運営レポートをプレビュー', openOperationsPage: '配信運営レポートを開く',
   operationsDenied: 'このアカウントには配信運営レポートを閲覧する権限がありません。', operationsUnavailable: 'このレポートは削除されたか、このアカウントでは閲覧できません。',
-  referencedEvent: '引用されたコメント・イベント', eventUnavailable: 'このイベントは現在の録画にはありません。', openPlayback: '引用された録画を開く',
+  referencedEvent: '引用されたコメント・イベント', eventUnavailable: 'このイベントは現在の録画にはありません。', openPlayback: '引用された録画を開く', openArchive: '引用された配信アーカイブを開く',
   tools: {
     list_sessions: "配信を検索",
     request_user_input: '質問する',

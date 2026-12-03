@@ -1,7 +1,7 @@
 import type { AudienceMedalJob } from './audienceMedals'
 
-export type TaskKind = 'media' | 'ai' | 'transcode' | 'recording' | 'analytics' | 'audienceMedal'
-export type TaskScope = 'personal' | 'administration'
+export type TaskKind = 'media' | 'ai' | 'transcode' | 'recording' | 'analytics' | 'audienceMedal' | 'platformCollection'
+export type TaskScope = 'personal' | 'administration' | 'collection'
 
 export interface TaskMetric
 {

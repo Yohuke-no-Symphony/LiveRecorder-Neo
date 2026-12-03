@@ -6,6 +6,7 @@ using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Jobs;
 using Yohuke.LiveRecorder.Infrastructure.Library;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
+using Yohuke.LiveRecorder.Infrastructure.Storage;
 using Yohuke.LiveRecorder.Recording.Contracts;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Recording;
@@ -38,7 +39,8 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
             .Find(value => value.RoomId == session.RoomId && value.State != "Released").AnyAsync(cancellationToken);
         if (!owned)
         {
-            var lifecycle = new RecordingSessionLifecycle(session.Lifecycle!, clock, settings.SessionGraceMinutes, settings.StreamDisconnectTimeoutMinutes);
+            var lifecycle = new RecordingSessionLifecycle(session.Lifecycle!, clock, settings.SessionGraceMinutes,
+                settings.StreamDisconnectTimeoutMinutes, session.CaptureMode);
             lifecycle.Evaluate();
             session.Lifecycle = lifecycle.State;
         }
@@ -51,7 +53,10 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         {
             await SaveSessionAsync(session, cancellationToken);
         }
-        return new() { LogicalSessionId = session.Id, StartedAtUtc = session.StartedAtUtc, Lifecycle = session.Lifecycle };
+        return new()
+        {
+            LogicalSessionId = session.Id, StartedAtUtc = session.StartedAtUtc, Lifecycle = session.Lifecycle, CaptureMode = session.CaptureMode
+        };
     }
 
     /// <summary>幂等登记本地采集来源，拒绝将既有采集身份重新分配。</summary>
@@ -59,6 +64,11 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         string directoryPath, DateTime captureStartedAtUtc, string? assignmentId, int generation, CancellationToken cancellationToken)
     {
         await using var libraryLock = await SessionLibraryLock.AcquireAsync(paths.RecordsDirectory, cancellationToken);
+        var existing = await Sessions.Find(value => value.Id == logicalSession.Id).FirstOrDefaultAsync(cancellationToken);
+        if (existing is not null)
+        {
+            RequireWritable(existing);
+        }
         return await RegisterCaptureAsync(new()
         {
             Id = captureId, LogicalSessionId = logicalSession.Id, AssignmentId = assignmentId, Generation = generation,
@@ -74,9 +84,21 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         await using var libraryLock = await SessionLibraryLock.AcquireAsync(paths.RecordsDirectory, cancellationToken);
         var capture = await Captures.Find(value => value.Id == captureId && value.LogicalSessionId == logicalSession.Id && value.IsLocal)
             .FirstOrDefaultAsync(cancellationToken) ?? throw new InfrastructureException("本地采集来源尚未登记。", 409);
+        var existing = await Sessions.Find(value => value.Id == logicalSession.Id).FirstOrDefaultAsync(cancellationToken);
+        if (existing is not null)
+        {
+            RequireWritable(existing);
+            existing.Lifecycle = MergeLifecycle(existing.Lifecycle, logicalSession.Lifecycle);
+            existing.HasDanmu |= logicalSession.HasDanmu;
+            if (logicalSession.ArchiveState == SessionArchiveState.Available)
+            {
+                existing.ArchiveState = SessionArchiveState.Available;
+            }
+            logicalSession = existing;
+        }
         foreach (var segment in logicalSegments)
         {
-            if (segment.SessionId != logicalSession.Id)
+            if (segment.SessionId != logicalSession.Id || logicalSession.MediaState != SessionMediaState.Available)
             {
                 throw new InfrastructureException("录像片段不属于此逻辑场次。", 409);
             }
@@ -87,13 +109,6 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         capture.HasDanmu |= logicalSession.HasDanmu;
         ApplyCaptureActivity(capture, logicalSession.Lifecycle, logicalSession.LastMediaReceivedAtUtc);
         await Captures.ReplaceOneAsync(value => value.Id == capture.Id, capture, cancellationToken: cancellationToken);
-        var existing = await Sessions.Find(value => value.Id == logicalSession.Id).FirstOrDefaultAsync(cancellationToken);
-        if (existing is not null)
-        {
-            RequireWritable(existing);
-            existing.Lifecycle = MergeLifecycle(existing.Lifecycle, logicalSession.Lifecycle);
-            logicalSession = existing;
-        }
         logicalSession.LastMediaReceivedAtUtc = logicalSession.Lifecycle?.LastMediaReceivedAtUtc
             ?? Maximum(logicalSession.LastMediaReceivedAtUtc, capture.LastMediaReceivedAtUtc);
         await ProjectAsync(logicalSession, cancellationToken);
@@ -172,8 +187,13 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
                 continue;
             }
             var settings = await settingsStore.GetAsync(cancellationToken);
-            var lifecycle = new RecordingSessionLifecycle(session.Lifecycle, clock, settings.SessionGraceMinutes, settings.StreamDisconnectTimeoutMinutes);
-            lifecycle.Evaluate();
+            var lifecycle = new RecordingSessionLifecycle(session.Lifecycle, clock, settings.SessionGraceMinutes,
+                settings.StreamDisconnectTimeoutMinutes, session.CaptureMode);
+            if (session.CaptureMode == RecordingCaptureMode.DataOnly && !await context.Collection<Streamer>("streamers")
+                    .Find(value => value.Id == session.StreamerId && value.Enabled && value.IsMonitored).AnyAsync(cancellationToken))
+            {
+                lifecycle.StopMonitoring(clock.GetUtcNow().UtcDateTime);
+            }
             session.Lifecycle = lifecycle.State;
             await ProjectAsync(session, cancellationToken);
         }
@@ -197,7 +217,7 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
             {
                 throw new InfrastructureException("此逻辑直播已经结束，不能增加采集来源。", 409);
             }
-            if (existing.RoomId != assignment.RoomId || existing.StreamerId != assignment.TargetId
+            if (existing.RoomId != assignment.RoomId || existing.StreamerId != assignment.TargetId || existing.CaptureMode != descriptor.CaptureMode
                 || descriptor.LogicalStartedAtUtc is { } started && !SameInstant(started, existing.StartedAtUtc))
             {
                 throw new InfrastructureException("逻辑场次不属于当前房间或开始时间已改变。", 409);
@@ -224,15 +244,22 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         var descriptor = receipt.Descriptor;
         await RegisterRemoteCaptureUnderLibraryLockAsync(assignment, receipt, cancellationToken);
         var logicalId = LogicalId(receipt);
+        var dataOnly = descriptor.CaptureMode == RecordingCaptureMode.DataOnly;
         var session = await Sessions.Find(value => value.Id == logicalId).FirstOrDefaultAsync(cancellationToken) ?? new BroadcastSession
         {
             Id = logicalId, StreamerId = assignment.TargetId, RoomId = assignment.RoomId, Title = descriptor.Title,
             CoverUrl = descriptor.CoverUrl, LiveTime = descriptor.LiveTime,
             StartedAtUtc = descriptor.LogicalStartedAtUtc ?? descriptor.StartedAtUtc,
-            DirectoryPath = receipt.DirectoryPath, HasDanmu = descriptor.HasDanmu, AutoTranscodeEligible = true,
+            DirectoryPath = receipt.DirectoryPath, HasDanmu = descriptor.HasDanmu, AutoTranscodeEligible = !dataOnly,
+            CaptureMode = descriptor.CaptureMode, MediaState = dataOnly ? SessionMediaState.None : SessionMediaState.Available,
+            ArchiveState = SessionArchiveState.NotCaptured,
             RecordingAssignmentId = assignment.Id, RecordingGeneration = assignment.Generation
         };
         RequireWritable(session);
+        if (descriptor.HasDanmu && receipt.Events is not null)
+        {
+            session.ArchiveState = SessionArchiveState.Available;
+        }
         var capture = await Captures.Find(value => value.Id == receipt.Id).SingleAsync(cancellationToken);
         capture.IsClosed = sealedCapture;
         capture.HasDanmu |= descriptor.HasDanmu;
@@ -265,6 +292,8 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
 
     internal static string LogicalId(RecordingSessionReceipt receipt) => receipt.Descriptor.LogicalSessionId ?? receipt.Id;
 
+    internal static string StatusTopic(RecordingCaptureMode captureMode) => captureMode == RecordingCaptureMode.DataOnly ? "archive" : "session";
+
     private async Task<RecordingCaptureBinding> RegisterCaptureAsync(RecordingCaptureBinding capture, CancellationToken cancellationToken)
     {
         RecordingIngestPaths.RequireId(capture.Id);
@@ -293,6 +322,18 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         session.LastMediaAtUtc = session.StartedAtUtc.AddMilliseconds(segments.Where(value => value.DurationMs > 0)
             .Select(value => value.StartOffsetMs + value.DurationMs).DefaultIfEmpty(0).Max());
         session.TotalBytes = segments.Sum(value => value.CommittedBytes);
+        var dataOnly = session.CaptureMode == RecordingCaptureMode.DataOnly;
+        var archiveEnd = session.Lifecycle?.EndedAtUtc ?? session.EndedAtUtc ?? session.Lifecycle?.LastObservationAtUtc ?? session.LastMediaAtUtc;
+        archiveEnd = MillisecondPrecision(archiveEnd > session.LastMediaAtUtc ? archiveEnd : session.LastMediaAtUtc);
+        if (session.ArchiveState == SessionArchiveState.Available)
+        {
+            session.ArchiveDurationMs = Math.Max(session.ArchiveDurationMs ?? 0,
+                (archiveEnd - MillisecondPrecision(session.StartedAtUtc)).TotalMilliseconds);
+            if (dataOnly)
+            {
+                session.ArchiveAnalysisDurationMs = session.ArchiveDurationMs;
+            }
+        }
         session.HasDanmu |= captures.Any(value => value.HasDanmu);
         session.EventSources = captures.Select(value => new EventArchiveSource
         {
@@ -304,12 +345,24 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         var settledCaptures = captures.All(value => value.IsClosed || discarded.ContainsKey(value.Id));
         var sealedSources = captures.Count > 0 && settledCaptures
             && await MediaSourcesSettledAsync(segments, discarded, cancellationToken);
-        var newlyCompleted = ended && sealedSources && !uploadAbandoned && discarded.Count == 0 && session.State != "Completed"
-            && (await settingsStore.GetAsync(cancellationToken)).AudienceMedals.CollectAfterUpload;
+        var firstCompletion = ended && sealedSources && session.State != "Completed";
+        var newlyCompleted = firstCompletion && !uploadAbandoned && discarded.Count == 0
+            && (await settingsStore.GetAsync(cancellationToken)).EffectiveDataCollection()
+                is { MedalsEnabled: true, CollectMedalsAfterUpload: true };
         if (ended && sealedSources)
         {
             session.State = "Completed";
-            session.EndedAtUtc = session.LastMediaAtUtc;
+            session.EndedAtUtc = dataOnly ? archiveEnd : session.LastMediaAtUtc;
+            if (firstCompletion && session.ArchiveState == SessionArchiveState.Available)
+            {
+                using var reader = new EventArchiveReader();
+                await SessionArchiveMetadata.CompleteAsync(session, segments, paths.RecordsDirectory, reader, cancellationToken,
+                    preserveMediaTimeline: false);
+                if (dataOnly)
+                {
+                    session.ArchiveAnalysisDurationMs = session.ArchiveDurationMs;
+                }
+            }
             if (newlyCompleted)
             {
                 session.PendingMedalCollectionAtUtc = clock.GetUtcNow().UtcDateTime;
@@ -376,7 +429,7 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         await SessionManifestFiles.WriteAsync(Path.Combine(MediaPaths.Resolve(paths.RecordsDirectory, session.DirectoryPath), "场次.json"),
             new() { Session = session, Segments = segments, Captures = captures.ToList() }, cancellationToken);
         await RecordingSessionDocuments.ReplaceAsync(context, session, cancellationToken, newlyCompleted);
-        await publisher.PublishAsync("session", session.Id, cancellationToken: cancellationToken);
+        await publisher.PublishAsync(StatusTopic(session.CaptureMode), session.Id, cancellationToken: cancellationToken);
     }
 
     private void EnsureLifecycle(BroadcastSession session)
@@ -456,7 +509,8 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
 
     private static void RequireWritable(BroadcastSession session)
     {
-        if (session.IsHidden || session.IsTrashed || !session.ProjectionReady || session.MediaRevision != 1)
+        if (session.IsHidden || session.IsTrashed || !session.ProjectionReady || session.MediaRevision != 1
+            || session.MediaState is SessionMediaState.InTrash or SessionMediaState.Purged || session.ArchiveState == SessionArchiveState.Purged)
         {
             throw new InfrastructureException("逻辑场次已被移除或重新投影。", 410);
         }

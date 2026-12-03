@@ -118,7 +118,7 @@ public sealed class OperationsMedalAnalyticsTests
 
         var outsider = await fixture.CreateUserAsync("other-medal-reader@example.test");
         using var grant = await fixture.Admin.SendAsync(HttpMethod.Put, $"/api/admin/users/{outsider.Id}/permissions",
-            new[] { PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS });
+            new[] { PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS, PermissionIds.VIEW_ARCHIVE_SNAPSHOTS });
         grant.EnsureSuccessStatusCode();
         using var browser = fixture.NewBrowser();
         await browser.LoginAsync(outsider.Email, HttpServerFixture.USER_PASSWORD);

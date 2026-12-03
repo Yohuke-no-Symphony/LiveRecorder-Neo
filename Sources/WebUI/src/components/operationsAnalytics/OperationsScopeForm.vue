@@ -27,7 +27,7 @@
         </span>
       </template>
     </v-autocomplete>
-    <OperationsDateRangeFields v-model:start-date="startDate" v-model:end-date="endDate" :disabled="disabled"/>
+    <DateRangeFields v-model:start-date="startDate" v-model:end-date="endDate" :disabled="disabled"/>
     <v-alert v-if="catalogError" type="error" role="alert">
       {{ catalogError }}
       <v-btn type="button" variant="text" size="small" @click="$emit('retry')">{{ t('core.errors.retry') }}</v-btn>
@@ -41,7 +41,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { OperationsAnalyticsRooms } from '@/models/operationsAnalytics'
 import { formatNumber } from '@/utilities/format'
-import OperationsDateRangeFields from './OperationsDateRangeFields.vue'
+import DateRangeFields from '@/components/common/DateRangeFields.vue'
 import OperationsRoomBadge from './OperationsRoomBadge.vue'
 import type { OperationsRoomIdentity } from './reportDisplay'
 

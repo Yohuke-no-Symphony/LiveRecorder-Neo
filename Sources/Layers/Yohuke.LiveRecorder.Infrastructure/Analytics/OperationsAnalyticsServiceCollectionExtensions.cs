@@ -9,6 +9,7 @@ using Yohuke.LiveRecorder.Infrastructure.Configuration;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 using Yohuke.LiveRecorder.Infrastructure.Tasks;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
+using Yohuke.LiveRecorder.Infrastructure.DataCollection;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 
@@ -21,6 +22,14 @@ public static class OperationsAnalyticsServiceCollectionExtensions
         services.AddSingleton<OperationsAnalyticsArchiveCatalog>();
         services.AddSingleton<OperationsAudienceArchiveReader>();
         services.AddSingleton<OperationsAnalyticsIndexStore>();
+        services.AddSingleton<OperationsGuardAnalyticsService>();
+        services.AddSingleton<PlatformArchiveService>();
+        services.AddSingleton<StreamerArchiveOverviewService>();
+        services.AddSingleton<PlatformCollectionService>();
+        services.AddHostedService<PlatformCollector>();
+        services.AddSingleton(provider => new OperationsAnalysisLinks(provider.GetRequiredService<OperationsAnalyticsReportService>(),
+            provider.GetRequiredService<OperationsAudienceArchiveReader>(), provider.GetRequiredService<SessionArchiveService>(),
+            provider.GetRequiredService<ISettingsStore>()));
         services.AddSingleton(provider => new OperationsMedalAnalyticsService(
             provider.GetRequiredService<OperationsAnalyticsReportService>(),
             provider.GetRequiredService<OperationsAnalyticsIndexStore>(),
@@ -43,7 +52,8 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<OperationsAnalyticsIndexStore>(),
             provider.GetRequiredService<OperationsAnalyticsUserNames>(),
             provider.GetRequiredService<TimeProvider>(),
-            provider.GetRequiredService<ILogger<OperationsAnalyticsReportService>>()));
+            provider.GetRequiredService<ILogger<OperationsAnalyticsReportService>>(),
+            provider.GetRequiredService<OperationsGuardAnalyticsService>()));
         services.AddSingleton(provider => new OperationsAnalyticsHistoryService(
             provider.GetRequiredService<IMongoContext>(),
             provider.GetRequiredService<OperationsAnalyticsIndexStore>(),
@@ -66,7 +76,8 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<MediaJobService>(), provider.GetRequiredService<AgentIdentityIndex>(),
             provider.GetRequiredService<OperationsAnalyticsRankingService>(), provider.GetRequiredService<OperationsAudienceArchiveReader>(),
             provider.GetRequiredService<ISettingsStore>(), provider.GetRequiredService<AudienceMedalHistoryService>(),
-            provider.GetRequiredService<OperationsMedalAnalyticsService>()));
+            provider.GetRequiredService<OperationsMedalAnalyticsService>(), provider.GetRequiredService<PlatformArchiveService>(),
+            provider.GetRequiredService<SessionArchiveService>()));
         services.AddSingleton(provider => new OperationsAnalyticsExecutionService(
             provider.GetRequiredService<IMongoContext>(),
             provider.GetRequiredService<IAppPaths>(),
@@ -84,6 +95,8 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<TimeProvider>(), provider.GetRequiredService<WorkerConnectionStatusTracker>(),
             provider.GetRequiredService<AgentIdentityIndexer>()));
         services.AddHostedService<AudienceMedalCollector>();
+        services.AddSingleton<AudienceGuardCollectionService>();
+        services.AddHostedService<AudienceGuardCollector>();
         services.AddHostedService<OperationsAnalyticsReconciler>();
         return services;
     }

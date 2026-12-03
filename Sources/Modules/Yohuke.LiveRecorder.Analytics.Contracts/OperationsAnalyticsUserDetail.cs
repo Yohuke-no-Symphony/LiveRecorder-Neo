@@ -11,4 +11,5 @@ public sealed record OperationsAnalyticsUserDetail
     public DateTime? FirstRevenueAtUtc { get; init; }
     public Dictionary<int, long> InteractionsByHour { get; init; } = [];
     public OperationsAnalyticsUserActivity? Activity { get; init; }
+    public OperationsGuardMembership[] GuardMemberships { get; init; } = [];
 }

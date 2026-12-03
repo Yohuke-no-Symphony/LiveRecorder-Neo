@@ -15,28 +15,37 @@ public static class EventArtworkEndpoints
         {
             return Image(await artwork.GetAudienceAvatarAsync(uid, ct), http);
         });
-        var viewing = api.MapGroup("").RequireAuthorization(UserPermissionNames.VIEW_RECORDINGS);
-        viewing.MapGet("/sessions/{id}/events/{sequence:long}/avatar", async (string id, long sequence, HttpContext http, LibraryService library, EventArtworkService artwork, CancellationToken ct) =>
+        var viewing = api.MapGroup("").RequireAuthorization(UserPermissionNames.VIEW_LIVE_ARCHIVES);
+        foreach (var prefix in new[] { "/sessions", "/live-archives" })
         {
-            var detail = await library.GetAsync(id, ct);
-            return Image(await artwork.GetAvatarAsync(detail.Session, sequence, ct), http);
-        });
-        viewing.MapGet("/sessions/{id}/events/{sequence:long}/emoticons/{index:int}", async (string id, long sequence, int index, HttpContext http, LibraryService library, EventArtworkService artwork, CancellationToken ct) =>
-        {
-            var detail = await library.GetAsync(id, ct);
-            return Image(await artwork.GetEmoticonAsync(detail.Session, sequence, index, ct), http);
-        });
+            viewing.MapGet(prefix + "/{id}/events/{sequence:long}/avatar", ArchivedAvatarAsync);
+            viewing.MapGet(prefix + "/{id}/events/{sequence:long}/emoticons/{index:int}", ArchivedEmoticonAsync);
+        }
         return endpoints;
     }
 
-    private static IResult Image(ArtworkCacheLease? image, HttpContext http)
+    private static async Task<IResult> ArchivedAvatarAsync(string id, long sequence, HttpContext http, SessionArchiveService archives,
+        EventArtworkService artwork, CancellationToken ct)
+    {
+        var session = await archives.GetAsync(id, ct);
+        return Image(await artwork.GetAvatarAsync(session, sequence, ct), http, "private, no-cache, must-revalidate");
+    }
+
+    private static async Task<IResult> ArchivedEmoticonAsync(string id, long sequence, int index, HttpContext http, SessionArchiveService archives,
+        EventArtworkService artwork, CancellationToken ct)
+    {
+        var session = await archives.GetAsync(id, ct);
+        return Image(await artwork.GetEmoticonAsync(session, sequence, index, ct), http, "private, no-cache, must-revalidate");
+    }
+
+    private static IResult Image(ArtworkCacheLease? image, HttpContext http, string cacheControl = "private, max-age=300")
     {
         if (image is null)
         {
             http.Response.Headers.CacheControl = "no-store";
             return Results.NotFound();
         }
-        http.Response.Headers.CacheControl = "private, max-age=300";
+        http.Response.Headers.CacheControl = cacheControl;
         http.Response.Headers.XContentTypeOptions = "nosniff";
         return new ArtworkFileResult(image, lastModified: true);
     }

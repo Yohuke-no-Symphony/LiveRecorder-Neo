@@ -6,6 +6,7 @@ using Yohuke.LiveRecorder.Infrastructure.Configuration;
 using Yohuke.LiveRecorder.Infrastructure.Jobs;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
+using Yohuke.LiveRecorder.Recording.Contracts;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Recording;
 
@@ -23,6 +24,28 @@ public sealed class RecordingOwnershipService(IMongoContext context, IAppPaths p
     /// <summary>Reads the durable reservation independently of any last-seen or connection timeout.</summary>
     public async Task<RecordingOwnership?> GetAsync(long roomId, CancellationToken cancellationToken = default) =>
         await Rooms.Find(value => value.Id == RoomKey(roomId)).FirstOrDefaultAsync(cancellationToken);
+
+    /// <summary>Prevents an incompatible remote reservation from racing a room mode change.</summary>
+    public async Task<FileStream> LockCaptureModeChangeAsync(Streamer target, RecordingCaptureMode captureMode,
+        CancellationToken cancellationToken)
+    {
+        var roomLock = await MediaJobExecutionLock.AcquireAsync(paths, RoomKey(target.RoomId), cancellationToken);
+        try
+        {
+            var current = await GetAsync(target.RoomId, cancellationToken);
+            if (captureMode == RecordingCaptureMode.DataOnly && current is { OwnerKind: "Worker", State: not "Released" }
+                && !await SupportsDataOnlyAsync(current.OwnerId, cancellationToken))
+            {
+                throw new InfrastructureException("请升级持有此直播间的录像节点，或等待该节点完成停止并释放直播间后，再启用仅数据模式。", 409);
+            }
+            return roomLock;
+        }
+        catch
+        {
+            await roomLock.DisposeAsync();
+            throw;
+        }
+    }
 
     /// <summary>Validates current or released historical ingestion identity, including disabled recording nodes allowed to drain.</summary>
     public async Task<RecordingAssignmentRecord> RequireAsync(string workerId, string assignmentId, int generation, string token,
@@ -92,11 +115,13 @@ public sealed class RecordingOwnershipService(IMongoContext context, IAppPaths p
         ReleaseAsync(assignment, cancellationToken);
 
     /// <summary>Chooses a compatible connected node with capacity, including reservations currently being handed off locally.</summary>
-    public async Task<TranscodeWorker?> FindReadyWorkerAsync(CancellationToken cancellationToken)
+    public async Task<TranscodeWorker?> FindReadyWorkerAsync(CancellationToken cancellationToken, Streamer? target = null)
     {
         var recent = DateTime.UtcNow.AddSeconds(-15);
+        var version = target is not null && await RequiresDataOnlyAsync(target, cancellationToken)
+            ? RecordingAssignment.DATA_ONLY_WORKER_VERSION : 2;
         var workers = await context.Collection<TranscodeWorker>("transcodeWorkers").Find(value => value.Kind == "Recording"
-            && value.Enabled && value.LastSeenAtUtc > recent && value.Capabilities.RecordingVersion >= 2
+            && value.Enabled && value.LastSeenAtUtc > recent && value.Capabilities.RecordingVersion >= version
             && value.ConfigurationError == null).ToListAsync(cancellationToken);
         foreach (var worker in workers.Where(IsReady))
         {
@@ -124,13 +149,19 @@ public sealed class RecordingOwnershipService(IMongoContext context, IAppPaths p
         {
             return true;
         }
-        var worker = await FindReadyWorkerAsync(cancellationToken);
+        var target = await context.Collection<Streamer>("streamers").Find(value => value.Id == current.TargetId)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (target is null)
+        {
+            return false;
+        }
+        var worker = await FindReadyWorkerAsync(cancellationToken, target);
         if (worker is null)
         {
             return false;
         }
         await using var identityLock = await WorkerIdentityLock.AcquireAsync(paths, worker.Id, cancellationToken);
-        if ((await FindReadyWorkerAsync(cancellationToken))?.Id != worker.Id)
+        if ((await FindReadyWorkerAsync(cancellationToken, target))?.Id != worker.Id)
         {
             return false;
         }
@@ -166,6 +197,15 @@ public sealed class RecordingOwnershipService(IMongoContext context, IAppPaths p
             return current.OwnerKind == kind && current.OwnerId == ownerId
                 ? await Assignments.Find(value => value.Id == current.AssignmentId).FirstOrDefaultAsync(cancellationToken) : null;
         }
+        if (kind == "Worker")
+        {
+            var persisted = await context.Collection<Streamer>("streamers").Find(value => value.Id == target.Id)
+                .FirstOrDefaultAsync(cancellationToken) ?? target;
+            if (await RequiresDataOnlyAsync(persisted, cancellationToken) && !await SupportsDataOnlyAsync(ownerId, cancellationToken))
+            {
+                return null;
+            }
+        }
         var token = TranscodeWorkerService.NewSecret();
         var assignment = new RecordingAssignmentRecord
         {
@@ -199,6 +239,16 @@ public sealed class RecordingOwnershipService(IMongoContext context, IAppPaths p
     }
 
     private static string RoomKey(long roomId) => "recording-room-" + roomId.ToString(CultureInfo.InvariantCulture);
+
+    private async Task<bool> RequiresDataOnlyAsync(Streamer target, CancellationToken cancellationToken) =>
+        target.CaptureMode == RecordingCaptureMode.DataOnly || await context.Collection<BroadcastSession>("sessions")
+            .Find(value => value.StreamerId == target.Id && value.EndedAtUtc == null && !value.IsHidden && !value.IsTrashed
+                && value.ProjectionReady && value.CaptureMode == RecordingCaptureMode.DataOnly).AnyAsync(cancellationToken);
+
+    private Task<bool> SupportsDataOnlyAsync(string workerId, CancellationToken cancellationToken) =>
+        context.Collection<TranscodeWorker>("transcodeWorkers")
+            .Find(value => value.Id == workerId && value.Capabilities.RecordingVersion >= RecordingAssignment.DATA_ONLY_WORKER_VERSION)
+            .AnyAsync(cancellationToken);
     private static bool IsReady(TranscodeWorker worker) => worker.AppliedConfigurationRevision == worker.ConfigurationRevision
         && !string.IsNullOrWhiteSpace(worker.Configuration.TempDirectory)
         && worker.Telemetry.FreeBytes >= worker.Configuration.MinimumFreeBytes

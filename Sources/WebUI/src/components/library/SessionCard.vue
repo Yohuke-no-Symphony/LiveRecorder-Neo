@@ -17,14 +17,14 @@
             </template>
           </v-img>
           <div class="cover-top">
-            <v-chip v-if="session.state.toLowerCase() === 'recording'" color="error" variant="flat" size="x-small"
+            <v-chip v-if="isRecording" color="error" variant="flat" size="x-small"
                     prepend-icon="mdi-record">{{ t('components.status.recording') }}
             </v-chip>
           </div>
           <v-chip v-if="pickMode && selected" class="session-current" color="primary" variant="flat" size="x-small"
                   prepend-icon="mdi-check">{{ t('components.library.currentSession') }}
           </v-chip>
-          <v-chip v-if="session.isPermanent" class="permanent-badge" color="primary" variant="flat" size="x-small"
+          <v-chip v-if="recordingSession?.isPermanent" class="permanent-badge" color="primary" variant="flat" size="x-small"
                   prepend-icon="mdi-shield-check-outline">{{ t('shell.retention.permanent') }}
           </v-chip>
           <span class="duration mono">{{ duration }}</span>
@@ -40,7 +40,10 @@
                     :aria-label="t('components.library.hasDanmu')"/>
           </div>
           <div v-if="streamerName" class="text-caption muted">{{ formatDate(session.startedAtUtc) }}</div>
-          <SessionExpiry :session="session"/>
+          <SessionExpiry v-if="recordingSession" :session="recordingSession"/>
+          <div v-else-if="'mediaState' in session && session.mediaState !== 'Available'" class="text-caption muted">
+            {{ t(`archives.media.${session.mediaState}`) }}
+          </div>
         </div>
       </component>
     </router-link>
@@ -59,15 +62,17 @@
 import {useI18n} from 'vue-i18n'
 import {computed} from 'vue'
 import {MediaAPI} from '@/apis/MediaAPI'
+import {LiveArchiveAPI} from '@/apis/LiveArchiveAPI'
 import {useRetryableImage} from '@/composables/useRetryableImage'
 import type {BroadcastSession} from '@/models/media'
+import type {LiveArchiveSession} from '@/models/liveArchive'
 import {formatDate, formatDuration} from '@/utilities/format'
 import SessionExpiry from './SessionExpiry.vue'
 
 const {t} = useI18n()
 
 const props = defineProps<{
-  session: BroadcastSession;
+  session: BroadcastSession | LiveArchiveSession;
   streamerName?: string;
   allowActions?: boolean;
   selectionMode?: boolean;
@@ -76,9 +81,16 @@ const props = defineProps<{
   canSelect?: boolean;
   disabled?: boolean
 }>()
-const {imageSource, retry, loaded} = useRetryableImage(() => MediaAPI.cover(props.session.id))
+const {imageSource, retry, loaded} = useRetryableImage(() => 'archiveState' in props.session
+  ? LiveArchiveAPI.cover(props.session.id) : MediaAPI.cover(props.session.id))
 const emit = defineEmits<{ actions: [event: MouseEvent | KeyboardEvent]; toggle: []; pick: [] }>()
-const duration = computed(() => formatDuration(Math.max(0, new Date(props.session.endedAtUtc ?? props.session.lastMediaAtUtc).getTime() - new Date(props.session.startedAtUtc).getTime())))
+const recordingSession = computed(() => 'lastMediaAtUtc' in props.session ? props.session : undefined)
+const isRecording = computed(() => recordingSession.value ? recordingSession.value.state.toLowerCase() === 'recording' : !props.session.endedAtUtc)
+const duration = computed(() => {
+  const session = props.session
+  return formatDuration('durationMs' in session ? session.durationMs : Math.max(0,
+    new Date(session.endedAtUtc ?? session.lastMediaAtUtc).getTime() - new Date(session.startedAtUtc).getTime()))
+})
 
 function onClick(event: MouseEvent, navigate: (event?: MouseEvent) => unknown): void {
   if (props.disabled) {

@@ -7,28 +7,32 @@ import RelationshipCharts from '../src/components/analytics/RelationshipCharts.v
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AnalyticsView from '../src/views/AnalyticsView.vue'
 import ContentLoadError from '../src/components/common/ContentLoadError.vue'
-import SessionPickerDialog from '../src/components/library/SessionPickerDialog.vue'
+import SessionPickerLibrary from '../src/components/library/SessionPickerLibrary.vue'
 import ActivityChart from '../src/components/analytics/ActivityChart.vue'
 import AnalyticsTable from '../src/components/analytics/AnalyticsTable.vue'
 import UserRanking from '../src/components/analytics/UserRanking.vue'
-import type { Analytics, BroadcastSession, SessionDetail } from '../src/models/media'
+import type { Analytics } from '../src/models/media'
+import type { LiveArchiveSession } from '../src/models/liveArchive'
 import { formatMoney } from '../src/utilities/format'
 import { i18n } from '../src/plugins/i18n'
+import { useAuthStore } from '../src/stores/auth'
 
 const { sessions, streamers, analytics, sessionDetail, timeline } = vi.hoisted(() => ({ sessions: vi.fn(), streamers: vi.fn(), analytics: vi.fn(), sessionDetail: vi.fn(), timeline: vi.fn() }))
-vi.mock('../src/apis/MediaAPI', () => ({ MediaAPI: { sessions, streamers, analytics, session: sessionDetail, timeline } }))
+vi.mock('../src/apis/MediaAPI', () => ({ MediaAPI: { sessions, streamers, analytics, session: sessionDetail, timeline, avatar: (id: string) => `/api/streamers/${id}/avatar` } }))
+vi.mock('../src/apis/LiveArchiveAPI', () => ({ LiveArchiveAPI: { sessions, streamers, session: sessionDetail, timeline, cover: (id: string) => `/api/live-archives/${id}/cover` } }))
 const { aiStatus } = vi.hoisted(() => ({ aiStatus: vi.fn() }))
 vi.mock('../src/apis/AiAnalysisAPI', () => ({ AiAnalysisAPI: { liveMarkerStatus: aiStatus } }))
 const card = defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) })
 const table = defineComponent({ setup: (_, { slots }) => () => h('table', slots.default?.()) })
 const select = defineComponent({ props: ['modelValue', 'items', 'label'], emits: ['update:modelValue'], setup: (props, { emit }) => () => h('select', { value: props.modelValue, 'aria-label': props.label, onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLSelectElement).value) }, props.items.map((item: { value: string; title: string }) => h('option', { value: item.value }, item.title))) })
 const button = defineComponent({ emits: ['click'], setup: (_, { slots, emit }) => () => h('button', { onClick: () => emit('click') }, slots.default?.()) })
-const stubs = { SessionPickerDialog: true, AnalyticsRangeOverview: true, AnalyticsContributions: true, VCombobox: true, EChartSurface: true, AiLiveMarkerActions: true, AiLiveMarkerDetailsDialog: true, VCard: card, VTable: table, VSelect: select, VAlert: card, VProgressLinear: true, VMenu: true, VTooltip: true, VBtn: button, VBtnToggle: card, VDivider: true, VListItem: true, VProgressCircular: true, VIcon: true, VDialog: true, VTextField: true }
+const stubs = { SessionPickerLibrary: true, AnalyticsRangeOverview: true, AnalyticsContributions: true, VCombobox: true, EChartSurface: true, AiLiveMarkerActions: true, AiLiveMarkerDetailsDialog: true, VCard: card, VTable: table, VSelect: select, VAlert: card, VProgressLinear: true, VMenu: true, VTooltip: true, VBtn: button, VBtnToggle: card, VDivider: true, VListItem: true, VProgressCircular: true, VIcon: true, VDialog: card, VTextField: true, VCardText: card, VAvatar: card, VImg: true, VChip: true }
 const mounted: VueWrapper[] = []
 
-function source(id = 's1'): BroadcastSession
+function source(id = 's1'): LiveArchiveSession
 {
-  return { id, streamerId: 'streamer1', roomId: 1, title: `测试直播 ${id}`, coverUrl: '', createdAtUtc: '2026-11-12T00:00:00Z', startedAtUtc: '2026-11-12T00:00:00Z', endedAtUtc: '2026-11-12T00:01:00Z', lastMediaAtUtc: '2026-11-12T00:01:00Z', state: 'Completed', hasDanmu: true, totalBytes: 1024, isTrashed: false, isPermanent: false, mediaRevision: 1 }
+  return { id, streamerId: 'streamer1', roomId: 1, title: `测试直播 ${id}`, startedAtUtc: '2026-11-12T00:00:00Z',
+    endedAtUtc: '2026-11-12T00:01:00Z', hasDanmu: true, mediaState: 'Purged', archiveState: 'Available', durationMs: 65000, analysisDurationMs: 60000 }
 }
 function user(id: string, name: string)
 {
@@ -58,14 +62,15 @@ function deferred<T>()
   const promise = new Promise<T>((accept, fail) => { resolve = accept; reject = fail })
   return { promise, resolve, reject }
 }
-async function mountView(path = '/analytics')
+async function mountView(path = '/analytics', renderPicker = false)
 {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/analytics', component: { render: () => null } }, { path: '/sessions/:id', component: { render: () => null } }] })
   await router.push(path)
-  const wrapper = mount(AnalyticsView, { global: { plugins: [createPinia(), router, i18n], stubs } })
+  const pinia = createPinia()
+  const wrapper = mount(AnalyticsView, { global: { plugins: [pinia, router, i18n], stubs: { ...stubs, SessionPickerLibrary: !renderPicker } } })
   mounted.push(wrapper)
   await flushPromises()
-  return { wrapper, router }
+  return { wrapper, router, auth: useAuthStore(pinia) }
 }
 beforeEach(() =>
 {
@@ -76,7 +81,7 @@ beforeEach(() =>
   streamers.mockResolvedValue([])
   analytics.mockResolvedValue(report())
   timeline.mockResolvedValue({ durationMs: 60000, bucketWidthMs: 60000, revision: 'test', heat: [], markers: [] })
-  sessionDetail.mockImplementation(async (id: string) => ({ session: source(id), durationMs: 60000, segments: [], gaps: [] }))
+  sessionDetail.mockImplementation(async (id: string) => source(id))
 })
 afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); vi.useRealTimers(); vi.restoreAllMocks(); i18n.global.locale.value = 'zh-CN' })
 
@@ -84,9 +89,9 @@ describe('分析流水与分类', () =>
 {
   it('查找场次与读取报表期间保持加载反馈，场次详情较慢时先展示已到达的统计', async () =>
   {
-    const lookup = deferred<BroadcastSession[]>()
+    const lookup = deferred<LiveArchiveSession[]>()
     const metrics = deferred<Analytics>()
-    const detail = deferred<SessionDetail>()
+    const detail = deferred<LiveArchiveSession>()
     sessions.mockReturnValueOnce(lookup.promise)
     analytics.mockReturnValueOnce(metrics.promise)
     sessionDetail.mockReturnValueOnce(detail.promise)
@@ -109,7 +114,7 @@ describe('分析流水与分类', () =>
     expect(wrapper.get('[data-stat="danmuCount"] .stat-value').text()).toBe('2')
     expect(wrapper.find('.analytics-range-toolbar[inert]').exists()).toBe(true)
     expect(wrapper.find('#analytics-relationships .timeline-placeholder').exists()).toBe(true)
-    detail.resolve({ session: source(), durationMs: 60000, segments: [], gaps: [] })
+    detail.resolve(source())
     await flushPromises()
     expect(wrapper.find('.analytics-range-toolbar:not([inert])').exists()).toBe(true)
     expect(wrapper.find('.analytics-loading').exists()).toBe(false)
@@ -310,9 +315,10 @@ describe('指定录播分析导航', () =>
     expect(analytics).toHaveBeenCalledTimes(1)
     expect(analytics).toHaveBeenCalledWith('older-session')
     expect(sessionDetail).toHaveBeenCalledWith('older-session')
-    expect(wrapper.findComponent(SessionPickerDialog).props('selectedId')).toBe('older-session')
     expect(wrapper.get('.session-selector').text()).toContain('测试直播 older-session')
     expect(sessions).not.toHaveBeenCalled()
+    await wrapper.get('.session-selector').trigger('click')
+    expect(wrapper.getComponent(SessionPickerLibrary).props('selectedId')).toBe('older-session')
   })
 
   it('切换与浏览器返回时同步query，过期请求的失败不会覆盖新录播', async () =>
@@ -332,17 +338,42 @@ describe('指定录播分析导航', () =>
     await flushPromises()
     expect(wrapper.get('.analytics-stats .stat-value').text()).toContain('333.00')
     await wrapper.get('.session-selector').trigger('click')
-    expect(wrapper.findComponent(SessionPickerDialog).props('modelValue')).toBe(true)
-    wrapper.findComponent(SessionPickerDialog).vm.$emit('select', 's1')
+    wrapper.getComponent(SessionPickerLibrary).vm.$emit('pick', 's1')
     await flushPromises()
     expect(router.currentRoute.value.query.sessionId).toBe('s1')
-    expect(wrapper.findComponent(SessionPickerDialog).props('modelValue')).toBe(false)
+    expect(wrapper.findComponent(SessionPickerLibrary).exists()).toBe(false)
+  })
+
+  it('在主播层级中用档案封面选择场次，并将详细分析放在导出右侧', async () =>
+  {
+    streamers.mockResolvedValue([{ id: 'streamer1', roomId: 1, uid: 1, name: '测试主播', avatarUrl: '' }])
+    sessions.mockResolvedValue([{ ...source('archived'), mediaState: 'None' }, { ...source('missing'), archiveState: 'Missing' }])
+    const { wrapper, router, auth } = await mountView('/analytics?sessionId=s1', true)
+    auth.user = { id: 'admin', email: '', displayName: '', role: 'Admin', status: 'Active', permissions: [] }
+    await nextTick()
+    const detail = wrapper.get('button[prepend-icon="mdi-chart-box-outline"]')
+    expect(detail.text()).toBe('详细分析')
+    expect(wrapper.get('.analytics-export').element.compareDocumentPosition(detail.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    await wrapper.get('.session-selector').trigger('click')
+    await flushPromises()
+    await wrapper.get('.streamer-grid .streamer-card').trigger('click')
+    await flushPromises()
+    expect(sessions).toHaveBeenLastCalledWith({ streamerId: 'streamer1', search: undefined, before: undefined, take: 50 })
+    expect(wrapper.get('.picker-context').text()).toContain('测试主播')
+    const picker = wrapper.getComponent(SessionPickerLibrary)
+    expect(picker.get('v-img-stub[src="/api/live-archives/archived/cover"]').exists()).toBe(true)
+    expect(picker.get('button.session-link[disabled]').text()).toContain('测试直播 missing')
+    await picker.get('button.session-link:not([disabled])').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.sessionId).toBe('archived')
+    expect(wrapper.findComponent(SessionPickerLibrary).exists()).toBe(false)
   })
 
   it('媒体结束后的归档仍可查看数据，点击图表不离开分析页', async () =>
   {
     analytics.mockResolvedValue({ ...report(), buckets: [activityBucket(120000, 7)] })
-    sessionDetail.mockImplementation(async (id: string) => ({ session: source(id), durationMs: 30000, segments: [], gaps: [] }))
+    sessionDetail.mockImplementation(async (id: string) => ({ ...source(id), analysisDurationMs: 30000 }))
     const { wrapper, router } = await mountView()
     await wrapper.get('[data-metric="cumulative"]').trigger('click')
     await wrapper.get('.chart-bucket').trigger('click')
@@ -356,7 +387,7 @@ describe('指定录播分析导航', () =>
   it('没有可播放时长时仍可选择数据点查看详情', async () =>
   {
     analytics.mockResolvedValue({ ...report(), buckets: [activityBucket(60000, 7)] })
-    sessionDetail.mockImplementation(async (id: string) => ({ session: source(id), durationMs: 0, segments: [], gaps: [] }))
+    sessionDetail.mockImplementation(async (id: string) => ({ ...source(id), analysisDurationMs: 0 }))
     const { wrapper, router } = await mountView()
     await wrapper.get('.chart-bucket').trigger('click')
     await flushPromises()

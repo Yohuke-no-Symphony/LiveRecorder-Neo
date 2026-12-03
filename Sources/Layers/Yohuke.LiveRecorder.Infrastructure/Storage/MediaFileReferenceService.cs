@@ -13,13 +13,21 @@ internal sealed class MediaFileReferenceService(IMongoContext context, IAppPaths
     internal async Task<HashSet<string>> GetReferencedFilesAsync(string excludedSegmentId, string? excludedEntryId,
         CancellationToken cancellationToken)
     {
+        return await GetReferencedFilesAsync([excludedSegmentId], excludedEntryId, cancellationToken);
+    }
+
+    internal async Task<HashSet<string>> GetReferencedFilesAsync(IReadOnlyCollection<string> excludedSegmentIds, string? excludedEntryId,
+        CancellationToken cancellationToken)
+    {
         var result = new HashSet<string>(OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal);
         var sessions = await context.Collection<BroadcastSession>("sessions")
             .Find(FilterDefinition<BroadcastSession>.Empty).ToListAsync(cancellationToken);
+        var owners = sessions.ToDictionary(session => session.Id);
         var segments = await context.Collection<RecordingSegment>("segments")
-            .Find(x => x.Id != excludedSegmentId).ToListAsync(cancellationToken);
+            .Find(Builders<RecordingSegment>.Filter.Nin(segment => segment.Id, excludedSegmentIds))
+            .ToListAsync(cancellationToken);
         foreach (var path in Directory.EnumerateFiles(paths.RecordsDirectory, "场次.json",
                      new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
         {
@@ -28,8 +36,12 @@ internal sealed class MediaFileReferenceService(IMongoContext context, IAppPaths
                 continue;
             }
             var manifest = await ReadAsync<SessionManifest>(path, cancellationToken);
-            sessions.Add(manifest.Session);
-            foreach (var segment in manifest.Segments.Where(x => x.Id != excludedSegmentId))
+            owners.TryAdd(manifest.Session.Id, manifest.Session);
+            if (!KeepsMedia(owners[manifest.Session.Id]))
+            {
+                continue;
+            }
+            foreach (var segment in manifest.Segments.Where(x => !excludedSegmentIds.Contains(x.Id)))
             {
                 AddSegment(result, manifest.Session.DirectoryPath, segment);
             }
@@ -47,21 +59,37 @@ internal sealed class MediaFileReferenceService(IMongoContext context, IAppPaths
                     continue;
                 }
                 var journal = await ReadAsync<SessionTrashJournal>(path, cancellationToken);
-                sessions.Add(journal.Manifest.Session);
-                foreach (var segment in journal.Manifest.Segments.Where(x => x.Id != excludedSegmentId))
+                if (journal.Entry.Id == excludedEntryId)
+                {
+                    continue;
+                }
+                owners.TryAdd(journal.Manifest.Session.Id, journal.Manifest.Session);
+                if (journal.MediaFiles is { } mediaFiles)
+                {
+                    foreach (var file in mediaFiles.Where(file => file.RetainedInPlace))
+                    {
+                        AddPath(result, file.OriginalRelativePath);
+                    }
+                    continue;
+                }
+                foreach (var segment in journal.Manifest.Segments.Where(x => !excludedSegmentIds.Contains(x.Id)))
                 {
                     AddSegment(result, journal.Manifest.Session.DirectoryPath, segment);
                 }
             }
         }
 
-        foreach (var session in sessions)
+        foreach (var session in owners.Values)
         {
             AddPath(result, session.CoverRelativePath);
         }
         foreach (var segment in segments)
         {
-            AddSegment(result, sessions.FirstOrDefault(x => x.Id == segment.SessionId)?.DirectoryPath, segment);
+            var owner = owners.GetValueOrDefault(segment.SessionId);
+            if (owner is null || KeepsMedia(owner))
+            {
+                AddSegment(result, owner?.DirectoryPath, segment);
+            }
         }
         foreach (var journal in await SessionSegmentTrashFiles.ReadAllAsync(paths.RecordsDirectory, cancellationToken))
         {
@@ -90,7 +118,7 @@ internal sealed class MediaFileReferenceService(IMongoContext context, IAppPaths
             }
             foreach (var segment in job.SourceSegments)
             {
-                AddSegment(result, sessions.FirstOrDefault(x => x.Id == job.SessionId)?.DirectoryPath, segment);
+                AddSegment(result, owners.GetValueOrDefault(job.SessionId)?.DirectoryPath, segment);
             }
         }
         foreach (var clip in await context.Collection<Clip>("clips").Find(x => !x.IsTrashed || x.PublicationPending)
@@ -106,6 +134,9 @@ internal sealed class MediaFileReferenceService(IMongoContext context, IAppPaths
         }
         return result;
     }
+
+    private static bool KeepsMedia(BroadcastSession session) =>
+        !session.IsHidden && !session.IsTrashed && session.MediaState == SessionMediaState.Available;
 
     private void AddSegment(HashSet<string> result, string? directory, RecordingSegment segment)
     {

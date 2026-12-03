@@ -1,12 +1,14 @@
 <template>
   <header class="page-header">
-    <div class="d-flex align-center ga-4">
-      <slot name="avatar"/>
-      <div>
-        <div v-if="eyebrow" class="page-eyebrow">{{ eyebrow }}</div>
-        <h1 class="page-title">{{ title }}</h1>
+    <slot name="heading">
+      <div class="d-flex align-center ga-4">
+        <slot name="avatar"/>
+        <div>
+          <div v-if="eyebrow" class="page-eyebrow">{{ eyebrow }}</div>
+          <h1 class="page-title">{{ title }}</h1>
+        </div>
       </div>
-    </div>
+    </slot>
     <div class="page-actions">
       <slot/>
     </div>
@@ -14,7 +16,7 @@
 </template>
 
 <script setup lang="ts">
-defineProps<{ title: string; eyebrow?: string }>()
+defineProps<{ title?: string; eyebrow?: string }>()
 </script>
 
 <style scoped>

@@ -53,6 +53,7 @@ public sealed class AudienceMedalCollectionHttpTests
         await fixture.InstallAsync();
         await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
         var settings = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>("/api/settings");
+        settings!.Remove("dataCollection");
         var policy = settings!["audienceMedals"]!.AsObject();
         Assert.Equal(10, policy["requestIntervalSeconds"]!.GetValue<int>());
         Assert.True(policy["collectAfterUpload"]!.GetValue<bool>());
@@ -160,7 +161,7 @@ public sealed class AudienceMedalCollectionHttpTests
         await SeedAudienceAsync(fixture, ["42"]);
         await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(settings =>
         {
-            settings.AudienceMedals = settings.AudienceMedals with { RequestIntervalSeconds = 10.25 };
+            settings.DataCollection = settings.EffectiveDataCollection() with { RequestIntervalSeconds = 10.25 };
             return settings;
         });
 
@@ -304,7 +305,7 @@ public sealed class AudienceMedalCollectionHttpTests
         var settings = fixture.App.Services.GetRequiredService<ISettingsStore>();
         await settings.UpdateAsync(value =>
         {
-            value.AudienceMedals = value.AudienceMedals with { AccountId = account.Id };
+            value.DataCollection = value.EffectiveDataCollection() with { AccountId = account.Id };
             return value;
         });
         var collection = fixture.App.Services.GetRequiredService<AudienceMedalCollectionService>();
@@ -344,7 +345,7 @@ public sealed class AudienceMedalCollectionHttpTests
             collection.ReadCredentialsAsync(worker.Id, worker.SecretHash, job.Id, interrupted.LeaseToken, default));
         await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(value =>
         {
-            value.AudienceMedals = value.AudienceMedals with { RequestIntervalSeconds = 0.25 };
+            value.DataCollection = value.EffectiveDataCollection() with { RequestIntervalSeconds = 0.25 };
             return value;
         });
         var credentials = await collection.ReadCredentialsAsync(other.Id, other.SecretHash, job.Id, resumed.LeaseToken, default);
@@ -476,10 +477,18 @@ public sealed class AudienceMedalCollectionHttpTests
         string directoryName = "medal-queue", bool pending = false, string[]? additionalUids = null)
     {
         var now = DateTime.UtcNow.AddMinutes(-5);
+        var streamers = fixture.Context.Collection<Streamer>("streamers");
+        var streamer = await streamers.Find(row => row.RoomId == 42).FirstOrDefaultAsync();
+        if (streamer is null)
+        {
+            streamer = new Streamer { RoomId = 42, Uid = 7, DataCollectionEnabled = true };
+            await streamers.InsertOneAsync(streamer);
+        }
         var session = new BroadcastSession
         {
             StartedAtUtc = now, EndedAtUtc = now.AddMinutes(1), LastMediaAtUtc = now.AddMinutes(1), DirectoryPath = directoryName,
-            RoomId = 42, State = "Completed", PendingMedalCollectionAtUtc = pending ? DateTime.UtcNow : null
+            StreamerId = streamer.Id, RoomId = streamer.RoomId, State = "Completed", HasDanmu = true,
+            PendingMedalCollectionAtUtc = pending ? DateTime.UtcNow : null
         };
         await WriteArchiveAsync(directoryName, uids);
         if (additionalUids is not null)

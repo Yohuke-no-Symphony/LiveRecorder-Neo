@@ -2,8 +2,8 @@ import { post, query, request, requestResponse } from './APIBase'
 import type { TaskClearPreview, TaskFilters, TaskPage, TaskQuery, TaskScope, TaskSummary } from '@/models/taskHistory'
 import type { WorkerLogPage } from '@/models/transcoding'
 
-const root = (scope: TaskScope) => scope === 'administration' ? 'admin/worker-tasks' : 'tasks'
-const target = (scope: TaskScope, task: Pick<TaskSummary, 'kind' | 'id'>) => `${root(scope)}/${encodeURIComponent(task.kind)}/${encodeURIComponent(task.id)}`
+const roots: Record<TaskScope, string> = { administration: 'admin/worker-tasks', personal: 'tasks', collection: 'collection/tasks' }
+const target = (scope: TaskScope, task: Pick<TaskSummary, 'kind' | 'id'>) => `${roots[scope]}/${encodeURIComponent(task.kind)}/${encodeURIComponent(task.id)}`
 
 async function active(workerIds: string[], signal?: AbortSignal): Promise<Record<string, TaskSummary[]>>
 {
@@ -19,12 +19,12 @@ async function active(workerIds: string[], signal?: AbortSignal): Promise<Record
 
 export const TaskHistoryAPI = {
   active,
-  list: (scope: TaskScope, filters: TaskQuery, signal?: AbortSignal) => request<TaskPage>(`${root(scope)}${query({ ...filters })}`, { signal }),
+  list: (scope: TaskScope, filters: TaskQuery, signal?: AbortSignal) => request<TaskPage>(`${roots[scope]}${query({ ...filters })}`, { signal }),
   detail: (scope: TaskScope, task: Pick<TaskSummary, 'kind' | 'id'>, signal?: AbortSignal) => request<TaskSummary>(target(scope, task), { signal }),
   logs: (scope: TaskScope, task: Pick<TaskSummary, 'kind' | 'id' | 'attempt'>, stage: string, after?: number, signal?: AbortSignal) => request<WorkerLogPage>(`${target(scope, task)}/logs${query({ stage, attempt: task.attempt, after, take: 200 })}`, { signal }),
   filters: (signal?: AbortSignal) => request<TaskFilters>('admin/worker-tasks/filters', { signal }),
-  previewClear: (scope: TaskScope, filters: TaskQuery, signal?: AbortSignal) => request<TaskClearPreview>(`${root(scope)}/clear-completed/preview${query({ ...filters, cursor: undefined })}`, { signal }),
-  clearCompleted: (scope: TaskScope, filter: TaskQuery, completedBeforeUtc: string) => post<{ removed: number }>(`${root(scope)}/clear-completed`, { filter: { ...filter, cursor: undefined }, completedBeforeUtc }),
+  previewClear: (scope: TaskScope, filters: TaskQuery, signal?: AbortSignal) => request<TaskClearPreview>(`${roots[scope]}/clear-completed/preview${query({ ...filters, cursor: undefined })}`, { signal }),
+  clearCompleted: (scope: TaskScope, filter: TaskQuery, completedBeforeUtc: string) => post<{ removed: number }>(`${roots[scope]}/clear-completed`, { filter: { ...filter, cursor: undefined }, completedBeforeUtc }),
   interruptRecording: (id: string, lastReportedAtUtc: string) => post<void>(`admin/worker-tasks/recording/${encodeURIComponent(id)}/interrupt`, { lastReportedAtUtc }),
   async abandonRecordingUpload(id: string): Promise<void>
   {

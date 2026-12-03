@@ -32,6 +32,7 @@ import { i18n } from '../src/plugins/i18n'
 import { useAuthStore } from '../src/stores/auth'
 
 const api = vi.hoisted(() => ({ rooms: vi.fn(), create: vi.fn(), get: vi.fn(), combinations: vi.fn(), lookup: vi.fn(),
+  sessionScope: vi.fn(), sources: vi.fn(),
   history: vi.fn(), historyFilterOptions: vi.fn(), remove: vi.fn(), rankings: vi.fn(), presets: vi.fn(), savePreset: vi.fn(), removePreset: vi.fn() }))
 vi.mock('../src/apis/OperationsAnalyticsAPI', () => ({ OperationsAnalyticsAPI: api }))
 
@@ -102,7 +103,8 @@ const viewStubs = {
   VDateInput: dateInput, VListItem: roomAction, VBtn: button, VCard: container, VAlert: container,
   VSkeletonLoader: true, VProgressLinear: true, VProgressCircular: true, VIcon: true, VDivider: true, VChip: container,
   VCheckboxBtn: true, VFooter: true, VTabs: container, VTab: button,
-  UserAvatar: true, ConfirmDialog: true, OperationsMedalInsights: true,
+  UserAvatar: true, ConfirmDialog: true, OperationsMedalInsights: true, OperationsGuardInsights: true,
+  OperationsReportSources: true, DataAnalysisNavigation: true,
 }
 const stageStubs = { ...viewStubs, VProgressCircular: true, VTooltip: { template: '<slot name="activator" :props="{}" />' } }
 
@@ -145,6 +147,11 @@ function deferred<T>()
 beforeEach(() =>
 {
   vi.resetAllMocks()
+  setActivePinia(createPinia())
+  useAuthStore().user = { id: 'report-owner', email: '', displayName: '运营', role: 'User', status: 'Active', permissions: [
+    PERMISSIONS.viewRecordings, PERMISSIONS.viewLiveArchives, PERMISSIONS.viewAnalytics, PERMISSIONS.viewOperationsAnalytics,
+    PERMISSIONS.viewArchiveSnapshots, PERMISSIONS.viewArchiveSnapshotAudience,
+  ] }
   i18n.global.locale.value = 'zh-CN'
   api.history.mockResolvedValue(noHistory)
   api.historyFilterOptions.mockResolvedValue({ items: [], page: 1, hasMore: false })
@@ -160,6 +167,23 @@ afterEach(() =>
 
 describe('运营分析报表', () =>
 {
+  it('从单场复盘进入时读取服务端运营日期范围并预填生成弹窗', async () =>
+  {
+    const initialQuery = { roomIds: ['2'], startDate: '2026-11-28', endDate: '2026-11-29' }
+    api.sessionScope.mockResolvedValue(initialQuery)
+    api.rooms.mockResolvedValue({ rooms: [{ id: '2', name: '主播', avatarUrl: '', streamerId: 'streamer' }], timeZone: 'Asia/Shanghai',
+      defaultStartDate: '2026-11-01', defaultEndDate: '2026-11-30' })
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/operations-analytics', component: container }] })
+    await router.push('/operations-analytics?sessionId=ended-session')
+    const wrapper = mount(OperationsAnalyticsView, { global: { plugins: [i18n, router], stubs: { ...viewStubs, OperationsHistoryList: true } } })
+    mounted.push(wrapper)
+    await flushPromises()
+    expect(api.sessionScope).toHaveBeenCalledWith('ended-session', expect.any(AbortSignal))
+    expect(wrapper.getComponent({ name: 'OperationsGenerationDialog' }).props()).toMatchObject({ modelValue: true, initialQuery, reportType: 'room' })
+    expect(wrapper.text()).toContain('运营报表包含该范围内所有已结束场次')
+    expect(api.create).not.toHaveBeenCalled()
+  })
+
   it('在进度弹窗展示节点和耗时，已完成的归档覆盖卡只展示结果', async () =>
   {
     const running = status('running', 'Running')
@@ -281,7 +305,7 @@ describe('运营分析报表', () =>
     await flushPromises()
     expect(router.currentRoute.value.query.report).toBe('previous')
     expect(wrapper.findAll('.operations-section').map(item => item.attributes('id'))).toEqual([
-      'operations-overview', 'operations-audience', 'operations-medals', 'operations-value-flow', 'operations-users',
+      'operations-overview', 'operations-audience', 'operations-medals', 'operations-guards', 'operations-value-flow', 'operations-users', 'operations-sources',
     ])
     expect(wrapper.get('[data-report-state]').text()).toContain('重新生成')
     await wrapper.findAll('.page-actions button').find(item => item.text() === '重新生成报表')!.trigger('click')
@@ -500,8 +524,11 @@ describe('运营分析报表', () =>
     }) })
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/operations-analytics', component: container }] })
     await router.push(`/operations-analytics?report=${loaded.reportId}`)
+    const testUser = useAuthStore().user
+    const pinia = createPinia()
+    useAuthStore(pinia).user = testUser
     const wrapper = mount(OperationsAnalyticsView, { attachTo: document.body, global: {
-      plugins: [i18n, router, createVuetify({ components: { VBtn, VCheckboxBtn, VTab, VTabs } }), createPinia()],
+      plugins: [i18n, router, createVuetify({ components: { VBtn, VCheckboxBtn, VTab, VTabs } }), pinia],
       stubs: { ...viewStubs, VBtn: false, VFooter: footer,
         VTextField: textField, VCardText: container,
         OperationsReportOverview: true, OperationsAudience: true, OperationsValueFlow: true, OperationsUserRankings: rankings,
@@ -550,6 +577,8 @@ describe('运营分析报表', () =>
     expect(api.lookup).toHaveBeenCalledTimes(3)
     await wrapper.get('.operations-lookup-result').findAll('button').find(item => item.text() === '生成单用户分析')!.trigger('click')
     await flushPromises()
+    expect(wrapper.getComponent({ name: 'OperationsUserLookup' }).emitted('generate')).toBeTruthy()
+    expect(wrapper.getComponent({ name: 'OperationsGenerationDialog' }).props('modelValue')).toBe(true)
     const form = wrapper.get('[role="dialog"]')
     expect(form.get<HTMLInputElement>('input[aria-label="B 站 UID"]').element.value).toBe(uid)
     expect(form.findAll('input[data-calendar-input]').map(field => (field.element as HTMLInputElement).value)).toEqual([scope.startDate, scope.endDate])

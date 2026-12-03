@@ -12,14 +12,14 @@ import {computed} from 'vue'
 import {useAuthStore} from '@/stores/auth'
 import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 
-const props = defineProps<{finished?: boolean; loading?: boolean}>()
+const props = defineProps<{finished?: boolean; loading?: boolean; hasArchive?: boolean}>()
 const auth = useAuthStore()
 const actions = computed(() => [
   'copy',
   ...(auth.canViewAnalytics ? ['analytics'] : []),
   ...(auth.canConfigureRecordings ? ['configure'] : []),
   ...(auth.canManageRecordings ? ['retention'] : []),
-  ...(auth.canDownloadRecordings ? ['download'] : []),
+  ...(auth.canDownloadRecordings || (props.hasArchive || props.loading) && auth.canDownloadLiveArchives ? ['download'] : []),
   ...(auth.canCreateClips ? ['clip'] : []),
   ...(auth.canManageRecordings && (props.finished || props.loading) ? ['more'] : []),
 ])

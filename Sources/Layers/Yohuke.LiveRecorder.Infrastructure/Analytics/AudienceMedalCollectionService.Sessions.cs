@@ -1,6 +1,7 @@
 using MongoDB.Bson;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Library;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 
@@ -12,15 +13,62 @@ public sealed partial class AudienceMedalCollectionService
 
     private static string SessionJobId(string sessionId) => "session-" + sessionId;
 
+    internal async Task<AudienceMedalJob?> ReadStreamerStatusAsync(string streamerId, CancellationToken ct)
+    {
+        var sessions = await Sessions.Find(row => row.StreamerId == streamerId && row.State == "Completed" &&
+            !row.IsHidden && !row.IsTrashed && row.HasDanmu).SortByDescending(row => row.EndedAtUtc)
+            .Limit(32).Project(row => row.Id).ToListAsync(ct);
+        return await Jobs.Find(row => row.SessionId != null && sessions.Contains(row.SessionId))
+            .SortByDescending(row => row.CreatedAtUtc).FirstOrDefaultAsync(ct);
+    }
+
+    internal async Task<(AudienceMedalJob? Job, bool Queued)> QueueStreamerUnderLockAsync(string streamerId,
+        PlatformCollectionSettings policy, DateTime? refreshStartedAt, CancellationToken ct, string? ownerId)
+    {
+        var session = await Sessions.Find(SessionArchiveService.Captured & Builders<BroadcastSession>.Filter.Where(row =>
+                row.StreamerId == streamerId && row.State == "Completed" && row.EndedAtUtc != null &&
+                row.HasDanmu && row.ArchiveState != SessionArchiveState.Missing))
+            .SortByDescending(row => row.EndedAtUtc).ThenByDescending(row => row.Id).FirstOrDefaultAsync(ct);
+        if (session is null)
+        {
+            return (null, false);
+        }
+        var filter = Builders<AudienceMedalJob>.Filter;
+        var pending = filter.In(job => job.State, Active);
+        if (refreshStartedAt is { } since)
+        {
+            pending |= filter.Where(job => job.State == "Completed" && job.FinishedAtUtc >= since);
+        }
+        var existing = await Jobs.Find(filter.Eq(job => job.SessionId, session.Id) & pending).FirstOrDefaultAsync(ct);
+        if (existing is not null)
+        {
+            return (existing, false);
+        }
+        var queued = await CreateAsync("Session", null, ownerId, null, ct, session: session, refreshSession: true, policy: policy);
+        return (queued, true);
+    }
+
     private async Task QueuePendingSessionsAsync(CancellationToken ct)
     {
+        var policy = (await settings.GetAsync(ct)).EffectiveDataCollection();
+        if (!policy.MedalsEnabled || !policy.CollectMedalsAfterUpload)
+        {
+            return;
+        }
         var pending = await Sessions.Find(PendingSessions).SortBy(row => row.PendingMedalCollectionAtUtc).Limit(32)
             .Project<BroadcastSession>(Builders<BroadcastSession>.Projection.Include(row => row.Id)
-                .Include(row => row.Title).Include(row => row.PendingMedalCollectionAtUtc)).ToListAsync(ct);
+                .Include(row => row.StreamerId).Include(row => row.Title).Include(row => row.PendingMedalCollectionAtUtc)).ToListAsync(ct);
+        if (pending.Count == 0)
+        {
+            return;
+        }
+        await using var guard = await CommandLockAsync(ct);
         foreach (var session in pending)
         {
             var jobId = SessionJobId(session.Id);
-            if (!await Jobs.Find(job => job.Id == jobId).AnyAsync(ct))
+            if (await StreamerAllowsCollectionAsync(session.StreamerId, ct) &&
+                !await Jobs.Find(job => job.Id == jobId || job.SessionId == session.Id &&
+                    (Active.Contains(job.State) || job.State == "Completed" && job.CreatedAtUtc >= session.PendingMedalCollectionAtUtc)).AnyAsync(ct))
             {
                 await CreateAsync("Session", null, null, null, ct, session: session);
             }
@@ -28,6 +76,9 @@ public sealed partial class AudienceMedalCollectionService
                 Builders<BroadcastSession>.Update.Unset(row => row.PendingMedalCollectionAtUtc), cancellationToken: ct);
         }
     }
+
+    private Task<bool> StreamerAllowsCollectionAsync(string streamerId, CancellationToken ct) =>
+        context.Collection<Streamer>("streamers").Find(row => row.Id == streamerId && row.DataCollectionEnabled == true).AnyAsync(ct);
 
     private async Task PrepareSessionAsync(AudienceMedalJob job, CancellationToken ct)
     {

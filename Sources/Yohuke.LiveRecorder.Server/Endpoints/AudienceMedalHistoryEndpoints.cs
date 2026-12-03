@@ -10,7 +10,8 @@ public static class AudienceMedalHistoryEndpoints
     public static void MapAudienceMedalHistoryEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/operations-analytics/audience/{uid}/medals")
-            .RequireAuthorization(UserPermissionNames.VIEW_RECORDINGS, UserPermissionNames.VIEW_OPERATIONS_ANALYTICS);
+            .RequireAuthorization(UserPermissionNames.VIEW_OPERATIONS_ANALYTICS, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS,
+                UserPermissionNames.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE);
         group.AddEndpointFilter(async (context, next) =>
         {
             context.HttpContext.Response.Headers.CacheControl = "private, no-store";

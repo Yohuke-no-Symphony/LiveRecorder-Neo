@@ -4,6 +4,7 @@ using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 using Yohuke.LiveRecorder.Infrastructure.Recording;
+using Yohuke.LiveRecorder.Recording.Contracts;
 using Xunit;
 
 namespace Yohuke.LiveRecorder.Recording.Tests;
@@ -11,6 +12,60 @@ namespace Yohuke.LiveRecorder.Recording.Tests;
 /// <summary>验证持续拉流期间的下播检测、场次状态和采集任务生命周期。</summary>
 public sealed class RecordingLiveStateTests
 {
+    /// <summary>仅数据房间在没有媒体分段时保存事件、封口并保留独立长度。</summary>
+    [RecordingFact]
+    public async Task DataOnlyRoomArchivesEventsAndCompletesWithoutOpeningMedia()
+    {
+        await using var fixture = await RecordingFixture.CreateAsync();
+        var settings = await fixture.Settings.GetAsync();
+        settings.SessionGraceMinutes = 0;
+        settings.RecordDanmu = false;
+        await fixture.Settings.SaveAsync(settings);
+        var (target, room) = await fixture.AddRoomAsync(100);
+        await fixture.Context.Collection<Streamer>("streamers").UpdateOneAsync(value => value.Id == target.Id,
+            Builders<Streamer>.Update.Set(value => value.CaptureMode, RecordingCaptureMode.DataOnly));
+        await fixture.StartSupervisorAsync();
+        await RecordingFixture.WaitUntilAsync(async () => room.ActiveSubscriptions == 1 && (await fixture.SessionsAsync()).Count == 1,
+            "event-only capture starts");
+
+        room.IsLive = false;
+        await WaitForStateAsync(fixture, room, "Completed");
+
+        var session = Assert.Single(await fixture.SessionsAsync());
+        Assert.Equal(RecordingCaptureMode.DataOnly, session.CaptureMode);
+        Assert.Equal(SessionMediaState.None, session.MediaState);
+        Assert.Equal(SessionArchiveState.Available, session.ArchiveState);
+        Assert.True(session.ArchiveDurationMs > 0);
+        Assert.Equal(session.ArchiveDurationMs, session.ArchiveAnalysisDurationMs);
+        Assert.Equal(0, room.Connections);
+        Assert.Empty(await fixture.SegmentsAsync());
+        var archive = MediaPaths.Resolve(fixture.StoragePath, Path.Combine(Assert.Single(session.EventSources).DirectoryPath, "弹幕", "事件.jsonl"));
+        Assert.Contains("弹幕", await File.ReadAllTextAsync(archive));
+    }
+
+    /// <summary>禁用房间后，已经停止采集的仅数据场次可以在直播仍在线时完成。</summary>
+    [RecordingFact]
+    public async Task DisabledDataOnlyRoomCompletesAfterEventCaptureDrains()
+    {
+        await using var fixture = await RecordingFixture.CreateAsync();
+        var (target, room) = await fixture.AddRoomAsync(100);
+        await fixture.Context.Collection<Streamer>("streamers").UpdateOneAsync(value => value.Id == target.Id,
+            Builders<Streamer>.Update.Set(value => value.CaptureMode, RecordingCaptureMode.DataOnly));
+        await fixture.StartSupervisorAsync();
+        await RecordingFixture.WaitUntilAsync(async () => room.ActiveSubscriptions == 1 && (await fixture.SessionsAsync()).Count == 1,
+            "event-only capture starts");
+
+        await fixture.Context.Collection<Streamer>("streamers").UpdateOneAsync(value => value.Id == target.Id,
+            Builders<Streamer>.Update.Set(value => value.Enabled, false));
+        await WaitForStateAsync(fixture, room, "Completed");
+
+        var session = Assert.Single(await fixture.SessionsAsync());
+        Assert.True(room.IsLive);
+        Assert.Equal(RecordingSessionEndReason.MonitoringStopped, session.Lifecycle!.EndReason);
+        Assert.Equal(SessionArchiveState.Available, session.ArchiveState);
+        Assert.Empty(await fixture.SegmentsAsync());
+    }
+
     /// <summary>下播时主动关闭尚未断开的媒体和弹幕连接，并在宽限期同步等待状态。</summary>
     [RecordingFact]
     public async Task OfflineRoomStopsOpenStreamAndPersistsWaitingStateDuringGrace()

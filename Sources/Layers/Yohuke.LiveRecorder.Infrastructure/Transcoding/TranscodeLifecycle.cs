@@ -73,7 +73,8 @@ public sealed class TranscodeLifecycle(IMongoContext context, IAppPaths paths)
                 continue;
             }
             retained = true;
-            active |= !session.IsTrashed && !trash.Any(x => x.EntityId == session.Id || x.EntityId == segment.Id);
+            active |= !session.IsTrashed && session.MediaState == SessionMediaState.Available &&
+                !trash.Any(x => x.EntityId == session.Id || x.EntityId == segment.Id);
         }
         var jobs = context.Collection<TranscodeJob>("transcodeJobs");
         await jobs.UpdateManyAsync(x => x.AssetId == asset.Id && x.SourceVersion != asset.SourceVersion

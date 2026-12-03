@@ -22,7 +22,8 @@ public sealed class SignalRStatusPublisher(IHubContext<StatusHub> hub, StatusCon
                 connections.Remove(connection.Id);
                 continue;
             }
-            if (ownerId is null && user.Role != "Admin" && !user.Permissions.Contains(PermissionIds.VIEW_RECORDINGS))
+            var requiredPermission = kind == "archive" ? PermissionIds.VIEW_LIVE_ARCHIVES : PermissionIds.VIEW_RECORDINGS;
+            if (ownerId is null && user.Role != "Admin" && !user.Permissions.Contains(requiredPermission))
             {
                 continue;
             }

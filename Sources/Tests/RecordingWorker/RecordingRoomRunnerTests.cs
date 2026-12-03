@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Yohuke.LiveRecorder.Recording.Contracts;
 using Yohuke.LiveRecorder.Recording.Worker.Capture;
 using Yohuke.LiveRecorder.Recording.Tests;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
@@ -9,6 +10,52 @@ namespace Yohuke.LiveRecorder.Recording.Worker.Tests;
 /// <summary>Verifies persistent capture lifetime independently of the coordinator transport.</summary>
 public sealed class RecordingRoomRunnerTests
 {
+    /// <summary>Captures events without resolving video and retains the mode through an assignment revision.</summary>
+    [Fact]
+    public async Task DataOnlyCapturePinsItsModeUntilTheBroadcastEnds()
+    {
+        using var fixture = new RecordingWorkerFixture();
+        using var spool = fixture.Spool();
+        var assignment = fixture.Assignment with
+        {
+            CaptureMode = RecordingCaptureMode.DataOnly, RecordDanmu = false, RecordingTimeoutMinutes = 1
+        };
+        spool.SaveAssignment(assignment, fixture.DirectoryPath);
+        var clock = new ManualRecordingTimeProvider();
+        var source = new RecordingTestCaptureSource();
+        var recorder = new RecordingTestRecorder();
+        using var cancellation = new CancellationTokenSource();
+        using var runner = new RecordingRoomRunner(assignment, spool, source, _ => recorder,
+            () => fixture.Configuration, clock, _ => { }, cancellation.Token);
+        runner.Start();
+        try
+        {
+            await source.EventsStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await source.EmitAsync("LIVE", clock.GetUtcNow().UtcDateTime);
+            await WaitAsync(() => spool.Sessions().Single().State.Events?.ThroughSequence == 1);
+            var sessionId = Assert.Single(spool.Sessions()).State.Descriptor.SessionId;
+            runner.Update(assignment with { CaptureMode = RecordingCaptureMode.Video, ConfigurationRevision = 2 });
+            await source.EventsStopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var queries = source.Queries;
+            clock.Advance(TimeSpan.FromMinutes(2));
+            await WaitAsync(() => source.Queries > queries);
+
+            var active = Assert.Single(spool.Sessions());
+            Assert.Equal(sessionId, active.State.Descriptor.SessionId);
+            Assert.Equal(RecordingCaptureMode.DataOnly, active.State.Descriptor.CaptureMode);
+            Assert.True(active.State.Descriptor.HasDanmu);
+            Assert.False(active.State.Descriptor.IsClosed);
+            Assert.Empty(spool.Commits(active.DirectoryPath));
+            Assert.Equal(0, source.StreamResolutions);
+            Assert.False(recorder.Started.Task.IsCompleted);
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+            await runner.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     /// <summary>Shutdown stops capture and seals the current attempt while preserving the open broadcast for restart.</summary>
     [Fact]
     public async Task ShutdownPreservesOpenSessionAndOwnership()

@@ -16,8 +16,10 @@ using Yohuke.LiveRecorder.Infrastructure.Jobs;
 using Yohuke.LiveRecorder.Infrastructure.Library;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 using Yohuke.LiveRecorder.Infrastructure.Playback;
+using Yohuke.LiveRecorder.Infrastructure.Recording;
 using Yohuke.LiveRecorder.Infrastructure.Storage;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
+using Yohuke.LiveRecorder.Recording.Contracts;
 using Yohuke.LiveRecorder.Server.Bandwidth;
 using Yohuke.LiveRecorder.Server.Contracts;
 using Yohuke.LiveRecorder.Server.Localization;
@@ -33,17 +35,23 @@ public static class LibraryEndpoints
         var api = endpoints.MapGroup("/api").RequireAuthorization();
         var viewing = api.MapGroup("").RequireAuthorization(UserPermissionNames.VIEW_RECORDINGS);
         var downloading = viewing.MapGroup("").RequireAuthorization(UserPermissionNames.DOWNLOAD_RECORDINGS);
+        var archives = api.MapGroup("").RequireAuthorization(UserPermissionNames.VIEW_LIVE_ARCHIVES);
         viewing.MapGet("/streamers", async (LibraryService library, CancellationToken ct) => Results.Ok((await library.GetStreamersAsync(ct)).Select(LocalizedState.ForResponse)));
-        viewing.MapGet("/streamers/{id}/avatar", async (string id, IMongoContext context, ArtworkCache artwork, IAppPaths paths, CancellationToken ct) =>
+        api.MapGet("/streamers/{id}/avatar", async (string id, HttpContext http, IMongoContext context, ArtworkCache artwork, IAppPaths paths, CancellationToken ct) =>
         {
             var streamer = await context.Collection<Streamer>("streamers").Find(x => x.Id == id).FirstOrDefaultAsync(ct);
+            if (!CanBrowseStreamer(http.User) && streamer is not ({ IsMonitored: true } or { DataCollectionEnabled: true }))
+            {
+                return Results.NotFound();
+            }
             return await StreamerAvatarAsync(streamer, artwork, paths, ct);
-        });
+        }).RequireAuthorization(policy => policy.RequireAssertion(context =>
+            CanBrowseStreamer(context.User) || UserPermissionNames.IsGranted(context.User, UserPermissionNames.MANAGE_ARCHIVE_COLLECTION)));
         viewing.MapGet("/rooms/{roomId:long}/avatar", async (long roomId, IMongoContext context, ArtworkCache artwork, IAppPaths paths, CancellationToken ct) =>
         {
             var streamer = await context.Collection<Streamer>("streamers").Find(x => x.RoomId == roomId).FirstOrDefaultAsync(ct);
             if (streamer is { IsMonitored: false } && !await context.Collection<BroadcastSession>("sessions")
-                    .Find(s => s.StreamerId == streamer.Id && !s.IsHidden && !s.IsTrashed && s.ProjectionReady).AnyAsync(ct))
+                    .Find(LibraryService.AvailableMedia & Builders<BroadcastSession>.Filter.Where(s => s.StreamerId == streamer.Id && !s.IsHidden)).AnyAsync(ct))
             {
                 return Results.NotFound();
             }
@@ -52,7 +60,7 @@ public static class LibraryEndpoints
         viewing.MapGet("/sessions", async (string? streamerId, string? search, string? before, int? take, IMongoContext context, ISettingsStore settingsStore, CancellationToken ct) =>
         {
             var collection = context.Collection<BroadcastSession>("sessions");
-            var filter = Builders<BroadcastSession>.Filter.Where(x => !x.IsTrashed && !x.IsHidden && x.ProjectionReady);
+            var filter = LibraryService.AvailableMedia & Builders<BroadcastSession>.Filter.Where(x => !x.IsHidden);
             if (!string.IsNullOrEmpty(streamerId))
             {
                 filter &= Builders<BroadcastSession>.Filter.Eq(x => x.StreamerId, streamerId);
@@ -93,24 +101,8 @@ public static class LibraryEndpoints
             var path = MediaPaths.ResolveSegment(paths.RecordsDirectory, detail.Session.DirectoryPath, segment);
             return Download(path, Path.GetFileName(path));
         });
-        downloading.MapGet("/sessions/{id}/events/download", async (string id, bool? translationsOnly, HttpContext http,
-            LibraryService library, IAppPaths paths, ISettingsStore settingsStore, SessionEventExportService exporter, CancellationToken ct) =>
-        {
-            var detail = await library.GetAsync(id, ct);
-            var pattern = translationsOnly == true
-                ? TranslationDanmuPattern.Create(TranslationDanmuPattern.Resolve(detail.Session, await settingsStore.GetAsync(ct)))
-                : null;
-            try
-            {
-                var (content, fileName) = await exporter.ExportAsync(detail.Session, paths.RecordsDirectory, pattern, ct);
-                http.Response.Headers.CacheControl = "private, no-store";
-                return Results.File(content, "text/plain; charset=utf-8", fileName);
-            }
-            catch (RegexMatchTimeoutException)
-            {
-                throw new InfrastructureException(MessageCode.TRANSLATION_DANMU_PATTERN_TIMEOUT);
-            }
-        });
+        archives.MapGet("/sessions/{id}/events/download", SessionArchiveEndpoints.DownloadEventsAsync)
+            .RequireAuthorization(UserPermissionNames.DOWNLOAD_LIVE_ARCHIVES);
         viewing.MapGet("/sessions/{id}/cover", async (string id, SessionCoverService covers, CancellationToken ct) =>
         {
             var path = await covers.GetAsync(id, ct);
@@ -143,11 +135,15 @@ public static class LibraryEndpoints
         viewing.MapGet("/sessions/{id}/events/playback", async (string id, double offsetMs, string? kind, int? limit, LibraryService library, IAppPaths paths, SessionEventReader reader, CancellationToken ct) =>
         {
             var detail = await library.GetAsync(id, ct);
+            if (detail.Session.ArchiveState == SessionArchiveState.Purged)
+            {
+                throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
+            }
             return Results.Ok(LocalizedState.ForResponse(await reader.ReadPlaybackWindowAsync(detail, paths.RecordsDirectory, offsetMs, kind, limit ?? 500, ct)));
-        });
-        viewing.MapGet("/sessions/{id}/events", async (string id, double? fromMs, double? toMs, string? kind, long? cursor, int? limit, bool? translationsOnly, LibraryService library, IAppPaths paths, SessionEventReader reader, ISettingsStore settingsStore, CancellationToken ct) =>
+        }).RequireAuthorization(UserPermissionNames.VIEW_LIVE_ARCHIVES);
+        archives.MapGet("/sessions/{id}/events", async (string id, double? fromMs, double? toMs, string? kind, long? cursor, int? limit, bool? translationsOnly, SessionArchiveService archive, IAppPaths paths, SessionEventReader reader, ISettingsStore settingsStore, CancellationToken ct) =>
         {
-            var detail = await library.GetAsync(id, ct);
+            var detail = await archive.GetAnalysisAsync(id, ct);
             var from = fromMs ?? 0;
             var until = toMs ?? (translationsOnly == true ? detail.DurationMs : from + 60000);
             if (!double.IsFinite(from) || !double.IsFinite(until) || from < 0 || until < from)
@@ -170,31 +166,10 @@ public static class LibraryEndpoints
                 throw new InfrastructureException(MessageCode.TRANSLATION_DANMU_PATTERN_TIMEOUT);
             }
         });
-        viewing.MapGet("/sessions/{id}/analytics/contributions", async (string id, string kind, string? view, double? fromMs, double? toMs, int? cursor, int? limit, string? snapshotId, LibraryService library, IAppPaths paths, AnalyticsContributionService contributions, CancellationToken ct) =>
-        {
-            var detail = await library.GetAsync(id, ct);
-            return Results.Ok(await contributions.GetAsync(detail, paths.RecordsDirectory, kind, view ?? "events", fromMs, toMs, cursor ?? 0, limit ?? 50, snapshotId, ct));
-        }).RequireAuthorization(UserPermissionNames.VIEW_ANALYTICS);
-        viewing.MapGet("/sessions/{id}/analytics", async (string id, double? fromMs, double? toMs, LibraryService library, IAppPaths paths, AnalyticsService analytics, ISettingsStore settingsStore, CancellationToken ct) =>
-        {
-            var detail = await library.GetAsync(id, ct);
-            if (fromMs is { } from && (!double.IsFinite(from) || from < 0 || from >= detail.DurationMs)
-                || toMs is { } to && (!double.IsFinite(to) || to <= (fromMs ?? 0) || to > detail.DurationMs))
-            {
-                throw new InfrastructureException(MessageCode.LIBRARY_EVENT_RANGE_INVALID);
-            }
-            var pattern = TranslationDanmuPattern.Resolve(detail.Session, await settingsStore.GetAsync(ct));
-            try
-            {
-                var report = await analytics.GetAsync(detail.Session, paths.RecordsDirectory, detail.DurationMs, pattern, fromMs, toMs, ct);
-                report.CoverageGaps = Math.Max(report.CoverageGaps, detail.Gaps.Count(gap => gap.StartMs < (toMs ?? detail.DurationMs) && gap.EndMs > (fromMs ?? 0)));
-                return Results.Ok(report);
-            }
-            catch (RegexMatchTimeoutException)
-            {
-                throw new InfrastructureException(MessageCode.TRANSLATION_DANMU_PATTERN_TIMEOUT);
-            }
-        }).RequireAuthorization(UserPermissionNames.VIEW_ANALYTICS);
+        archives.MapGet("/sessions/{id}/analytics/contributions", SessionArchiveEndpoints.ReadContributionsAsync)
+            .RequireAuthorization(UserPermissionNames.VIEW_ANALYTICS);
+        archives.MapGet("/sessions/{id}/analytics", SessionArchiveEndpoints.ReadAnalyticsAsync)
+            .RequireAuthorization(UserPermissionNames.VIEW_ANALYTICS);
         viewing.MapMethods("/playback/{key}/{generation}/{fileName}", [HttpMethods.Get, HttpMethods.Head], async (string key, string generation, string fileName, PlaybackService playback, CancellationToken ct) =>
         {
             var asset = await playback.ResolveAssetAsync(key, generation, fileName, ct);
@@ -312,42 +287,80 @@ public static class LibraryEndpoints
             return Results.Ok(await grouping.GroupAsync(id, request.SessionIds, request.Title, request.Configuration, ct));
         });
         recordings.MapPost("/sessions/{id}/split", async (string id, SessionSplitRequest request, SessionGroupingService grouping, CancellationToken ct) => Results.Ok(new { sessions = await grouping.SplitAsync(id, request.BeforeSegmentId, ct) }));
-        admin.MapPost("/streamers", async (TargetRequest request, IMongoContext context, IBilibiliService bilibili, CancellationToken ct) =>
+        var collectionTargets = api.MapGroup("").RequireAuthorization(UserPermissionNames.MANAGE_ARCHIVE_COLLECTION);
+        collectionTargets.MapPost("/streamers", async (TargetRequest request, HttpContext http, IMongoContext context, IBilibiliService bilibili,
+            RecordingOwnershipService ownership, CancellationToken ct) =>
         {
             if (request.RoomId <= 0)
             {
                 throw new InfrastructureException(MessageCode.LIBRARY_ROOM_ID_REQUIRED);
             }
+            if (request.CaptureMode is { } captureMode && !Enum.IsDefined(captureMode))
+            {
+                throw new InfrastructureException(MessageCode.LIBRARY_RECORDING_PARAMETERS_INVALID);
+            }
             var room = await bilibili.GetRoomAsync(request.RoomId, request.AccountId, ct);
-            var previous = await context.Collection<Streamer>("streamers").Find(x => x.RoomId == room.RoomId).FirstOrDefaultAsync(ct);
+            var streamers = context.Collection<Streamer>("streamers");
+            var previous = await streamers.Find(x => x.RoomId == room.RoomId).FirstOrDefaultAsync(ct);
             if (previous is { IsMonitored: false })
             {
-                var restored = await context.Collection<Streamer>("streamers").FindOneAndUpdateAsync(x => x.Id == previous.Id,
-                    Builders<Streamer>.Update.Set(x => x.IsMonitored, true).Set(x => x.Enabled, request.Enabled).Set(x => x.AccountId, request.AccountId),
+                await using var captureModeLock = request.CaptureMode is { } mode
+                    ? await ownership.LockCaptureModeChangeAsync(previous, mode, ct) : null;
+                var update = Builders<Streamer>.Update.Set(x => x.IsMonitored, true)
+                    .Set(x => x.Enabled, request.Enabled).Set(x => x.AccountId, request.AccountId);
+                if (request.CaptureMode is { } restoredMode)
+                {
+                    update = update.Set(x => x.CaptureMode, restoredMode);
+                }
+                var restored = await streamers.FindOneAndUpdateAsync(x => x.Id == previous.Id, update,
                     new FindOneAndUpdateOptions<Streamer> { ReturnDocument = ReturnDocument.After }, ct);
-                return Results.Ok(restored);
+                return TargetResponse(restored, http.User);
             }
-            var target = new Streamer { RoomId = room.RoomId, Uid = room.Uid, Name = room.Name, AvatarUrl = room.AvatarUrl, AccountId = request.AccountId, Enabled = request.Enabled, DirectoryName = MediaPaths.SafeName(room.Name) + "_" + room.Uid };
+            var target = new Streamer
+            {
+                RoomId = room.RoomId, Uid = room.Uid, Name = room.Name, AvatarUrl = room.AvatarUrl,
+                AccountId = request.AccountId, Enabled = request.Enabled, DataCollectionEnabled = false,
+                CaptureMode = request.CaptureMode ?? RecordingCaptureMode.Video,
+                DirectoryName = MediaPaths.SafeName(room.Name) + "_" + room.Uid
+            };
             try
             {
-                await context.Collection<Streamer>("streamers").InsertOneAsync(target, cancellationToken: ct);
+                await streamers.InsertOneAsync(target, cancellationToken: ct);
             }
             catch (MongoWriteException error) when (error.WriteError.Category == ServerErrorCategory.DuplicateKey)
             {
                 throw new InfrastructureException(MessageCode.LIBRARY_ROOM_ALREADY_EXISTS, 409);
             }
-            return Results.Ok(target);
+            return TargetResponse(target, http.User);
         });
-        admin.MapPut("/streamers/{id}", async (string id, Streamer request, IMongoContext context, CancellationToken ct) =>
+        collectionTargets.MapPut("/streamers/{id}", async (string id, TargetUpdateRequest request, HttpContext http, IMongoContext context,
+            RecordingOwnershipService ownership, CancellationToken ct) =>
         {
-            if (request.Quality is <= 0 || request.SegmentBytes is < 0)
+            if (request.Quality is <= 0 || request.SegmentBytes is < 0 ||
+                request.CaptureMode is { } captureMode && !Enum.IsDefined(captureMode))
             {
                 throw new InfrastructureException(MessageCode.LIBRARY_RECORDING_PARAMETERS_INVALID);
             }
-            var result = await context.Collection<Streamer>("streamers").FindOneAndUpdateAsync(x => x.Id == id, Builders<Streamer>.Update.Set(x => x.Enabled, request.Enabled).Set(x => x.AccountId, request.AccountId).Set(x => x.Quality, request.Quality).Set(x => x.RecordDanmu, request.RecordDanmu).Set(x => x.SegmentBytes, request.SegmentBytes), new FindOneAndUpdateOptions<Streamer> { ReturnDocument = ReturnDocument.After }, ct);
-            return result is null ? Results.NotFound() : Results.Ok(result);
+            var streamers = context.Collection<Streamer>("streamers");
+            var update = Builders<Streamer>.Update.Set(x => x.Enabled, request.Enabled).Set(x => x.AccountId, request.AccountId)
+                .Set(x => x.Quality, request.Quality).Set(x => x.RecordDanmu, request.RecordDanmu).Set(x => x.SegmentBytes, request.SegmentBytes);
+            if (request.CaptureMode is { } mode)
+            {
+                var target = await streamers.Find(x => x.Id == id).FirstOrDefaultAsync(ct);
+                if (target is null)
+                {
+                    return Results.NotFound();
+                }
+                await using var captureModeLock = await ownership.LockCaptureModeChangeAsync(target, mode, ct);
+                var updated = await streamers.FindOneAndUpdateAsync(x => x.Id == id, update.Set(x => x.CaptureMode, mode),
+                    new FindOneAndUpdateOptions<Streamer> { ReturnDocument = ReturnDocument.After }, ct);
+                return TargetResponse(updated, http.User);
+            }
+            var result = await streamers.FindOneAndUpdateAsync(x => x.Id == id, update,
+                new FindOneAndUpdateOptions<Streamer> { ReturnDocument = ReturnDocument.After }, ct);
+            return TargetResponse(result, http.User);
         });
-        admin.MapDelete("/streamers/{id}", async (string id, IMongoContext context, CancellationToken ct) =>
+        collectionTargets.MapDelete("/streamers/{id}", async (string id, IMongoContext context, CancellationToken ct) =>
         {
             await context.Collection<Streamer>("streamers").UpdateOneAsync(x => x.Id == id,
                 Builders<Streamer>.Update.Set(x => x.Enabled, false).Set(x => x.IsMonitored, false), cancellationToken: ct);
@@ -355,6 +368,14 @@ public static class LibraryEndpoints
         });
         return endpoints;
     }
+
+    private static IResult TargetResponse(Streamer? target, ClaimsPrincipal user) => target is null ? Results.NotFound()
+        : user.IsInRole("Admin") ? Results.Ok(target) : Results.Ok(CollectionTargetResponse.From(target));
+
+    private static bool CanBrowseStreamer(ClaimsPrincipal user) =>
+        UserPermissionNames.IsGranted(user, UserPermissionNames.VIEW_RECORDINGS) ||
+        UserPermissionNames.IsGranted(user, UserPermissionNames.VIEW_LIVE_ARCHIVES) ||
+        UserPermissionNames.IsGranted(user, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS);
 
     private static string Owner(HttpContext http) => http.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
 

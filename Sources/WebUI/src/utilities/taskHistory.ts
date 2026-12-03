@@ -8,8 +8,10 @@ export function taskTitle(task: TaskSummary): string
 {
   if (task.kind === 'audienceMedal')
   {
+    if (task.audienceMedalKind === 'Session' && task.origin === 'User') { return taskTypeLabel(task.type) }
     return task.audienceMedalKind ? i18n.global.t(`audienceMedals.jobs.${task.audienceMedalKind}`) : taskTypeLabel(task.type)
   }
+  if (task.kind === 'platformCollection') { return task.title || taskTypeLabel(task.type) }
   return task.title || i18n.global.t('components.library.unnamedSession')
 }
 
@@ -22,6 +24,10 @@ export function taskStageProgress(stage: TaskStage): string
 export function taskStageLabel(id: string, taskType?: string): string
 {
   if (taskType === 'CollectAudienceMedals' && id === 'Preparing') { return i18n.global.t('taskHistory.stages.PreparingAudience') }
+  if (id === 'Preparing' && ['CollectFollowers', 'CollectVideos', 'CollectGuards'].includes(taskType ?? ''))
+  {
+    return i18n.global.t('taskHistory.stages.PreparingCollection')
+  }
   if (id === 'Encoding' && taskType === 'Clip') { return i18n.global.t('taskHistory.stages.Exporting') }
   if (id === 'Reporting' && (taskType === 'BuildReport' || taskType === 'IndexSession'))
   {

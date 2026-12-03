@@ -89,7 +89,7 @@
       <ContentCard :title="t('shell.settings.retention')">
         <div class="form-stack">
           <v-text-field v-model.number="settings.recordingRetentionDays" :label="t('shell.settings.recordingRetention')"
-                        :hint="t('shell.settings.recordingRetentionDescription')" persistent-hint type="number" min="0"
+                        :hint="`${t('shell.settings.recordingRetentionDescription')} ${t('archives.videoRetentionHint')}`" persistent-hint type="number" min="0"
                         max="3650" step="1"/>
           <v-text-field v-model.number="settings.clipRetentionDays" :label="t('shell.settings.clipRetention')"
                         type="number" min="1"/>
@@ -121,7 +121,6 @@
     <RegistrationSettings v-else-if="tab === 'registration'" v-model="settings" :disabled="saving"/>
     <div v-else-if="tab === 'operations'" class="form-stack">
       <OperationsDefaultsPanel v-if="settings.operationsAnalyticsDefaults" v-model="settings.operationsAnalyticsDefaults" :disabled="saving"/>
-      <MedalCollectionSettings v-if="settings.audienceMedals" v-model="settings.audienceMedals" :disabled="saving"/>
     </div>
     <ContentCard v-else-if="tab === 'smtp'" style="max-width: 800px" :title="t('shell.settings.smtp')">
       <div class="form-stack">
@@ -217,8 +216,6 @@ import TranscodingSettingsPanel from '@/components/common/TranscodingSettingsPan
 import {isValidTranscodingSettings, normalizeTranscodingSettings} from '@/models/transcoding'
 import BandwidthSettingsPanel from '@/components/common/BandwidthSettingsPanel.vue'
 import OperationsDefaultsPanel from '@/components/operationsAnalytics/OperationsDefaultsPanel.vue'
-import MedalCollectionSettings from '@/components/operationsAnalytics/MedalCollectionSettings.vue'
-import { defaultAudienceMedalSettings, validAudienceMedalSettings } from '@/models/audienceMedals'
 import {isValidBandwidthSettings, normalizeBandwidthSettings} from '@/models/bandwidth'
 import {defaultOperationsAnalyticsParameters, isValidOperationsAnalyticsDefaults} from '@/models/operationsAnalyticsParameters'
 
@@ -236,6 +233,7 @@ watch(tab, active => {
 function openLinkedTab() {
   const url = new URL(window.location.href)
   const target = url.searchParams.get('tab') || url.hash.slice(1)
+  if (target === 'operations') { tab.value = target }
   if (target && ['ai', 'analytics', 'agent', 'providers', 'model-providers'].includes(target)) {
     tab.value = 'ai'
     const section = target === 'model-providers' ? 'providers' : target
@@ -283,7 +281,6 @@ function clearSecrets(value: ServerSettings): ServerSettings {
   value.bandwidth = normalizeBandwidthSettings(value.bandwidth)
   value.transcoding = normalizeTranscodingSettings(value.transcoding)
   value.operationsAnalyticsDefaults ??= { recentDays: 14, parameters: defaultOperationsAnalyticsParameters() }
-  value.audienceMedals = { ...defaultAudienceMedalSettings(), ...value.audienceMedals }
   value.smtp.password = ''
   value.ai = {...normalizeAiSettings(value.ai), apiKey: '', clearApiKey: false}
   value.oauthProviders ??= []
@@ -369,10 +366,7 @@ async function save(): Promise<void> {
     if (!settings.value!.operationsAnalyticsDefaults || !isValidOperationsAnalyticsDefaults(settings.value!.operationsAnalyticsDefaults)) {
       throw new Error(t('operationsAnalytics.parameters.invalid'))
     }
-    if (!settings.value!.audienceMedals || !validAudienceMedalSettings(settings.value!.audienceMedals)) {
-      throw new Error(t('audienceMedals.invalidSettings'))
-    }
-    const {ai, agent, ...general} = settings.value!
+    const {ai, agent, dataCollection, audienceMedals, ...general} = settings.value!
     await MediaAPI.updateSettings(general)
     settings.value = clearSecrets(await MediaAPI.settings())
     preferences.setDefaultLanguage(settings.value.defaultLanguage)

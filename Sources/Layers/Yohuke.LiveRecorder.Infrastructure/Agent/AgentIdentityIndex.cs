@@ -190,7 +190,8 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
         throw AgentToolArguments.Invalid();
     }
 
-    private async Task<IReadOnlyList<AgentIdentityRow>> VisibleAsync(AgentIdentityRow[] rows, CancellationToken ct, string? displayQuery = null)
+    private async Task<IReadOnlyList<AgentIdentityRow>> VisibleAsync(AgentIdentityRow[] rows, CancellationToken ct,
+        string? displayQuery = null, bool requireCollection = false)
     {
         var sessionIds = rows.Where(r => r.Kind == "user").Select(r => r.SourceId).Distinct().ToArray();
         var streamerIds = rows.Where(r => r.Kind == "room").Select(r => r.SourceId).Distinct().ToArray();
@@ -202,6 +203,14 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
             var now = DateTime.UtcNow;
             var current = await sessions.Find(visible & Builders<BroadcastSession>.Filter.Where(s =>
                 sessionIds.Contains(s.Id) && s.CreatedAtUtc <= now && s.StartedAtUtc < now)).ToListAsync(ct);
+            if (requireCollection)
+            {
+                var ids = current.Select(row => row.StreamerId).Distinct(StringComparer.Ordinal).ToArray();
+                var allowed = await context.Collection<Streamer>("streamers").Find(row =>
+                    ids.Contains(row.Id) && row.DataCollectionEnabled == true).Project(row => row.Id).ToListAsync(ct);
+                var sources = allowed.ToHashSet(StringComparer.Ordinal);
+                current.RemoveAll(row => !sources.Contains(row.StreamerId));
+            }
             var stamps = await Checkpoints.Find(s => sessionIds.Contains(s.Id)).Project(s => new { s.Id, s.Generation, s.Projection }).ToListAsync(ct);
             var projections = current.ToDictionary(s => s.Id, Projection);
             foreach (var stamp in stamps.Where(s => projections.GetValueOrDefault(s.Id) == s.Projection))
@@ -252,8 +261,8 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
         return result;
     }
 
-    internal Task<IReadOnlyList<AgentIdentityRow>> VisibleUsersAsync(AgentIdentityRow[] rows, CancellationToken ct) =>
-        VisibleAsync(rows, ct);
+    internal Task<IReadOnlyList<AgentIdentityRow>> VisibleUsersAsync(AgentIdentityRow[] rows, CancellationToken ct,
+        bool requireCollection = false) => VisibleAsync(rows, ct, requireCollection: requireCollection);
 
     internal static string RoomGeneration(Streamer room) => AgentArchiveStore.Key($"{room.RoomId}:{room.Uid}");
 }

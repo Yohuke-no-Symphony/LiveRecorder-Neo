@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import ArchiveSnapshotHistory from '../src/components/archives/ArchiveSnapshotHistory.vue'
+import ArchiveSnapshotAudience from '../src/components/archives/ArchiveSnapshotAudience.vue'
+import ArchiveVideoSnapshots from '../src/components/archives/ArchiveVideoSnapshots.vue'
+import ArchiveCollectionPanel from '../src/components/archives/ArchiveCollectionPanel.vue'
+import DataAnalysisNavigation from '../src/components/analytics/DataAnalysisNavigation.vue'
+import OperationsReportSources from '../src/components/operationsAnalytics/OperationsReportSources.vue'
+import { defaultDataCollectionSettings, validDataCollectionSettings } from '../src/models/dataCollection'
+import type { ArchiveSnapshot } from '../src/models/archiveSnapshots'
+import type { OperationsAnalyticsReport } from '../src/models/operationsAnalytics'
+import { PERMISSIONS } from '../src/models/auth'
+import { useAuthStore } from '../src/stores/auth'
+import { formatDate } from '../src/utilities/format'
+import { i18n } from '../src/plugins/i18n'
+
+const api = vi.hoisted(() => ({ snapshots: vi.fn(), compare: vi.fn(), audience: vi.fn(), videos: vi.fn(),
+  collection: vi.fn(), setCollection: vi.fn(), refresh: vi.fn() }))
+const operationsApi = vi.hoisted(() => ({ sources: vi.fn() }))
+vi.mock('../src/apis/ArchiveSnapshotsAPI', () => ({ ArchiveSnapshotsAPI: api }))
+vi.mock('../src/apis/OperationsAnalyticsAPI', () => ({ OperationsAnalyticsAPI: operationsApi }))
+const mounted: VueWrapper[] = []
+const container = { template: '<div><slot /></div>' }
+const field = {
+  props: ['modelValue', 'label'], emits: ['update:modelValue'],
+  template: '<label>{{ label }}<input :value="modelValue" :aria-label="label" @input="$emit(\'update:modelValue\', $event.target.value)" /></label>',
+}
+const select = {
+  props: ['modelValue', 'items', 'label'], emits: ['update:modelValue'],
+  template: '<label>{{ label }}<select :value="modelValue" :aria-label="label" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="item in items" :value="item.value">{{ item.title }}</option></select></label>',
+}
+const stubs = {
+  VCard: container, VCardText: container, VTable: container, VAlert: container, EChartSurface: true, VProgressLinear: true,
+  UserAvatar: true, VIcon: true, EventAvatar: true, VTextField: field, VDateInput: {
+    props: ['modelValue', 'label'], emits: ['update:modelValue'],
+    template: '<input :aria-label="label" @input="$emit(\'update:modelValue\', new Date($event.target.value + \'T00:00:00\'))" />',
+  }, VSelect: select, VTabs: container,
+  VTab: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+  VBtn: { props: ['disabled', 'type'], template: '<button :disabled="disabled" :type="type || \'button\'"><slot /></button>' },
+  VSwitch: { props: ['modelValue', 'label', 'disabled'], emits: ['update:modelValue'],
+    template: '<label>{{ label }}<input type="checkbox" :aria-label="label" :checked="modelValue" :disabled="disabled" @change="$emit(\'update:modelValue\', $event.target.checked)" /></label>' },
+}
+const observations: ArchiveSnapshot[] = [
+  { id: 'older', observedAtUtc: '2026-12-01T00:00:00Z', status: 'Complete', metrics: { followers: 0, likes: null }, coverage: 0 },
+  { id: 'newer', observedAtUtc: '2026-12-02T00:00:00Z', status: 'Partial', metrics: { followers: 2, likes: 0 }, coverage: .5 },
+]
+function authorize(permissions: string[])
+{
+  const auth = useAuthStore()
+  auth.user = { id: 'operator', email: '', displayName: '', role: 'User', status: 'Active', permissions }
+  return auth
+}
+beforeEach(() =>
+{
+  vi.resetAllMocks()
+  setActivePinia(createPinia())
+  i18n.global.locale.value = 'zh-CN'
+  authorize([PERMISSIONS.viewArchiveSnapshots, PERMISSIONS.viewArchiveSnapshotAudience, PERMISSIONS.manageArchiveCollection])
+  api.snapshots.mockResolvedValue({ items: observations, page: 1, pageSize: 20, total: 2, nextPage: null })
+  api.audience.mockResolvedValue({ items: [], page: 1, pageSize: 20, total: 0 })
+  api.collection.mockResolvedValue({ enabled: false, jobs: [] })
+  api.videos.mockResolvedValue({ items: [], page: 1, pageSize: 20, total: 0, status: 'Complete' })
+})
+afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); i18n.global.locale.value = 'zh-CN' })
+
+describe('主播历史快照', () =>
+{
+  it('时序保留零值、缺失值和覆盖率，图表不跨缺失观测连线', async () =>
+  {
+    const wrapper = mount(ArchiveSnapshotHistory, { props: { streamerId: 'streamer', kind: 'followers' }, global: { plugins: [i18n], stubs } })
+    mounted.push(wrapper)
+    await flushPromises()
+    expect(api.snapshots).toHaveBeenCalledWith('streamer', { kind: 'followers', bvid: undefined, page: 1 }, expect.any(AbortSignal))
+    expect(wrapper.findAll('tbody tr')[0]!.findAll('th,td').map(cell => cell.text())).toEqual([formatDate(observations[0]!.observedAtUtc), '完整', '0', '—', '0%'])
+    expect(wrapper.text()).toContain('50%')
+    const chart = wrapper.getComponent({ name: 'EChartSurface' }).props('option')
+    expect(chart.series[0].connectNulls).toBe(false)
+    expect(chart.series[0].data).toEqual([[Date.parse(observations[0]!.observedAtUtc), 0], [Date.parse(observations[1]!.observedAtUtc), 2]])
+    await wrapper.get('select[aria-label="指标"]').setValue('likes')
+    expect(wrapper.getComponent({ name: 'EChartSurface' }).props('option').series[0].data[0][1]).toBeNull()
+  })
+  it('两时点比较由服务端返回差值，日期范围按本地日历的半开区间提交', async () =>
+  {
+    api.compare.mockResolvedValue({ before: observations[0], after: observations[1], delta: { followers: 2, likes: null } })
+    const wrapper = mount(ArchiveSnapshotHistory, { props: { streamerId: 'streamer', kind: 'followers' }, global: { plugins: [i18n], stubs } })
+    mounted.push(wrapper)
+    await flushPromises()
+    await wrapper.get('select[aria-label="较早观测"]').setValue('older')
+    await wrapper.get('select[aria-label="较晚观测"]').setValue('newer')
+    await wrapper.findAll('form')[1]!.trigger('submit')
+    await flushPromises()
+    expect(api.compare).toHaveBeenCalledWith('streamer', 'followers', 'older', 'newer', undefined, expect.any(AbortSignal))
+    await wrapper.get('input[aria-label="起始日期"]').setValue('2026-12-01')
+    await wrapper.get('input[aria-label="结束日期"]').setValue('2026-12-02')
+    await wrapper.findAll('form')[0]!.trigger('submit')
+    await flushPromises()
+    expect(api.snapshots).toHaveBeenLastCalledWith('streamer', expect.objectContaining({ fromUtc: new Date(2026, 11, 1).toISOString(), toUtc: new Date(2026, 11, 3).toISOString() }), expect.any(AbortSignal))
+  })
+  it('没有观众权限时不展示入口也不发明细请求，撤销权限后停止读取', async () =>
+  {
+    const auth = authorize([PERMISSIONS.viewArchiveSnapshots])
+    const wrapper = mount(ArchiveSnapshotHistory, { props: { streamerId: 'streamer', kind: 'guards' }, global: { plugins: [i18n], stubs } })
+    const audience = mount(ArchiveSnapshotAudience, { props: { streamerId: 'streamer', snapshotId: 'snap', kind: 'guards' }, global: { plugins: [i18n], stubs } })
+    mounted.push(wrapper, audience)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('观众明细')
+    expect(api.audience).not.toHaveBeenCalled()
+    auth.user!.permissions.push(PERMISSIONS.viewArchiveSnapshotAudience)
+    await flushPromises()
+    expect(api.audience).toHaveBeenCalledTimes(1)
+    const signal = api.audience.mock.calls[0]![4] as AbortSignal
+    auth.user!.permissions = []
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(audience.text()).toBe('')
+  })
+  it('视频目录为空时仍可按BV号查看历史指标', async () =>
+  {
+    const wrapper = mount(ArchiveVideoSnapshots, { props: { streamerId: 'streamer' }, global: { plugins: [i18n], stubs: { ...stubs, ArchiveSnapshotHistory: true } } })
+    mounted.push(wrapper)
+    await flushPromises()
+    await wrapper.get('input[aria-label="BV号"]').setValue('BV1xx411c7mD')
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.getComponent({ name: 'ArchiveSnapshotHistory' }).props()).toMatchObject({ bvid: 'BV1xx411c7mD', kind: 'videos', streamerId: 'streamer' })
+  })
+  it('投稿卡片区分零值和缺失，保留翻页并把选择传给趋势', async () =>
+  {
+    const recorded = {
+      bvid: 'BV1xx411c7mD', title: '已经发布的稿件', publishedAtUtc: '2026-12-01T20:45:00Z',
+      coverUrl: 'https://i0.hdslb.com/example.jpg', durationSeconds: 125, latestViews: 0,
+    }
+    const missing = { bvid: 'BV1xx411c7mE', title: '元数据尚未采集', publishedAtUtc: '2026-12-01T20:30:00Z' }
+    api.videos.mockResolvedValueOnce({ items: [recorded, missing], page: 1, pageSize: 2, total: 3, nextPage: 2, status: 'Completed' })
+      .mockResolvedValueOnce({ items: [{ ...recorded, bvid: 'BV1xx411c7mF', title: '下一页的稿件', durationSeconds: 0 }], page: 2,
+        pageSize: 2, total: 3, nextPage: null, status: 'Completed' })
+    const wrapper = mount(ArchiveVideoSnapshots, { props: { streamerId: 'streamer' }, attachTo: document.body,
+      global: { plugins: [i18n], stubs: { ...stubs, ArchiveSnapshotHistory: true } } })
+    mounted.push(wrapper)
+    await flushPromises()
+    const [first, second] = wrapper.findAll('button[aria-pressed]')
+    expect(first!.attributes('type')).toBe('button')
+    expect(first!.get('[id="' + first!.attributes('aria-labelledby') + '"]').text()).toBe(recorded.title)
+    expect(first!.get('img').attributes()).toMatchObject({ src: recorded.coverUrl, width: '320', height: '180', alt: '' })
+    expect(first!.get('time').attributes('datetime')).toBe(recorded.publishedAtUtc)
+    expect(first!.get('time').text()).toContain(formatDate(recorded.publishedAtUtc))
+    expect(first!.get('.archive-video-duration').text()).toBe('02:05')
+    expect(first!.text()).toContain('累计播放 0')
+    expect(second!.find('img').exists()).toBe(false)
+    expect(second!.get('.archive-video-duration').text()).toBe('—')
+    expect(second!.text()).toContain('累计播放 —')
+    await first!.get('img').trigger('error')
+    expect(first!.find('img').exists()).toBe(false)
+    await first!.trigger('click')
+    expect(first!.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.getComponent({ name: 'ArchiveSnapshotHistory' }).props()).toMatchObject({ bvid: recorded.bvid, kind: 'videos' })
+    expect(document.activeElement).toBe(wrapper.get('section[tabindex="-1"]').element)
+    await wrapper.get('button[aria-label="' + i18n.global.t('operationsAnalytics.nextPage') + '"]').trigger('click')
+    await flushPromises()
+    expect(api.videos).toHaveBeenLastCalledWith('streamer', 2, expect.any(AbortSignal))
+    expect(wrapper.get('button[aria-pressed]').text()).toContain('下一页的稿件')
+    expect(wrapper.get('.archive-video-duration').text()).toBe('00:00')
+    expect(wrapper.getComponent({ name: 'ArchiveSnapshotHistory' }).props('bvid')).toBe(recorded.bvid)
+    i18n.global.locale.value = 'en-US'
+    await flushPromises()
+    expect(wrapper.text()).toContain('Total views 0')
+    i18n.global.locale.value = 'ja-JP'
+    await flushPromises()
+    expect(wrapper.text()).toContain('累計再生数 0')
+  })
+  it('采集任务弹窗补采后刷新最新任务状态', async () =>
+  {
+    api.collection.mockResolvedValue({ enabled: true, jobs: [{ kind: 'VideoDirectory', status: 'Queued' }, { kind: 'VideoStatistics', status: 'Queued' }] })
+    const wrapper = mount(ArchiveCollectionPanel, { props: { streamerId: 'streamer', title: '采集任务', titleId: 'task-title' }, global: { plugins: [i18n], stubs } })
+    mounted.push(wrapper)
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text().includes('立即采集 · 投稿视频'))!.trigger('click')
+    await flushPromises()
+    expect(api.refresh).toHaveBeenCalledWith('streamer', 'videos', expect.any(AbortSignal))
+    expect(api.collection).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('投稿视频指标')
+    expect(wrapper.text()).toContain('已排队')
+  })
+  it('全局数据采集校验支持全量视频并拒绝无效间隔', () =>
+  {
+    const settings = defaultDataCollectionSettings()
+    expect(validDataCollectionSettings(settings)).toBe(true)
+    expect(validDataCollectionSettings({ ...settings, videoLookbackDays: null })).toBe(true)
+    expect(validDataCollectionSettings({ ...settings, guardRecordingIntervalMinutes: 14 })).toBe(false)
+    expect(validDataCollectionSettings({ ...settings, videoLookbackDays: 0 })).toBe(false)
+    expect(validDataCollectionSettings({ ...settings, requestIntervalSeconds: .1 })).toBe(true)
+  })
+  it('统一分析模式保留原路径，冻结来源回跳带选区和报表', async () =>
+  {
+    authorize([PERMISSIONS.viewLiveArchives, PERMISSIONS.viewAnalytics, PERMISSIONS.viewOperationsAnalytics])
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/analytics', component: container }, { path: '/operations-analytics', component: container },
+    ] })
+    await router.push('/analytics?sessionId=session')
+    const nav = mount(DataAnalysisNavigation, { global: { plugins: [i18n, router], stubs } })
+    mounted.push(nav)
+    expect(nav.findAll('a').map(link => link.attributes('href'))).toEqual(['/analytics', '/operations-analytics'])
+    expect(nav.get('[aria-current="page"] h1').text()).toBe('单场复盘')
+    const reportId = 'a'.repeat(32)
+    operationsApi.sources.mockResolvedValue({ items: [{ sessionId: 'session', roomId: '1', startedAtUtc: '2026-12-01T00:00:00Z', fromMs: 1000, toMs: 2000 }], total: 1, page: 1, pageSize: 20 })
+    await router.push('/operations-analytics?report=' + reportId)
+    expect(nav.get('[aria-current="page"] h1').text()).toBe('运营报表')
+    const wrapper = mount(OperationsReportSources, { props: { report: { reportId, timeZone: 'UTC' } as OperationsAnalyticsReport,
+      roomIdentity: () => ({ name: '主播' }) }, global: { plugins: [i18n, router], stubs } })
+    mounted.push(wrapper)
+    await flushPromises()
+    const url = new URL(wrapper.get('a').attributes('href')!, 'https://recorder.test')
+    expect(url.pathname).toBe('/analytics')
+    expect(Object.fromEntries(url.searchParams)).toEqual({ sessionId: 'session', fromMs: '1000', toMs: '2000', sourceReport: reportId })
+  })
+})

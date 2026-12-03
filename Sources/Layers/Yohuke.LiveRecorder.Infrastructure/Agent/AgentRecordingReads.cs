@@ -9,6 +9,7 @@ using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Files;
+using Yohuke.LiveRecorder.Infrastructure.Library;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Agent;
@@ -17,10 +18,12 @@ internal sealed partial class AgentRecordingReads(IMongoContext context, AgentAr
 {
     internal const int PAGE_SIZE = 32;
 
-    private static FilterDefinition<BroadcastSession> VisibleAt(DateTime asOfUtc, DateTime? startedBefore = null)
+    private static FilterDefinition<BroadcastSession> VisibleAt(DateTime asOfUtc, DateTime? startedBefore = null, bool mediaOnly = false)
     {
         var end = startedBefore ?? asOfUtc;
-        return Builders<BroadcastSession>.Filter.Where(session => session.ProjectionReady && !session.IsHidden && !session.IsTrashed &&
+        var visible = mediaOnly ? LibraryService.AvailableMedia & Builders<BroadcastSession>.Filter.Where(session => !session.IsHidden)
+            : SessionArchiveService.Visible;
+        return visible & Builders<BroadcastSession>.Filter.Where(session =>
             session.CreatedAtUtc <= asOfUtc && session.StartedAtUtc < end);
     }
 
@@ -67,11 +70,11 @@ internal sealed partial class AgentRecordingReads(IMongoContext context, AgentAr
         return Json(new { items, asOfUtc, nextPage = rows.Count > PAGE_SIZE ? page + 1 : (int?)null, sourceSessionIds = items.Select(s => s.Id) });
     }
 
-    internal async Task<IReadOnlyList<AgentMentionCandidate>> FindMentionsAsync(string term, CancellationToken ct)
+    internal async Task<IReadOnlyList<AgentMentionCandidate>> FindMentionsAsync(string term, CancellationToken ct, bool mediaOnly = false)
     {
         var now = DateTime.UtcNow;
         var filters = Builders<BroadcastSession>.Filter;
-        var visible = VisibleAt(now);
+        var visible = VisibleAt(now, mediaOnly: mediaOnly);
         var sessions = context.Collection<BroadcastSession>("sessions");
         var rows = new List<BroadcastSession>(PAGE_SIZE);
         if (term.Length == 0)
@@ -103,10 +106,10 @@ internal sealed partial class AgentRecordingReads(IMongoContext context, AgentAr
         }
     }
 
-    internal async Task<string[]> BindMentionsAsync(AgentMentionCandidate[] bindings, CancellationToken ct)
+    internal async Task<string[]> BindMentionsAsync(AgentMentionCandidate[] bindings, CancellationToken ct, bool mediaOnly = false)
     {
         var ids = bindings.Select(item => item.Id).Distinct(StringComparer.Ordinal).ToArray();
-        var filter = VisibleAt(DateTime.UtcNow) & Builders<BroadcastSession>.Filter.In(s => s.Id, ids);
+        var filter = VisibleAt(DateTime.UtcNow, mediaOnly: mediaOnly) & Builders<BroadcastSession>.Filter.In(s => s.Id, ids);
         var rows = await context.Collection<BroadcastSession>("sessions").Find(filter).Project(s => new { s.Id, s.Title }).ToListAsync(ct);
         if (rows.Count != ids.Length)
         {
@@ -162,7 +165,7 @@ internal sealed partial class AgentRecordingReads(IMongoContext context, AgentAr
             asOfUtc, sourceSessionIds = new[] { sessionId }, sourceId = pinned.Id });
     }
 
-    internal async Task<JsonNode> EvidenceAsync(string ownerId, string evidenceId, CancellationToken ct)
+    internal async Task<JsonNode> EvidenceAsync(string ownerId, string evidenceId, CancellationToken ct, bool mayPlay = true)
     {
         var parts = evidenceId.Split(':');
         if (parts.Length != 3 || !int.TryParse(parts[1], out var index) || !long.TryParse(parts[2], out var sequence))
@@ -201,11 +204,17 @@ internal sealed partial class AgentRecordingReads(IMongoContext context, AgentAr
         }
         var recordings = await DescribeAsync([detail.Session], pinned.AsOfUtc, ct);
         var offsetMs = evidence["offsetMs"]!.GetValue<double>();
-        var url = PlaybackUrl(pinned.SessionId, offsetMs);
+        var playback = mayPlay && detail.Session.MediaState == SessionMediaState.Available;
+        var url = playback ? PlaybackUrl(pinned.SessionId, offsetMs)
+            : FormattableString.Invariant($"/archives/live/{Uri.EscapeDataString(pinned.SessionId)}?at={Math.Floor(offsetMs):0}");
         if (visibleInFeed)
         {
             var projectedSequence = checked(SessionEventReader.SequencePrefix(detail.Session, index) + sequence);
-            url += FormattableString.Invariant($"&event={projectedSequence}&revision={pinned.Revision}");
+            url += FormattableString.Invariant($"&event={projectedSequence}");
+            if (playback)
+            {
+                url += FormattableString.Invariant($"&revision={pinned.Revision}");
+            }
         }
         return Json(new { recordings, item = evidence, url, pinned.AsOfUtc, sourceSessionIds = new[] { pinned.SessionId } });
     }
@@ -218,7 +227,7 @@ internal sealed partial class AgentRecordingReads(IMongoContext context, AgentAr
         }
         var id = args.Required("sessionId");
         var offsetMs = args.Offset("offsetMs");
-        var detail = await archives.VisibleAsync(id, ct);
+        var detail = await archives.MediaAsync(id, ct);
         var duration = (asOfUtc - detail.Session.StartedAtUtc).TotalMilliseconds;
         if (detail.Session.EndedAtUtc.HasValue)
         {

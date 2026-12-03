@@ -60,8 +60,8 @@ public sealed class TranscodeMaintenanceService(IMongoContext context, IBootstra
             var automaticProfiles = settings.Profiles.Where(x => x.Enabled && x.AutoTranscode).Select(x => x.Id).ToArray();
             await QueueReplacementIntentsAsync(settings, cancellationToken);
             var pending = await context.Collection<BroadcastSession>("sessions")
-                .Find(x => x.AutoTranscodeEligible && !x.AutoTranscodeScheduled && x.EndedAtUtc != null
-                    && !x.IsTrashed && x.ProjectionReady).Limit(20).ToListAsync(cancellationToken);
+                .Find(LibraryService.AvailableMedia & Builders<BroadcastSession>.Filter.Where(x =>
+                    x.AutoTranscodeEligible && !x.AutoTranscodeScheduled && x.EndedAtUtc != null)).Limit(20).ToListAsync(cancellationToken);
             foreach (var session in pending)
             {
                 try
@@ -214,7 +214,7 @@ public sealed class TranscodeMaintenanceService(IMongoContext context, IBootstra
         foreach (var segment in pending)
         {
             var session = await context.Collection<BroadcastSession>("sessions")
-                .Find(x => x.Id == segment.SessionId && !x.IsTrashed && x.ProjectionReady).FirstOrDefaultAsync(cancellationToken);
+                .Find(LibraryService.AvailableMedia & Builders<BroadcastSession>.Filter.Eq(x => x.Id, segment.SessionId)).FirstOrDefaultAsync(cancellationToken);
             if (session is null)
             {
                 continue;
@@ -231,7 +231,8 @@ public sealed class TranscodeMaintenanceService(IMongoContext context, IBootstra
             await using var libraryLock = await SessionLibraryLock.AcquireAsync(paths.RecordsDirectory, cancellationToken);
             await context.Collection<RecordingSegment>("segments").UpdateOneAsync(x => x.Id == segment.Id && x.Revision == segment.Revision,
                 Builders<RecordingSegment>.Update.Set(x => x.PendingTranscodeProfileIds, []), cancellationToken: cancellationToken);
-            var current = await context.Collection<BroadcastSession>("sessions").Find(x => x.Id == session.Id && !x.IsTrashed).FirstOrDefaultAsync(cancellationToken);
+            var current = await context.Collection<BroadcastSession>("sessions")
+                .Find(LibraryService.AvailableMedia & Builders<BroadcastSession>.Filter.Eq(x => x.Id, session.Id)).FirstOrDefaultAsync(cancellationToken);
             if (current is not null)
             {
                 var all = await context.Collection<RecordingSegment>("segments").Find(x => x.SessionId == session.Id).ToListAsync(cancellationToken);
@@ -244,10 +245,11 @@ public sealed class TranscodeMaintenanceService(IMongoContext context, IBootstra
     private async Task MarkScheduledAsync(string sessionId, CancellationToken cancellationToken)
     {
         await using var libraryLock = await SessionLibraryLock.AcquireAsync(paths.RecordsDirectory, cancellationToken);
-        var session = await context.Collection<BroadcastSession>("sessions").FindOneAndUpdateAsync(x => x.Id == sessionId,
+        var session = await context.Collection<BroadcastSession>("sessions").FindOneAndUpdateAsync(
+            LibraryService.AvailableMedia & Builders<BroadcastSession>.Filter.Eq(x => x.Id, sessionId),
             Builders<BroadcastSession>.Update.Set(x => x.AutoTranscodeScheduled, true),
             new FindOneAndUpdateOptions<BroadcastSession> { ReturnDocument = ReturnDocument.After }, cancellationToken);
-        if (session is null || session.IsTrashed)
+        if (session is null)
         {
             return;
         }

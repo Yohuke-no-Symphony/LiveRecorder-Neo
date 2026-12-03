@@ -5,7 +5,8 @@
     </router-link>
     <v-list class="px-3" nav density="comfortable">
       <v-list-item v-for="link in links" :key="link.to" :to="link.to" :prepend-icon="link.icon" :title="link.title" :aria-label="link.title"
-                   v-bind="link.to === '/agent' ? agentNavigation : {}" color="primary" rounded="lg" class="mb-1" :exact="link.to === '/'"/>
+                   v-bind="link.to === '/agent' ? agentNavigation : link.to === '/archives' ? archiveNavigation : {}"
+                   color="primary" rounded="lg" class="mb-1" :exact="link.to === '/'"/>
       <template v-if="adminLinks.length">
         <div class="nav-group">{{ t('shell.nav.management') }}</div>
         <v-list-item v-for="link in adminLinks" :key="link.to" :to="link.to" :prepend-icon="link.icon"
@@ -77,29 +78,30 @@ const agentNavigation = computed(() => ({
   active: route.name === 'agent-chat',
   'aria-current': route.name === 'agent-chat' ? 'page' as const : undefined,
 }))
+const archiveNavigation = computed(() => ({
+  active: route.path === '/archives' || route.path.startsWith('/archives/'),
+  'aria-current': route.path === '/archives' ? 'page' as const : undefined,
+}))
 const volumes = ref<StorageVolume[]>([])
 const recordingVolume = computed(() => volumes.value.find(volume => volume.id === 'recordings'))
 const error = ref('')
 const errorOpen = ref(false)
 const links = computed(() => [
   ...(auth.canViewRecordings ? [{to: '/', title: t('shell.nav.library'), icon: 'mdi-play-box-multiple-outline'}] : []),
+  ...(auth.canViewArchives ? [{to: '/archives', title: t('archives.title'), icon: 'mdi-archive-outline'}] : []),
   {to: '/clips', title: t('shell.nav.clips'), icon: 'mdi-content-cut'},
   {to: '/jobs', title: t('shell.nav.jobs'), icon: 'mdi-progress-clock'},
-  ...(auth.canViewAnalytics ? [{
-    to: '/analytics',
-    title: t('shell.nav.analytics'),
-    icon: 'mdi-chart-timeline-variant'
-  }] : []),
-  ...(auth.canViewOperationsAnalytics ? [{
-    to: '/operations-analytics',
-    title: t('shell.nav.operationsAnalytics'),
+  ...(auth.canViewAnalytics || auth.canViewOperationsAnalytics ? [{
+    to: route.path === '/operations-analytics' && auth.canViewOperationsAnalytics ? '/operations-analytics'
+      : auth.canViewAnalytics ? '/analytics' : '/operations-analytics',
+    title: t('archiveData.analysis.title'),
     icon: 'mdi-chart-box-outline'
   }] : []),
   ...(auth.canUseAgent ? [{to: '/agent', title: t('shell.nav.agent'), icon: 'mdi-chat-outline'}] : []),
   {to: '/trash', title: t('shell.nav.trash'), icon: 'mdi-delete-outline'},
 ])
 const adminLinks = computed(() => [
-  {to: '/admin/targets', title: t('shell.nav.targets'), icon: 'mdi-record-circle-outline'},
+  {to: '/admin/targets', title: t('shell.nav.targets'), icon: 'mdi-database-cog-outline'},
   {to: '/admin/accounts', title: t('shell.nav.accounts'), icon: 'mdi-account-box-outline'},
   {to: '/admin/users', title: t('shell.nav.users'), icon: 'mdi-account-group-outline'},
   {to: '/admin/clips', title: t('shell.nav.clipManagement'), icon: 'mdi-content-cut'},

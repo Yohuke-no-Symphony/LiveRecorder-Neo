@@ -23,20 +23,21 @@ public sealed class SessionTrashTests
         await service.TrashAsync(session.Id, "admin");
         var entry = await EntryAsync(fixture, session.Id);
         Assert.False(entry.RetainedInPlace);
-        Assert.False(Directory.Exists(source));
+        Assert.True(Directory.Exists(source));
+        Assert.False(File.Exists(Path.Combine(source, segments[0].RelativePath)));
         Assert.True(File.Exists(Path.Combine(fixture.Root, entry.TrashRelativePath, segments[0].RelativePath)));
-        Assert.True((await SessionAsync(fixture, session.Id)).IsTrashed);
+        Assert.Equal(SessionMediaState.InTrash, (await SessionAsync(fixture, session.Id)).MediaState);
         await service.RestoreAsync(entry);
         await service.PurgeAsync(entry);
         await service.RestoreAsync(entry);
         await service.MaintainAsync();
-        Assert.False((await SessionAsync(fixture, session.Id)).IsTrashed);
+        Assert.Equal(SessionMediaState.Available, (await SessionAsync(fixture, session.Id)).MediaState);
         Assert.Equal("canonical-original-0",
             await File.ReadAllTextAsync(Path.Combine(source, segments[0].RelativePath)));
         Assert.Empty(await fixture.Mongo.Collection<TrashEntry>("trash").Find(_ => true).ToListAsync());
     }
 
-    /// <summary>共享场次的源目录保留到最后一个引用被彻底删除。</summary>
+    /// <summary>共享场次的媒体保留到最后一个引用被彻底删除。</summary>
     [Fact]
     public async Task SharedSourceSurvivesPurgeUntilItsLastProjectionIsRemoved()
     {
@@ -50,17 +51,17 @@ public sealed class SessionTrashTests
         var manifest = JsonSerializer.Deserialize<SessionManifest>(
             await File.ReadAllTextAsync(Path.Combine(fixture.Root, source.DirectoryPath, "场次.json")),
             JsonFiles.Options)!;
-        Assert.True(manifest.Session.IsTrashed);
+        Assert.Equal(SessionMediaState.InTrash, manifest.Session.MediaState);
         await service.PurgeAsync(entry);
         var media = Path.Combine(fixture.Root, source.DirectoryPath, segments[0].RelativePath);
         Assert.True(File.Exists(media));
-        Assert.False(File.Exists(Path.Combine(fixture.Root, source.DirectoryPath, "场次.json")));
+        Assert.True(File.Exists(Path.Combine(fixture.Root, source.DirectoryPath, "场次.json")));
         await service.TrashAsync(projection.Id, "admin");
         await service.PurgeAsync(await EntryAsync(fixture, projection.Id));
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, source.DirectoryPath)));
+        Assert.False(File.Exists(media));
     }
 
-    /// <summary>拆分的一个场次清理后，另一个仍可使用共享源；全部清理后释放隐藏来源。</summary>
+    /// <summary>拆分的一个场次清理后另一个仍可使用共享媒体，两侧清理后保留场次资料。</summary>
     [Fact]
     public async Task SplitProjectionsReleaseHiddenOriginalOnlyAfterBothArePurged()
     {
@@ -77,8 +78,8 @@ public sealed class SessionTrashTests
         Assert.NotNull(await SessionAsync(fixture, source.Id));
         await service.TrashAsync(right.Id, "admin");
         await service.PurgeAsync(await EntryAsync(fixture, right.Id));
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, source.DirectoryPath)));
-        Assert.Equal(0, await fixture.Mongo.Collection<BroadcastSession>("sessions").CountDocumentsAsync(_ => true));
+        Assert.False(File.Exists(Path.Combine(fixture.Root, source.DirectoryPath, segments[0].RelativePath)));
+        Assert.Equal(3, await fixture.Mongo.Collection<BroadcastSession>("sessions").CountDocumentsAsync(_ => true));
     }
 
     /// <summary>进行中的录制、开放片段与媒体作业禁止删除。</summary>
@@ -109,16 +110,16 @@ public sealed class SessionTrashTests
         var service = new SessionTrashService(fixture.Mongo, fixture.Settings, fixture.Paths);
         var error = await Assert.ThrowsAsync<InfrastructureException>(() => service.TrashAsync(session.Id, "admin"));
         Assert.Equal(409, error.StatusCode);
-        Assert.False((await SessionAsync(fixture, session.Id)).IsTrashed);
+        Assert.Equal(SessionMediaState.Available, (await SessionAsync(fixture, session.Id)).MediaState);
         Assert.True(Directory.Exists(Path.Combine(fixture.Root, session.DirectoryPath)));
     }
 
     /// <summary>恢复文件移动之后崩溃时，维护从日志完成恢复且不会重新回收。</summary>
     [Fact]
-    public async Task MaintenanceResumesRestoreAfterDirectoryWasMoved()
+    public async Task MaintenanceResumesRestoreAfterMediaWasMoved()
     {
         await using var fixture = await JobTestContext.CreateAsync();
-        var (session, _) = await fixture.SeedSessionAsync();
+        var (session, segments) = await fixture.SeedSessionAsync();
         var service = new SessionTrashService(fixture.Mongo, fixture.Settings, fixture.Paths);
         await service.TrashAsync(session.Id, "admin");
         var entry = await EntryAsync(fixture, session.Id);
@@ -126,13 +127,14 @@ public sealed class SessionTrashTests
         var json = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(journalPath))!;
         json["entry"]!["state"] = "Restoring";
         await File.WriteAllTextAsync(journalPath, json.ToJsonString());
-        Directory.Move(Path.Combine(fixture.Root, entry.TrashRelativePath),
-            Path.Combine(fixture.Root, entry.OriginalRelativePath));
+        var relative = segments[0].RelativePath;
+        File.Move(Path.Combine(fixture.Root, entry.TrashRelativePath, relative),
+            Path.Combine(fixture.Root, entry.OriginalRelativePath, relative));
         await service.MaintainAsync();
-        Assert.False((await SessionAsync(fixture, session.Id)).IsTrashed);
+        Assert.Equal(SessionMediaState.Available, (await SessionAsync(fixture, session.Id)).MediaState);
         Assert.False(File.Exists(journalPath));
         await service.MaintainAsync();
-        Assert.False((await SessionAsync(fixture, session.Id)).IsTrashed);
+        Assert.Equal(SessionMediaState.Available, (await SessionAsync(fixture, session.Id)).MediaState);
     }
 
     /// <summary>回收日志可以重新建立丢失的数据库索引，随后到期清理实际文件。</summary>
@@ -147,14 +149,14 @@ public sealed class SessionTrashTests
         await fixture.Mongo.Collection<TrashEntry>("trash").DeleteManyAsync(_ => true);
         await fixture.Mongo.Collection<BroadcastSession>("sessions").DeleteManyAsync(_ => true);
         await service.MaintainAsync();
-        Assert.True((await SessionAsync(fixture, session.Id)).IsTrashed);
+        Assert.Equal(SessionMediaState.InTrash, (await SessionAsync(fixture, session.Id)).MediaState);
         Assert.Equal(entry.Id, (await EntryAsync(fixture, session.Id)).Id);
         var journalPath = Path.Combine(fixture.Root, ".trash", entry.Id, "session-entry.json");
         var json = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(journalPath))!;
         json["entry"]!["createdAtUtc"] = DateTime.UtcNow.AddDays(-8);
         await File.WriteAllTextAsync(journalPath, json.ToJsonString());
         await service.MaintainAsync();
-        Assert.Equal(0, await fixture.Mongo.Collection<BroadcastSession>("sessions").CountDocumentsAsync(_ => true));
+        Assert.Equal(SessionMediaState.Purged, (await SessionAsync(fixture, session.Id)).MediaState);
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, entry.TrashRelativePath)));
     }
 
@@ -176,15 +178,15 @@ public sealed class SessionTrashTests
         var service = new SessionTrashService(fixture.Mongo, fixture.Settings, fixture.Paths);
         await service.TrashAsync(session.Id, "admin");
         var entry = await EntryAsync(fixture, session.Id);
-        Assert.True(entry.RetainedInPlace);
+        Assert.False(entry.RetainedInPlace);
         await service.PurgeAsync(entry);
         Assert.Equal("playable", await File.ReadAllTextAsync(clipPath));
         await fixture.Storage.TrashClipAsync(clip);
         await service.MaintainAsync();
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, session.DirectoryPath)));
+        Assert.True(Directory.Exists(Path.Combine(fixture.Root, session.DirectoryPath)));
         await fixture.Storage.RestoreAsync(await EntryAsync(fixture, clip.Id));
         Assert.Equal("playable", await File.ReadAllTextAsync(clipPath));
-        Assert.False(File.Exists(Path.Combine(fixture.Root, session.DirectoryPath, "场次.json")));
+        Assert.True(File.Exists(Path.Combine(fixture.Root, session.DirectoryPath, "场次.json")));
     }
 
     /// <summary>首次删除仅写完磁盘日志时，重试沿用同一意图，不留下恢复后会重删的孤立日志。</summary>
@@ -207,7 +209,7 @@ public sealed class SessionTrashTests
         Assert.Equal(original.Id, adopted.Id);
         await service.RestoreAsync(adopted);
         await service.MaintainAsync();
-        Assert.False((await SessionAsync(fixture, session.Id)).IsTrashed);
+        Assert.Equal(SessionMediaState.Available, (await SessionAsync(fixture, session.Id)).MediaState);
         Assert.True(File.Exists(Path.Combine(fixture.Root, session.DirectoryPath, segments[0].RelativePath)));
     }
 
@@ -255,7 +257,7 @@ public sealed class SessionTrashTests
 
         var service = new SessionTrashService(fixture.Mongo, fixture.Settings, fixture.Paths);
         await service.TrashAsync(session.Id, "admin");
-        Assert.True((await EntryAsync(fixture, session.Id)).RetainedInPlace);
+        Assert.False((await EntryAsync(fixture, session.Id)).RetainedInPlace);
         await service.PurgeAsync(await EntryAsync(fixture, session.Id));
         Assert.Equal("clip-data", await File.ReadAllTextAsync(path));
         await fixture.Storage.MaintainAsync();
@@ -327,6 +329,82 @@ public sealed class SessionTrashTests
         Assert.Equal("user-owned", await File.ReadAllTextAsync(unknown));
     }
 
+    /// <summary>旧回收目录升级后保留数据及其文件版本，只有录像进入彻底清理。</summary>
+    [Fact]
+    public async Task LegacyTrashConversionKeepsEventsAndAnalysisBounds()
+    {
+        await using var fixture = await JobTestContext.CreateAsync();
+        var (session, segments) = await fixture.SeedSessionAsync(2);
+        session.IsTrashed = true;
+        session.EndedAtUtc = session.StartedAtUtc.AddMilliseconds(2500);
+        var events = await WriteEventArchiveAsync(fixture, session);
+        var versionTime = File.GetLastWriteTimeUtc(events);
+        var entry = new TrashEntry
+        {
+            Kind = "Session", EntityId = session.Id, OriginalRelativePath = session.DirectoryPath, State = "Active"
+        };
+        entry.TrashRelativePath = Path.Combine(".trash", entry.Id, "recording");
+        var manifest = new SessionManifest { Session = session, Segments = segments };
+        await JsonFiles.WriteAsync(Path.Combine(fixture.Root, session.DirectoryPath, "场次.json"), manifest);
+        var destination = Path.Combine(fixture.Root, entry.TrashRelativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        Directory.Move(Path.Combine(fixture.Root, session.DirectoryPath), destination);
+        await JsonFiles.WriteAsync(Path.Combine(Path.GetDirectoryName(destination)!, "session-entry.json"),
+            new { entry, manifest });
+        await fixture.Mongo.Collection<TrashEntry>("trash").InsertOneAsync(entry);
+        await fixture.Mongo.Collection<BroadcastSession>("sessions").ReplaceOneAsync(x => x.Id == session.Id, session);
+        var trash = new SessionTrashService(fixture.Mongo, fixture.Settings, fixture.Paths);
+
+        await trash.MaintainAsync();
+        var current = await SessionAsync(fixture, session.Id);
+        Assert.Equal(SessionMediaState.InTrash, current.MediaState);
+        Assert.Equal(SessionArchiveState.Available, current.ArchiveState);
+        Assert.Equal(2500, current.ArchiveAnalysisDurationMs);
+        Assert.True(current.ArchiveDurationMs > 8500);
+        var gap = Assert.Single(current.ArchiveAnalysisGaps!);
+        Assert.Equal((1000d, 1500d), (gap.StartMs, gap.EndMs));
+        Assert.Equal(versionTime, File.GetLastWriteTimeUtc(events));
+
+        await trash.PurgeAsync(entry);
+        current = await SessionAsync(fixture, session.Id);
+        Assert.Equal(SessionMediaState.Purged, current.MediaState);
+        Assert.Equal(SessionArchiveState.Available, current.ArchiveState);
+        Assert.True(current.ArchiveDurationMs > 8500);
+        Assert.Equal(versionTime, File.GetLastWriteTimeUtc(events));
+        Assert.False(Directory.Exists(destination));
+    }
+
+    /// <summary>显式删除档案不影响录像，共享事件由最后一个读取该来源的档案释放。</summary>
+    [Fact]
+    public async Task ArchivePurgeKeepsMediaAndProtectsSharedEventsUntilTheLastReference()
+    {
+        await using var fixture = await JobTestContext.CreateAsync();
+        var (session, segments) = await fixture.SeedSessionAsync();
+        var events = await WriteEventArchiveAsync(fixture, session);
+        var projection = await ProjectAsync(fixture, session, segments, "data-projection");
+        var purge = new SessionArchivePurgeService(fixture.Mongo, fixture.Paths);
+
+        await purge.PurgeAsync(session.Id);
+        var first = await SessionAsync(fixture, session.Id);
+        Assert.Equal(SessionArchiveState.Purged, first.ArchiveState);
+        Assert.Equal(SessionMediaState.Available, first.MediaState);
+        Assert.True(File.Exists(events));
+        Assert.True(File.Exists(Path.Combine(fixture.Root, session.DirectoryPath, segments[0].RelativePath)));
+
+        var trash = new SessionTrashService(fixture.Mongo, fixture.Settings, fixture.Paths);
+        await trash.TrashAsync(projection.Id, "admin");
+        var entry = await EntryAsync(fixture, projection.Id);
+        await purge.PurgeAsync(projection.Id);
+        await purge.PurgeAsync(projection.Id);
+        await trash.RestoreAsync(entry);
+        var restored = await SessionAsync(fixture, projection.Id);
+        Assert.Equal(SessionArchiveState.Purged, restored.ArchiveState);
+        Assert.Equal(SessionMediaState.Available, restored.MediaState);
+        Assert.Empty(restored.EventSources);
+        Assert.False(File.Exists(events));
+        Assert.True(File.Exists(Path.Combine(fixture.Root, session.DirectoryPath, segments[0].RelativePath)));
+    }
+
     /// <summary>正式目录重建不会导入回收站和未发布的工作目录。</summary>
     [Fact]
     public void ReconcileExcludesTrashAndWorkManifests()
@@ -341,6 +419,18 @@ public sealed class SessionTrashTests
 
     private static Task<BroadcastSession> SessionAsync(JobTestContext fixture, string id) =>
         fixture.Mongo.Collection<BroadcastSession>("sessions").Find(x => x.Id == id).SingleAsync();
+
+    private static async Task<string> WriteEventArchiveAsync(JobTestContext fixture, BroadcastSession session)
+    {
+        var directory = Path.Combine(fixture.Root, session.DirectoryPath, "弹幕");
+        var path = Path.Combine(directory, "事件.jsonl");
+        await using var writer = new SessionEventWriter(directory);
+        await writer.WriteAsync(new RecordedEventEnvelope
+        {
+            OffsetMs = 8500, EventId = Guid.NewGuid().ToString("N"), Text = "archive data"
+        });
+        return path;
+    }
 
     private static async Task<BroadcastSession> ProjectAsync(JobTestContext fixture, BroadcastSession source,
         List<RecordingSegment> segments, string name, bool provenance = false)

@@ -160,16 +160,16 @@ describe('独立权限与管理入口', () =>
     expect(auth.canGenerateLiveMarkers).toBe(true)
   })
 
-  it('录像配置和统计读取单独授权，均依赖观看权', () =>
+  it('录像配置依赖录像观看权，统计读取依赖档案查看权', () =>
   {
     const auth = useAuthStore()
     auth.user = user(['recordings.view', 'recordings.manage', 'analytics.view'])
-    expect([auth.canConfigureRecordings, auth.canViewAnalytics]).toEqual([false, true])
+    expect([auth.canConfigureRecordings, auth.canViewAnalytics]).toEqual([false, false])
     auth.user = user(['recordings.configure', 'analytics.view'])
     expect([auth.canConfigureRecordings, auth.canViewAnalytics]).toEqual([false, false])
     auth.user = user(['recordings.view', 'recordings.configure'])
     expect([auth.canConfigureRecordings, auth.canViewAnalytics]).toEqual([true, false])
-    auth.user = user(['recordings.view', 'analytics.view'])
+    auth.user = user(['archives.live.view', 'analytics.view'])
     expect([auth.canConfigureRecordings, auth.canViewAnalytics]).toEqual([false, true])
     auth.user = { ...user(), role: 'Admin' }
     expect([auth.canConfigureRecordings, auth.canViewAnalytics]).toEqual([true, true])
@@ -178,12 +178,24 @@ describe('独立权限与管理入口', () =>
   it.each(Array.from({ length: 8 }, (_, value) => [value] as const))('普通用户权限组合 %i 互不提升', value =>
   {
     const auth = useAuthStore()
-    const permissions = ['recordings.view', ...['recordings.manage', 'analytics.view', 'recordings.purge'].filter((_, index) => value & (1 << index))]
+    const permissions = ['recordings.view', 'archives.live.view', ...['recordings.manage', 'analytics.view', 'recordings.purge'].filter((_, index) => value & (1 << index))]
     auth.user = user([...permissions])
     expect(auth.canManageRecordings).toBe(permissions.includes('recordings.manage'))
     expect(auth.canViewAnalytics).toBe(permissions.includes('analytics.view'))
     expect(auth.canPurgeRecordings).toBe(permissions.includes('recordings.purge'))
     expect(auth.isAdmin).toBe(false)
+  })
+
+  it('直播场次、主播快照和录像分别用对应权限打开，清理和下载还需直播档案查看权', () =>
+  {
+    const auth = useAuthStore()
+    auth.user = user(['recordings.view', 'recordings.download', 'recordings.purge'])
+    expect(auth.canViewArchives).toBe(false)
+    auth.user = user(['archives.snapshots.view', 'archives.live.download', 'archives.live.purge'])
+    expect(auth.homePath).toBe('/archives')
+    expect([auth.canViewArchiveSnapshots, auth.canViewLiveArchives, auth.canDownloadLiveArchives, auth.canPurgeLiveArchives]).toEqual([true, false, false, false])
+    auth.user = user(['archives.live.view', 'archives.live.download', 'archives.live.purge'])
+    expect([auth.canViewArchiveSnapshots, auth.canViewRecordings, auth.canDownloadLiveArchives, auth.canPurgeLiveArchives]).toEqual([false, false, true, true])
   })
 
   it('管理员始终全权，账号失效或登出后权限全部失效', () =>

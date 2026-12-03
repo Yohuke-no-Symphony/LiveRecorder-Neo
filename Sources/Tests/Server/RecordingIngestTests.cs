@@ -216,7 +216,8 @@ public sealed class RecordingIngestTests
         Assert.True((await fixture.CommitAsync(commit)).IsClosed);
         await fixture.Ingest.RegisterSessionAsync(fixture.WorkerId, fixture.Lease.AssignmentId, fixture.Lease.Generation, fixture.Lease.Token,
             fixture.Session, CancellationToken.None);
-        Assert.Empty(await fixture.Fixture.Mongo.Collection<BroadcastSession>("sessions").Find(_ => true).ToListAsync());
+        Assert.Equal(SessionMediaState.Purged,
+            (await fixture.Fixture.Mongo.Collection<BroadcastSession>("sessions").Find(_ => true).SingleAsync()).MediaState);
         Assert.Empty(await fixture.Fixture.Mongo.Collection<RecordingSegment>("segments").Find(_ => true).ToListAsync());
         await using var late = new MemoryStream(new byte[] { 1, 2, 3 });
         await Assert.ThrowsAsync<InfrastructureException>(() => fixture.Ingest.UploadAsync(fixture.WorkerId, fixture.Lease.AssignmentId,

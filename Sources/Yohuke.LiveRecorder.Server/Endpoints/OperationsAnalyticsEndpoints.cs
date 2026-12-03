@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using Yohuke.LiveRecorder.Analytics.Contracts;
+using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Auth;
+using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Server.Contracts;
 
@@ -13,7 +15,10 @@ public static class OperationsAnalyticsEndpoints
     public static IEndpointRouteBuilder MapOperationsAnalyticsEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var api = endpoints.MapGroup("/api/operations-analytics")
-            .RequireAuthorization(UserPermissionNames.VIEW_RECORDINGS, UserPermissionNames.VIEW_OPERATIONS_ANALYTICS);
+            .RequireAuthorization(UserPermissionNames.VIEW_OPERATIONS_ANALYTICS)
+            .RequireAuthorization(policy => policy.RequireAssertion(context =>
+                UserPermissionNames.IsGranted(context.User, UserPermissionNames.VIEW_RECORDINGS) ||
+                UserPermissionNames.IsGranted(context.User, UserPermissionNames.VIEW_LIVE_ARCHIVES)));
         api.AddEndpointFilter(async (invocation, next) =>
         {
             invocation.HttpContext.Response.Headers.CacheControl = "private, no-store";
@@ -41,18 +46,23 @@ public static class OperationsAnalyticsEndpoints
         {
             var status = await reports.CreateAsync(query, UserId(http), http.User.Identity?.Name ?? "", ct);
             return Results.Accepted($"/api/operations-analytics/reports/{status.Id}", status);
-        });
+        }).RequireAuthorization(UserPermissionNames.VIEW_LIVE_ARCHIVES);
         api.MapGet("/reports/{id}", async (string id, bool? snapshot, HttpContext http, OperationsAnalyticsReportService reports, CancellationToken ct) =>
-            Results.Ok(await reports.ReadAsync(id, UserId(http), ct, snapshot ?? false)));
+            Results.Ok(await reports.ReadAsync(id, UserId(http), ct, snapshot ?? false))).AddEndpointFilter(RequireArchiveForCurrentScope);
         api.MapDelete("/reports/{id}", async (string id, HttpContext http, OperationsAnalyticsHistoryService history, CancellationToken ct) =>
         {
             await history.DeleteAsync(id, UserId(http), ct);
             return Results.NoContent();
         });
-        api.MapGet("/reports/{id}/combinations", async (string id, int? page, bool? snapshot, HttpContext http,
+        var report = api.MapGroup("/reports/{id}").AddEndpointFilter(RequireArchiveForCurrentScope);
+        report.MapGet("/combinations", async (string id, int? page, bool? snapshot, HttpContext http,
             OperationsAnalyticsReportService reports, CancellationToken ct) =>
             Results.Ok(await reports.CombinationsAsync(id, UserId(http), page ?? 1, ct, snapshot ?? false)));
-        api.MapGet("/reports/{id}/users", async (string id, string? rankBy, int? page, int? maxRank, decimal? minRevenue,
+        report.MapGet("/guards", async (string id, int? page, bool? snapshot, HttpContext http,
+            OperationsAnalyticsReportService reports, CancellationToken ct) =>
+            Results.Ok(await reports.GuardsAsync(id, UserId(http), page ?? 1, ct, snapshot ?? false)))
+            .RequireAuthorization(UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS);
+        report.MapGet("/users", async (string id, string? rankBy, int? page, int? maxRank, decimal? minRevenue,
             decimal? minRevenueShare, long? minInteractions, string? roomId, bool? snapshot, HttpContext http,
             OperationsAnalyticsRankingService rankings, CancellationToken ct) =>
             Results.Ok(await rankings.ReadAsync(id, UserId(http), new()
@@ -65,16 +75,32 @@ public static class OperationsAnalyticsEndpoints
                 MinInteractions = minInteractions,
                 RoomId = roomId
             }, ct, snapshot ?? false)));
-        api.MapPost("/reports/{id}/users/lookup", async (string id, OperationsAnalyticsUserLookup lookup, bool? snapshot, HttpContext http,
+        report.MapPost("/users/lookup", async (string id, OperationsAnalyticsUserLookup lookup, bool? snapshot, HttpContext http,
             OperationsAnalyticsReportService reports, CancellationToken ct) =>
         {
             var user = await reports.LookupAsync(id, UserId(http), lookup.Uid, ct, snapshot ?? false);
+            if (user is not null && (!UserPermissionNames.IsGranted(http.User, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS) ||
+                !UserPermissionNames.IsGranted(http.User, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE)))
+            {
+                user = user with { GuardMemberships = [] };
+            }
             return user is null ? Results.NoContent() : Results.Ok(user);
         });
-        api.MapPost("/reports/{id}/multi-room-shares", async (string id, OperationsAnalyticsMultiRoomSharesQuery query, bool? snapshot,
+        report.MapPost("/multi-room-shares", async (string id, OperationsAnalyticsMultiRoomSharesQuery query, bool? snapshot,
             HttpContext http, OperationsAnalyticsRankingService rankings, CancellationToken ct) =>
             Results.Ok(await rankings.ReadMultiRoomSharesAsync(id, UserId(http), query, ct, snapshot ?? false)));
         return endpoints;
+    }
+
+    internal static ValueTask<object?> RequireArchiveForCurrentScope(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
+    {
+        var http = invocation.HttpContext;
+        if (!UserPermissionNames.IsGranted(http.User, UserPermissionNames.VIEW_LIVE_ARCHIVES) &&
+            !(bool.TryParse(http.Request.Query["snapshot"], out var snapshot) && snapshot))
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_FORBIDDEN, 403);
+        }
+        return next(invocation);
     }
 
     private static string UserId(HttpContext http) => http.User.FindFirstValue(ClaimTypes.NameIdentifier)!;

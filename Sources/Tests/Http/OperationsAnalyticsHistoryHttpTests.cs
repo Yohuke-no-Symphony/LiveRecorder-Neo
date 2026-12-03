@@ -34,7 +34,7 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
         var user = await fixture.CreateUserAsync("operations-history@example.test");
         using var grant = await fixture.Admin.SendAsync(HttpMethod.Put, $"/api/admin/users/{user.Id}/permissions",
-            new[] { PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS });
+            new[] { PermissionIds.VIEW_LIVE_ARCHIVES, PermissionIds.VIEW_OPERATIONS_ANALYTICS });
         Assert.Equal(HttpStatusCode.OK, grant.StatusCode);
         var owner = fixture.NewBrowser();
         await owner.LoginAsync(user.Email, HttpServerFixture.USER_PASSWORD);
@@ -260,7 +260,8 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         var user = await fixture.CreateUserAsync("agent-report@example.test");
         var outsider = await fixture.CreateUserAsync("agent-other@example.test");
         var accounts = fixture.Context.Collection<UserAccount>("users");
-        var rights = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS]);
+        var rights = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_LIVE_ARCHIVES,
+            PermissionIds.VIEW_OPERATIONS_ANALYTICS, PermissionIds.VIEW_ARCHIVE_SNAPSHOTS, PermissionIds.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE]);
         await accounts.UpdateManyAsync(u => u.Id == user.Id || u.Id == outsider.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, rights));
         var streamer = new Streamer { RoomId = 123, Name = "月光电台", IsMonitored = true };
         await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(streamer);
@@ -302,9 +303,23 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         await JsonFiles.WriteAsync(Path.Combine(directory, "input.json"), input, default);
         await jobs.ReplaceOneAsync(j => j.Id == id, job);
         Assert.True((await Read("read_report_status", key, turnId: turn.Id))["snapshotAvailable"]!.GetValue<bool>());
-        var lookup = await Read("read_report", new() { ["reportId"] = id, ["uid"] = "42" }, turnId: turn.Id);
+        var lookup = await Read("read_report", new()
+            { ["reportId"] = id, ["uid"] = "42", ["includePlatformSnapshots"] = true }, turnId: turn.Id);
         Assert.Equal("42", lookup["data"]!["uid"]!.GetValue<string>());
         Assert.Equal(pageUrl, lookup["url"]!.ToString());
+        var membership = Assert.Single(lookup["data"]!["guardMemberships"]!.AsArray())!;
+        Assert.Equal("123", membership["roomId"]!.GetValue<string>());
+        Assert.Equal("Unavailable", membership["status"]!.GetValue<string>());
+        Assert.Null(membership["accompanyDays"]);
+        var guardArgs = new JsonObject { ["reportId"] = id, ["section"] = "guards" };
+        var guards = await Read("read_report", guardArgs, turnId: turn.Id);
+        var guardRoom = Assert.Single(guards["data"]!["items"]!.AsArray())!;
+        Assert.Equal("123", guardRoom["roomId"]!.GetValue<string>());
+        Assert.Equal(0, guardRoom["coveredUsers"]!.GetValue<int>());
+        var unknown = guardRoom["groups"]!.AsArray().Single(group => group!["guardLevel"] is null)!;
+        Assert.Equal(1, unknown["interactionUsers"]!.GetValue<int>());
+        Assert.Equal(404, (await Assert.ThrowsAsync<InfrastructureException>(() =>
+            Read("read_report", guardArgs, outsider.Id, turn.Id))).StatusCode);
         var rank = await Read("read_report", new() { ["reportId"] = id, ["section"] = "users", ["rankBy"] = "Revenue" }, turnId: turn.Id);
         Assert.Equal("42", Assert.Single(rank["data"]!["items"]!.AsArray())!["uid"]!.GetValue<string>());
         var combination = await Read("read_report", new() { ["reportId"] = id, ["section"] = "combinations" }, turnId: turn.Id);

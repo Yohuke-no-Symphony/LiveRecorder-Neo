@@ -6,7 +6,7 @@
             @update:model-value="!$event && emit('close')">
     <ContentCard v-if="stage && task" :title="taskStageLabel(stage.id, task.type)" :title-id="titleId">
       <div class="stage-context">
-        <strong class="stage-task-title">{{ task.title || t('components.library.unnamedSession') }}</strong>
+        <strong class="stage-task-title">{{ task.title || taskTitle(task) }}</strong>
         <StatusChip :status="stage.state"/>
       </div>
       <TaskStages :stages="task.stages" :task-type="task.type" :selected-id="stage.id" expanded
@@ -15,9 +15,9 @@
         t('taskHistory.workerOffline') }}<template v-if="task.lastUpdatedAtUtc"> · {{ formatDate(task.lastUpdatedAtUtc) }}</template>
       </v-alert>
       <TaskStageDetails :stage="stage" :task-type="task.type" :error="taskStageError(stage, task.error)"/>
-      <TaskStageLogs v-if="logsOpen && auth.isAdmin" :task="task" :stage-id="stage.id" :scope="scope"/>
+      <TaskStageLogs v-if="logsOpen && auth.isAdmin && scope !== 'collection'" :task="task" :stage-id="stage.id" :scope="scope"/>
       <template #actions>
-        <v-btn v-if="auth.isAdmin" variant="text" prepend-icon="mdi-text-box-search-outline" :aria-expanded="logsOpen"
+        <v-btn v-if="auth.isAdmin && scope !== 'collection'" variant="text" prepend-icon="mdi-text-box-search-outline" :aria-expanded="logsOpen"
                @click="logsOpen = !logsOpen">{{ t(logsOpen ? 'taskHistory.hideLogs' : 'taskHistory.viewLogs') }}</v-btn>
         <v-btn variant="text" @click="emit('close')">{{ t('views.common.close') }}</v-btn>
       </template>
@@ -31,7 +31,7 @@ import {useI18n} from 'vue-i18n'
 import type {TaskScope, TaskSummary} from '@/models/taskHistory'
 import {useAuthStore} from '@/stores/auth'
 import {formatDate} from '@/utilities/format'
-import {taskKey, taskStageError, taskStageLabel} from '@/utilities/taskHistory'
+import {taskKey, taskStageError, taskStageLabel, taskTitle} from '@/utilities/taskHistory'
 import ContentCard from '@/components/common/ContentCard.vue'
 import StatusChip from '@/components/common/StatusChip.vue'
 import MedalCollectionTaskDialog from '@/components/operationsAnalytics/MedalCollectionTaskDialog.vue'
@@ -50,7 +50,11 @@ const auth = useAuthStore()
 const titleId = useId()
 const selectedId = ref(props.stageId)
 const logsOpen = ref(false)
-const stage = computed(() => props.task?.stages.find(value => value.id === selectedId.value))
+const stage = computed(() => {
+  const stages = props.task?.stages ?? []
+  if (selectedId.value) { return stages.find(value => value.id === selectedId.value) }
+  return stages.find(value => ['Running', 'Failed', 'Partial', 'Interrupted', 'Cancelled', 'Waiting'].includes(value.state)) ?? stages[0]
+})
 watch([() => props.task && taskKey(props.task), () => props.stageId], () => {
   selectedId.value = props.stageId
 })

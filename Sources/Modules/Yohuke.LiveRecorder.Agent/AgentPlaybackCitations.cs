@@ -8,7 +8,7 @@ namespace Yohuke.LiveRecorder.Agent;
 internal sealed partial class AgentPlaybackCitations(JsonObject issued)
 {
     private const string ORIGIN = """(?:(?i:https?):)?//[^/?#\s<>"'()`\\]+""";
-    private const string PLAYBACK_PATH = """(?<path>/sessions/(?:[^\s<>"'()`\\]|\\u0026)+)""";
+    private const string PLAYBACK_PATH = """(?<path>/(?:sessions|archives/live)/(?:[^\s<>"'()`\\]|\\u0026)+)""";
 
     internal static AgentPlaybackCitations Restore(JsonObject journal, JsonArray? priorUrls)
     {
@@ -29,7 +29,8 @@ internal sealed partial class AgentPlaybackCitations(JsonObject issued)
     internal void Record(string tool, JsonNode? result, int draftOffset)
     {
         if (tool is "create_playback_link" or "read_evidence" && result is JsonObject receipt &&
-            receipt["url"]?.GetValue<string>() is { } path && path.StartsWith("/sessions/", StringComparison.Ordinal))
+            receipt["url"]?.GetValue<string>() is { } path &&
+            (path.StartsWith("/sessions/", StringComparison.Ordinal) || path.StartsWith("/archives/live/", StringComparison.Ordinal)))
         {
             issued.TryAdd(path, draftOffset);
         }
@@ -57,7 +58,7 @@ internal sealed partial class AgentPlaybackCitations(JsonObject issued)
 
     internal byte[] Html(byte[] source)
     {
-        if (issued.Count == 0 || source.AsSpan().IndexOf("/sessions/"u8) < 0)
+        if (issued.Count == 0 || source.AsSpan().IndexOf("/sessions/"u8) < 0 && source.AsSpan().IndexOf("/archives/live/"u8) < 0)
         {
             return source;
         }

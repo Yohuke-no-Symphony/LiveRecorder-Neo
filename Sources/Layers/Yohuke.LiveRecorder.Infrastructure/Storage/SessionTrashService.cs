@@ -13,300 +13,154 @@ using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Storage;
 
-/// <summary>以可恢复日志回收场次目录，并在清理前检查共享媒体和弹幕的引用。</summary>
-public sealed class SessionTrashService(IMongoContext context, ISettingsStore settingsStore, IAppPaths paths)
+/// <summary>使用可恢复日志回收录像媒体和媒体索引，独立保留直播数据。</summary>
+public sealed class SessionTrashService(IMongoContext context, ISettingsStore settingsStore, IAppPaths paths,
+    EventArchiveReader? eventReader = null)
 {
     private const string JOURNAL_NAME = "session-entry.json";
+    private IMongoCollection<TrashEntry> Entries => context.Collection<TrashEntry>("trash");
+    private IMongoCollection<BroadcastSession> Sessions => context.Collection<BroadcastSession>("sessions");
+    private IMongoCollection<RecordingSegment> Segments => context.Collection<RecordingSegment>("segments");
+    private TranscodeLifecycle Transcodes => new(context, paths);
 
-    /// <summary>将已结束且没有活动作业的场次移入回收站。</summary>
+    /// <summary>将已结束且没有活动作业的录像移入回收站。</summary>
     public async Task TrashAsync(string id, string ownerId, CancellationToken cancellationToken = default)
     {
         await using var libraryLock = await SessionLibraryLock.AcquireAsync(paths.RecordsDirectory, cancellationToken);
         await TrashCoreAsync(id, ownerId, false, cancellationToken);
     }
 
-    /// <summary>更新正常场次的永久保留标记，取消时重新计时，并同步保存可重建的场次清单。</summary>
+    /// <summary>更新录像的永久保留标记，取消时从当前时间重新计时。</summary>
     public async Task<BroadcastSession> SetPermanentAsync(string id, bool isPermanent, CancellationToken cancellationToken = default)
     {
         await using var libraryLock = await SessionLibraryLock.AcquireAsync(paths.RecordsDirectory, cancellationToken);
-        var session = await context.Collection<BroadcastSession>("sessions")
-                          .Find(x => x.Id == id && !x.IsTrashed && !x.IsHidden && x.ProjectionReady)
-                          .FirstOrDefaultAsync(cancellationToken)
-                      ?? throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
-        if (await context.Collection<TrashEntry>("trash").Find(x => x.EntityId == id && x.Kind == "Session")
-                .AnyAsync(cancellationToken) || await FindJournalAsync(id, cancellationToken) is not null)
+        var session = await RequireSessionAsync(id, cancellationToken);
+        if (session.MediaState != SessionMediaState.Available || session.IsTrashed)
+        {
+            throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
+        }
+
+        if (await FindJournalAsync(id, cancellationToken) is not null ||
+            await Entries.Find(x => x.EntityId == id && x.Kind == "Session").AnyAsync(cancellationToken))
         {
             throw new InfrastructureException(MessageCode.STORAGE_OPERATION_IN_PROGRESS, 409);
         }
 
-        var segments = await context.Collection<RecordingSegment>("segments").Find(x => x.SessionId == id)
-            .ToListAsync(cancellationToken);
-        var persisted = await SessionManifestFiles.SetPermanentAsync(
-            new() { Session = session, Segments = segments }, ResolveDirectory(session.DirectoryPath),
-            isPermanent, cancellationToken);
-        await context.Collection<BroadcastSession>("sessions").UpdateOneAsync(x => x.Id == id,
+        var segments = await Segments.Find(x => x.SessionId == id).ToListAsync(cancellationToken);
+        var persisted = await SessionManifestFiles.SetPermanentAsync(new() { Session = session, Segments = segments },
+            ResolveDirectory(session.DirectoryPath), isPermanent, cancellationToken);
+        await Sessions.UpdateOneAsync(x => x.Id == id,
             Builders<BroadcastSession>.Update.Set(x => x.IsPermanent, persisted.IsPermanent)
-                .Set(x => x.RetentionStartedAtUtc, persisted.RetentionStartedAtUtc),
-            cancellationToken: cancellationToken);
+                .Set(x => x.RetentionStartedAtUtc, persisted.RetentionStartedAtUtc), cancellationToken: cancellationToken);
         session.IsPermanent = persisted.IsPermanent;
         session.RetentionStartedAtUtc = persisted.RetentionStartedAtUtc;
         return session;
     }
 
-    private async Task TrashCoreAsync(string id, string ownerId, bool expiredOnly,
-        CancellationToken cancellationToken)
-    {
-        await SessionSegmentTrashFiles.EnsureNoPendingAsync(paths.RecordsDirectory, id, cancellationToken);
-        await LiveMarkerProjectionGuard.EnsureWritableAsync(paths.RecordsDirectory, id, cancellationToken);
-        var existing = await context.Collection<TrashEntry>("trash").Find(x => x.EntityId == id && x.Kind == "Session")
-            .FirstOrDefaultAsync(cancellationToken);
-        if (existing is not null)
-        {
-            if (existing.State is "Pending" or "Moving")
-            {
-                await CompleteMoveAsync(await ReadJournalAsync(existing.Id, cancellationToken), cancellationToken);
-            }
-            else if (existing.State != "Active")
-            {
-                throw new InfrastructureException(MessageCode.STORAGE_OPERATION_IN_PROGRESS, 409);
-            }
-
-            return;
-        }
-
-        var interrupted = await FindJournalAsync(id, cancellationToken);
-        if (interrupted is not null)
-        {
-            if (interrupted.Entry.State is "Restoring" or "Restored")
-            {
-                await CompleteRestoreAsync(interrupted, cancellationToken);
-            }
-            else if (interrupted.Entry.State == "Purging")
-            {
-                await CompletePurgeAsync(interrupted, cancellationToken);
-            }
-            else
-            {
-                await CompleteMoveAsync(interrupted, cancellationToken);
-                return;
-            }
-        }
-
-        var session = await context.Collection<BroadcastSession>("sessions").Find(x => x.Id == id)
-                          .FirstOrDefaultAsync(cancellationToken)
-                      ?? throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
-        var settings = await settingsStore.GetAsync(cancellationToken);
-        if (expiredOnly)
-        {
-            await SynchronizeRetentionAsync(session, cancellationToken);
-            if (!IsExpired(session, settings, DateTime.UtcNow))
-            {
-                return;
-            }
-        }
-
-        if (session.IsHidden || !session.ProjectionReady)
-        {
-            throw new InfrastructureException(MessageCode.LIBRARY_DELETE_NOT_EDITABLE, 409);
-        }
-
-        var segments = await context.Collection<RecordingSegment>("segments").Find(x => x.SessionId == id)
-            .ToListAsync(cancellationToken);
-        if (session.EndedAtUtc is null || session.State == "Recording" || segments.Any(x => !x.IsClosed))
-        {
-            throw new InfrastructureException(MessageCode.LIBRARY_DELETE_RECORDING_ACTIVE, 409);
-        }
-
-        if (await HasActiveJobAsync(id, cancellationToken))
-        {
-            throw new InfrastructureException(MessageCode.LIBRARY_DELETE_JOB_ACTIVE, 409);
-        }
-
-        var entry = new TrashEntry
-        {
-            Kind = "Session",
-            OwnerId = ownerId,
-            EntityId = session.Id,
-            Title = session.Title,
-            OriginalRelativePath = session.DirectoryPath,
-            Bytes = session.TotalBytes > 0
-                ? session.TotalBytes
-                : segments.Where(x => x.Revision == session.MediaRevision).Sum(x => x.CommittedBytes),
-            RetainedInPlace = await HasReferencesAsync(session.DirectoryPath, session.Id, cancellationToken)
-        };
-        entry.PurgeAtUtc = TrashRetentionPolicy.GetPurgeAtUtc(entry, settings);
-        entry.TrashRelativePath = Path.Combine(".trash", entry.Id, "recording");
-        var journal = new SessionTrashJournal
-            { Entry = entry, Manifest = new() { Session = session, Segments = segments } };
-        await new TranscodeLifecycle(context, paths).MarkDirtyAsync(
-            segments.Select(segment => TranscodeAssetRegistry.AssetId(session, segment)).ToArray(), cancellationToken);
-        await context.Collection<TrashEntry>("trash").Indexes.CreateOneAsync(new CreateIndexModel<TrashEntry>(
-                Builders<TrashEntry>.IndexKeys.Ascending(x => x.EntityId),
-                new CreateIndexOptions { Name = "trash_entity_unique", Unique = true }),
-            cancellationToken: cancellationToken);
-        await PersistAsync(journal, cancellationToken);
-        await CompleteMoveAsync(journal, cancellationToken);
-    }
-
-    /// <summary>恢复当前回收意图，不让过期请求重新移动已恢复的目录。</summary>
+    /// <summary>恢复当前录像回收条目，重新开始自动回收期限。</summary>
     public async Task RestoreAsync(TrashEntry entry, CancellationToken cancellationToken = default)
     {
         await using var libraryLock = await SessionLibraryLock.AcquireAsync(paths.RecordsDirectory, cancellationToken);
-        var current = await CurrentAsync(entry.Id, cancellationToken);
-        if (current is null)
+        if (!await Entries.Find(x => x.Id == entry.Id && x.Kind == "Session").AnyAsync(cancellationToken))
         {
             return;
         }
 
-        var journal = await ReadJournalAsync(current.Id, cancellationToken);
+        var journal = await ReadJournalAsync(JournalPath(entry.Id), cancellationToken);
         if (journal.Entry.State == "Purging")
         {
             throw new InfrastructureException(MessageCode.STORAGE_PURGING, 409);
         }
 
+        await ConvertLegacyAsync(journal, cancellationToken);
         if (journal.Entry.State is "Pending" or "Moving")
         {
             await CompleteMoveAsync(journal, cancellationToken);
         }
-
         await CompleteRestoreAsync(journal, cancellationToken);
     }
 
-    /// <summary>删除回收场次及无人再使用的源档案，保留其他场次仍在引用的文件。</summary>
+    /// <summary>彻底清理当前录像的回收文件，保留仍可恢复或仍有引用的资产。</summary>
     public async Task PurgeAsync(TrashEntry entry, CancellationToken cancellationToken = default)
     {
         await using var libraryLock = await SessionLibraryLock.AcquireAsync(paths.RecordsDirectory, cancellationToken);
-        var current = await CurrentAsync(entry.Id, cancellationToken);
-        if (current is null)
+        if (!await Entries.Find(x => x.Id == entry.Id && x.Kind == "Session").AnyAsync(cancellationToken))
         {
             return;
         }
 
-        var journal = await ReadJournalAsync(current.Id, cancellationToken);
-        if (journal.Entry.State is "Restoring" or "Restored")
-        {
-            await CompleteRestoreAsync(journal, cancellationToken);
-            return;
-        }
-
-        if (journal.Entry.State is "Pending" or "Moving")
-        {
-            await CompleteMoveAsync(journal, cancellationToken);
-        }
-
-        await CompletePurgeAsync(journal, cancellationToken);
+        var journal = await ReadJournalAsync(JournalPath(entry.Id), cancellationToken);
+        await ConvertLegacyAsync(journal, cancellationToken);
+        await ResumeAsync(journal, true, cancellationToken);
     }
 
-    /// <summary>恢复磁盘日志中的中断操作，按保留期限清理场次及无引用源文件。</summary>
+    /// <summary>恢复中断操作并处理达到录像或回收保留期限的条目。</summary>
     public async Task MaintainAsync(CancellationToken cancellationToken = default)
     {
         await using var libraryLock = await SessionLibraryLock.AcquireAsync(paths.RecordsDirectory, cancellationToken);
-        var trashRoot = MediaPaths.Resolve(paths.RecordsDirectory, ".trash");
-        if (Directory.Exists(trashRoot))
+        var settings = await settingsStore.GetAsync(cancellationToken);
+        foreach (var path in JournalPaths())
         {
-            foreach (var directory in Directory.EnumerateDirectories(trashRoot))
+            try
             {
-                var journalPath = Path.Combine(directory, JOURNAL_NAME);
-                if (!File.Exists(journalPath))
+                var journal = await ReadJournalAsync(path, cancellationToken);
+                await ConvertLegacyAsync(journal, cancellationToken);
+                var purgeAt = TrashRetentionPolicy.GetPurgeAtUtc(journal.Entry, settings);
+                if (journal.Entry.PurgeAtUtc != purgeAt)
                 {
-                    continue;
+                    journal.Entry.PurgeAtUtc = purgeAt;
+                    await PersistAsync(journal, cancellationToken);
                 }
-
-                try
-                {
-                    var journal = await ReadAsync<SessionTrashJournal>(journalPath, cancellationToken);
-                    var settings = await settingsStore.GetAsync(cancellationToken);
-                    var purgeAt = TrashRetentionPolicy.GetPurgeAtUtc(journal.Entry, settings);
-                    if (journal.Entry.PurgeAtUtc != purgeAt)
-                    {
-                        journal.Entry.PurgeAtUtc = purgeAt;
-                        await PersistAsync(journal, cancellationToken);
-                    }
-
-                    if (journal.Entry.State is "Restoring" or "Restored")
-                    {
-                        await CompleteRestoreAsync(journal, cancellationToken);
-                    }
-                    else if (journal.Entry.State == "Purging" || journal.Entry.PurgeAtUtc <= DateTime.UtcNow)
-                    {
-                        if (journal.Entry.State is "Pending" or "Moving")
-                        {
-                            await CompleteMoveAsync(journal, cancellationToken);
-                        }
-
-                        await CompletePurgeAsync(journal, cancellationToken);
-                    }
-                    else
-                    {
-                        await CompleteMoveAsync(journal, cancellationToken);
-                    }
-                }
-                catch (InfrastructureException error) when (error.StatusCode is 409 or 410)
-                {
-                }
+                await ResumeAsync(journal, purgeAt <= DateTime.UtcNow, cancellationToken);
+            }
+            catch (InfrastructureException error) when (error.StatusCode is 409 or 410)
+            {
             }
         }
 
-        var retentionSettings = await settingsStore.GetAsync(cancellationToken);
-        if (retentionSettings.RecordingRetentionDays > 0)
-        {
-            var deadline = DateTime.UtcNow.AddDays(-retentionSettings.RecordingRetentionDays);
-            var expired = await context.Collection<BroadcastSession>("sessions")
-                .Find(Builders<BroadcastSession>.Filter.Where(x => !x.IsTrashed && !x.IsHidden && x.ProjectionReady &&
-                           x.EndedAtUtc != null && x.EndedAtUtc <= deadline &&
-                           (x.RetentionStartedAtUtc == null || x.RetentionStartedAtUtc <= deadline)) &
-                      Builders<BroadcastSession>.Filter.Ne(x => x.IsPermanent, true))
-                .ToListAsync(cancellationToken);
-            foreach (var session in expired)
-            {
-                try
-                {
-                    await TrashCoreAsync(session.Id, "", true, cancellationToken);
-                }
-                catch (InfrastructureException error) when (error.StatusCode is 409 or 410)
-                {
-                }
-            }
-        }
-
-        await CollectHiddenSourcesAsync(cancellationToken);
-        await CollectRetiredSourcesAsync(cancellationToken);
-    }
-
-    private async Task SynchronizeRetentionAsync(BroadcastSession session, CancellationToken cancellationToken)
-    {
-        var path = Path.Combine(ResolveDirectory(session.DirectoryPath), "场次.json");
-        var persisted = await SessionManifestFiles.ReadSessionAsync(path, cancellationToken);
-        if (persisted is null)
+        if (settings.RecordingRetentionDays <= 0)
         {
             return;
         }
 
-        if (persisted.Id != session.Id)
+        var deadline = DateTime.UtcNow.AddDays(-settings.RecordingRetentionDays);
+        var filter = Builders<BroadcastSession>.Filter.Where(x => !x.IsTrashed && !x.IsHidden && x.ProjectionReady &&
+            x.EndedAtUtc != null && x.EndedAtUtc <= deadline &&
+            (x.RetentionStartedAtUtc == null || x.RetentionStartedAtUtc <= deadline)) &
+            Builders<BroadcastSession>.Filter.Ne(x => x.IsPermanent, true) &
+            Builders<BroadcastSession>.Filter.Nin(x => x.MediaState,
+                [SessionMediaState.None, SessionMediaState.InTrash, SessionMediaState.Purged]);
+        var expired = await Sessions.Find(filter).Project(x => x.Id).ToListAsync(cancellationToken);
+        foreach (var id in expired)
         {
-            throw new InvalidDataException("Session manifest identity does not match the recording.");
+            try
+            {
+                await TrashCoreAsync(id, "", true, cancellationToken);
+            }
+            catch (InfrastructureException error) when (error.StatusCode is 404 or 409 or 410)
+            {
+            }
         }
-
-        if (session.IsPermanent == persisted.IsPermanent &&
-            session.RetentionStartedAtUtc == persisted.RetentionStartedAtUtc)
-        {
-            return;
-        }
-
-        session.IsPermanent = persisted.IsPermanent;
-        session.RetentionStartedAtUtc = persisted.RetentionStartedAtUtc;
-        await context.Collection<BroadcastSession>("sessions").UpdateOneAsync(x => x.Id == session.Id,
-            Builders<BroadcastSession>.Update.Set(x => x.IsPermanent, session.IsPermanent)
-                .Set(x => x.RetentionStartedAtUtc, session.RetentionStartedAtUtc),
-            cancellationToken: cancellationToken);
     }
 
-    private static bool IsExpired(BroadcastSession session, ServerSettings settings, DateTime now)
+    internal async Task UpgradeLegacyUnderLibraryLockAsync(CancellationToken cancellationToken)
     {
-        return SessionRetentionPolicy.IsExpired(session, settings, now);
+        foreach (var path in JournalPaths())
+        {
+            var journal = await ReadJournalAsync(path, cancellationToken);
+            await ConvertLegacyAsync(journal, cancellationToken);
+            try
+            {
+                await ResumeAsync(journal, false, cancellationToken);
+            }
+            catch (InfrastructureException error) when (journal.Entry.State == "Pending" && error.StatusCode == 409)
+            {
+                // A queued media operation can finish after startup, before maintenance retries this intent.
+            }
+        }
     }
 
-    /// <summary>启动重建只扫描正式录播目录，不把回收目录和操作日志作为新录播导入。</summary>
+    /// <summary>启动重建只扫描正式清单，跳过回收和操作日志目录。</summary>
     public static bool CanReconcile(string recordsRoot, string manifestPath)
     {
         var relative = Path.GetRelativePath(recordsRoot, manifestPath);
@@ -314,311 +168,396 @@ public sealed class SessionTrashService(IMongoContext context, ISettingsStore se
         return first is not (".trash" or ".work");
     }
 
-    private async Task CompleteMoveAsync(SessionTrashJournal journal, CancellationToken cancellationToken)
+    private async Task TrashCoreAsync(string id, string ownerId, bool expiredOnly, CancellationToken ct)
     {
-        var entry = journal.Entry;
-        await LiveMarkerProjectionGuard.EnsureWritableAsync(paths.RecordsDirectory, entry.EntityId, cancellationToken);
-        var source = ResolveDirectory(entry.OriginalRelativePath);
-        var destination = ResolveDirectory(entry.TrashRelativePath);
-        if (entry.State is "Pending" or "Moving")
+        var existing = await FindJournalAsync(id, ct);
+        if (existing is not null)
         {
-            if (await HasActiveJobAsync(entry.EntityId, cancellationToken))
-            {
-                throw new InfrastructureException(MessageCode.LIBRARY_DELETE_JOB_ACTIVE, 409);
-            }
-
-            var latest = await context.Collection<BroadcastSession>("sessions").Find(x => x.Id == entry.EntityId)
-                .FirstOrDefaultAsync(cancellationToken);
-            if (latest is { IsTrashed: false })
-            {
-                if (latest.IsHidden || !latest.ProjectionReady)
-                {
-                    throw new InfrastructureException(MessageCode.LIBRARY_DELETE_NOT_EDITABLE, 409);
-                }
-
-                var segments = await context.Collection<RecordingSegment>("segments")
-                    .Find(x => x.SessionId == latest.Id)
-                    .ToListAsync(cancellationToken);
-                if (latest.EndedAtUtc is null || latest.State == "Recording" || segments.Any(x => !x.IsClosed))
-                {
-                    throw new InfrastructureException(MessageCode.LIBRARY_DELETE_RECORDING_ACTIVE, 409);
-                }
-
-                journal.Manifest = new() { Session = latest, Segments = segments };
-            }
-
-            if (Directory.Exists(source))
-            {
-                entry.RetainedInPlace |=
-                    await HasReferencesAsync(entry.OriginalRelativePath, entry.EntityId, cancellationToken);
-            }
-        }
-
-        if (!entry.RetainedInPlace && Directory.Exists(source) && Directory.Exists(destination))
-        {
-            throw new InfrastructureException(MessageCode.STORAGE_TRASH_PATH_CONFLICT, 409);
-        }
-
-        if (entry.State != "Active")
-        {
-            entry.State = "Moving";
-            await PersistAsync(journal, cancellationToken);
-        }
-
-        journal.Manifest.Session.IsTrashed = true;
-        await context.Collection<RecordingSessionReceipt>("recordingSessions").UpdateOneAsync(value => value.Id == journal.Manifest.Session.Id,
-            Builders<RecordingSessionReceipt>.Update.Set(value => value.Retired, true), cancellationToken: cancellationToken);
-        var actual = entry.RetainedInPlace || Directory.Exists(source) ? source : destination;
-        await SaveManifestAsync(journal.Manifest, actual, true, cancellationToken);
-        if (!entry.RetainedInPlace && Directory.Exists(source))
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            Directory.Move(source, destination);
-        }
-
-        entry.State = "Active";
-        await PersistAsync(journal, cancellationToken);
-        await new TranscodeLifecycle(context, paths).ReconcileUnderLibraryLockAsync(cancellationToken,
-            journal.Manifest.Segments.Select(segment => TranscodeAssetRegistry.AssetId(journal.Manifest.Session, segment)).ToArray());
-    }
-
-    private async Task CompleteRestoreAsync(SessionTrashJournal journal, CancellationToken cancellationToken)
-    {
-        await new TranscodeLifecycle(context, paths).MarkDirtyAsync(
-            journal.Manifest.Segments.Select(segment => TranscodeAssetRegistry.AssetId(journal.Manifest.Session, segment)).ToArray(), cancellationToken);
-        var entry = journal.Entry;
-        if (entry.State == "Restored")
-        {
-            await FinishAsync(journal, cancellationToken);
+            await ConvertLegacyAsync(existing, ct);
+            await ResumeAsync(existing, false, ct);
             return;
         }
 
-        var source = ResolveDirectory(entry.TrashRelativePath);
-        var destination = ResolveDirectory(entry.OriginalRelativePath);
-        if (!entry.RetainedInPlace)
+        var session = await RequireSessionAsync(id, ct);
+        if (session.MediaState != SessionMediaState.Available || session.IsTrashed)
         {
-            if (Directory.Exists(destination) && (entry.State != "Restoring" || Directory.Exists(source)))
+            throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
+        }
+
+        var settings = await settingsStore.GetAsync(ct);
+        if (expiredOnly)
+        {
+            var persisted = await ReadManifestAsync(session.DirectoryPath, ct);
+            if (persisted is not null)
+            {
+                session.IsPermanent = persisted.Session.IsPermanent;
+                session.RetentionStartedAtUtc = persisted.Session.RetentionStartedAtUtc;
+                await Sessions.UpdateOneAsync(x => x.Id == id, Builders<BroadcastSession>.Update
+                    .Set(x => x.IsPermanent, session.IsPermanent).Set(x => x.RetentionStartedAtUtc, session.RetentionStartedAtUtc),
+                    cancellationToken: ct);
+            }
+            if (!SessionRetentionPolicy.IsExpired(session, settings, DateTime.UtcNow))
+            {
+                return;
+            }
+        }
+
+        var segments = await Segments.Find(x => x.SessionId == id).ToListAsync(ct);
+        await EnsureEditableAsync(session, segments, ct);
+        var entry = new TrashEntry
+        {
+            Kind = "Session",
+            OwnerId = ownerId,
+            EntityId = session.Id,
+            Title = session.Title,
+            OriginalRelativePath = session.DirectoryPath
+        };
+        entry.PurgeAtUtc = TrashRetentionPolicy.GetPurgeAtUtc(entry, settings);
+        entry.TrashRelativePath = Path.Combine(".trash", entry.Id, "recording");
+        var journal = new SessionTrashJournal
+        {
+            Entry = entry, Manifest = new() { Session = session, Segments = segments }, MediaFiles = []
+        };
+        await Entries.Indexes.CreateOneAsync(new CreateIndexModel<TrashEntry>(
+            Builders<TrashEntry>.IndexKeys.Ascending(x => x.EntityId),
+            new CreateIndexOptions { Name = "trash_entity_unique", Unique = true }), cancellationToken: ct);
+        await PersistAsync(journal, ct);
+        await CompleteMoveAsync(journal, ct);
+    }
+
+    private async Task ResumeAsync(SessionTrashJournal journal, bool purge, CancellationToken ct)
+    {
+        if (journal.Entry.State is "Restoring" or "Restored")
+        {
+            await CompleteRestoreAsync(journal, ct);
+            return;
+        }
+
+        if (journal.Entry.State != "Purging")
+        {
+            await CompleteMoveAsync(journal, ct);
+        }
+        if (purge || journal.PurgeRequested || journal.Entry.State == "Purging")
+        {
+            await CompletePurgeAsync(journal, ct);
+        }
+    }
+
+    private async Task EnsureEditableAsync(BroadcastSession session, List<RecordingSegment> segments, CancellationToken ct)
+    {
+        await SessionSegmentTrashFiles.EnsureNoPendingAsync(paths.RecordsDirectory, session.Id, ct);
+        await LiveMarkerProjectionGuard.EnsureWritableAsync(paths.RecordsDirectory, session.Id, ct);
+        if (session.IsHidden || !session.ProjectionReady)
+        {
+            throw new InfrastructureException(MessageCode.LIBRARY_DELETE_NOT_EDITABLE, 409);
+        }
+        if (session.EndedAtUtc is null || session.State == "Recording" || segments.Any(segment => !segment.IsClosed))
+        {
+            throw new InfrastructureException(MessageCode.LIBRARY_DELETE_RECORDING_ACTIVE, 409);
+        }
+        if (await context.Collection<MediaJob>("jobs").Find(x => x.SessionId == session.Id &&
+            (x.State == "Queued" || x.State == "Running" || x.State == "Publishing")).AnyAsync(ct))
+        {
+            throw new InfrastructureException(MessageCode.LIBRARY_DELETE_JOB_ACTIVE, 409);
+        }
+    }
+
+    private async Task PlanFilesAsync(SessionTrashJournal journal, CancellationToken ct)
+    {
+        var session = journal.Manifest.Session;
+        var segments = journal.Manifest.Segments;
+        var references = await new MediaFileReferenceService(context, paths).GetReferencedFilesAsync(
+            segments.Select(segment => segment.Id).ToArray(), journal.Entry.Id, ct);
+        var original = ResolveDirectory(session.DirectoryPath);
+        var files = new List<SessionMediaTrashFile>();
+        var mediaPaths = segments.SelectMany(segment => new[]
+        {
+            segment.RootRelativePath ?? Path.Combine(session.DirectoryPath, segment.RelativePath),
+            segment.RootIndexRelativePath ?? (string.IsNullOrEmpty(segment.IndexRelativePath)
+                ? null : Path.Combine(session.DirectoryPath, segment.IndexRelativePath))
+        }).OfType<string>().Select(path => MediaPaths.Resolve(paths.RecordsDirectory, path)).Distinct(references.Comparer);
+        foreach (var path in mediaPaths.Where(File.Exists))
+        {
+            var relative = Path.GetRelativePath(paths.RecordsDirectory, path);
+            var local = Path.GetRelativePath(original, path);
+            var outside = local == ".." || local.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+            var destination = outside
+                ? Path.Combine(".trash", journal.Entry.Id, "shared-recording", relative)
+                : Path.Combine(journal.Entry.TrashRelativePath, local);
+            files.Add(new()
+            {
+                OriginalRelativePath = relative,
+                TrashRelativePath = destination,
+                RetainedInPlace = references.Contains(path)
+            });
+        }
+        journal.MediaFiles = files;
+        journal.Entry.RetainedInPlace = files.Any(file => file.RetainedInPlace);
+        journal.Entry.Bytes = segments.Where(x => x.Revision == session.MediaRevision).Sum(x => x.CommittedBytes);
+    }
+
+    private async Task CompleteMoveAsync(SessionTrashJournal journal, CancellationToken ct)
+    {
+        var entry = journal.Entry;
+        var id = entry.EntityId;
+        if (entry.State == "Active")
+        {
+            if (!await Sessions.Find(x => x.Id == id && x.MediaState == SessionMediaState.InTrash).AnyAsync(ct))
+            {
+                await SaveStateAsync(journal, SessionMediaState.InTrash, ct);
+            }
+            await Entries.ReplaceOneAsync(x => x.Id == entry.Id, entry, new ReplaceOptions { IsUpsert = true }, ct);
+            return;
+        }
+
+        if (entry.State == "Pending")
+        {
+            var latest = await Sessions.Find(x => x.Id == id).FirstOrDefaultAsync(ct);
+            if (latest is { MediaState: SessionMediaState.Available, IsTrashed: false })
+            {
+                journal.Manifest.Session = latest;
+                journal.Manifest.Segments = await Segments.Find(x => x.SessionId == id).ToListAsync(ct);
+                await EnsureEditableAsync(latest, journal.Manifest.Segments, ct);
+            }
+
+            await PlanFilesAsync(journal, ct);
+            await SaveArchiveMetadataAsync(journal.Manifest, ct);
+            entry.State = "Moving";
+            await PersistAsync(journal, ct);
+        }
+
+        await MarkDirtyAsync(journal, ct);
+        await SaveStateAsync(journal, SessionMediaState.InTrash, ct);
+        foreach (var file in journal.MediaFiles!.Where(file => !file.RetainedInPlace))
+        {
+            MoveFile(file.OriginalRelativePath, file.TrashRelativePath);
+        }
+
+        entry.State = "Active";
+        await PersistAsync(journal, ct);
+        await Transcodes.ReconcileUnderLibraryLockAsync(ct, AssetIds(journal));
+    }
+
+    private async Task CompleteRestoreAsync(SessionTrashJournal journal, CancellationToken ct)
+    {
+        var entry = journal.Entry;
+        if (entry.State == "Restored")
+        {
+            await FinishAsync(journal, ct);
+            return;
+        }
+
+        var resuming = entry.State == "Restoring";
+        var files = journal.MediaFiles!;
+        foreach (var file in files)
+        {
+            var original = MediaPaths.Resolve(paths.RecordsDirectory, file.OriginalRelativePath);
+            var trash = MediaPaths.Resolve(paths.RecordsDirectory, file.TrashRelativePath);
+            if (file.RetainedInPlace)
+            {
+                if (!File.Exists(original))
+                {
+                    throw new InfrastructureException(MessageCode.STORAGE_TRASH_FILE_MISSING, 410);
+                }
+                continue;
+            }
+            if (File.Exists(original) && (!resuming || File.Exists(trash)))
             {
                 throw new InfrastructureException(MessageCode.STORAGE_RESTORE_DESTINATION_EXISTS, 409);
             }
-
-            if (!Directory.Exists(source) && !Directory.Exists(destination))
+            if (!File.Exists(original) && !File.Exists(trash))
             {
                 throw new InfrastructureException(MessageCode.STORAGE_TRASH_FILE_MISSING, 410);
             }
         }
 
-        if (entry.State != "Restoring" || journal.Manifest.Session.RetentionStartedAtUtc is null)
+        await MarkDirtyAsync(journal, ct);
+        if (!resuming)
         {
             journal.Manifest.Session.RetentionStartedAtUtc = DateTime.UtcNow;
         }
-
         entry.State = "Restoring";
-        await PersistAsync(journal, cancellationToken);
-        if (!entry.RetainedInPlace && Directory.Exists(source))
+        await PersistAsync(journal, ct);
+        foreach (var file in files.Where(file => !file.RetainedInPlace))
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            Directory.Move(source, destination);
+            MoveFile(file.TrashRelativePath, file.OriginalRelativePath);
         }
 
-        journal.Manifest.Session.IsTrashed = false;
-        await context.Collection<RecordingSessionReceipt>("recordingSessions").UpdateOneAsync(value => value.Id == journal.Manifest.Session.Id,
-            Builders<RecordingSessionReceipt>.Update.Set(value => value.Retired, false), cancellationToken: cancellationToken);
-        await SaveManifestAsync(journal.Manifest, destination, false, cancellationToken);
+        await SaveStateAsync(journal, SessionMediaState.Available, ct);
         entry.State = "Restored";
-        await PersistAsync(journal, cancellationToken);
-        await FinishAsync(journal, cancellationToken);
+        await PersistAsync(journal, ct);
+        await FinishAsync(journal, ct);
     }
 
-    private async Task CompletePurgeAsync(SessionTrashJournal journal, CancellationToken cancellationToken)
+    private async Task CompletePurgeAsync(SessionTrashJournal journal, CancellationToken ct)
     {
-        await new TranscodeLifecycle(context, paths).MarkDirtyAsync(
-            journal.Manifest.Segments.Select(segment => TranscodeAssetRegistry.AssetId(journal.Manifest.Session, segment)).ToArray(), cancellationToken);
-        await SessionSegmentTrashFiles.EnsureNoEntriesAsync(paths.RecordsDirectory, journal.Entry.EntityId,
-            cancellationToken);
-        journal.Entry.State = "Purging";
-        await PersistAsync(journal, cancellationToken);
-        var directory = journal.Entry.RetainedInPlace
-            ? journal.Entry.OriginalRelativePath
-            : journal.Entry.TrashRelativePath;
-        await RetireManifestAsync(journal.Manifest, directory, cancellationToken);
-        await CollectHiddenSourcesAsync(cancellationToken);
-        await CollectRetiredSourcesAsync(cancellationToken);
-        await FinishAsync(journal, cancellationToken);
-    }
+        var entry = journal.Entry;
+        await SessionSegmentTrashFiles.EnsureNoEntriesAsync(paths.RecordsDirectory, entry.EntityId, ct);
+        await MarkDirtyAsync(journal, ct);
+        entry.State = "Purging";
+        await PersistAsync(journal, ct);
 
-    private async Task RetireManifestAsync(SessionManifest manifest, string actualDirectory,
-        CancellationToken cancellationToken)
-    {
-        var session = manifest.Session;
-        var actual = ResolveDirectory(actualDirectory);
-        new LiveMarkerFileStore(paths).DeleteAll(actualDirectory);
-        if (actualDirectory == session.DirectoryPath &&
-            await HasReferencesAsync(session.DirectoryPath, session.Id, cancellationToken))
+        var references = await new MediaFileReferenceService(context, paths).GetReferencedFilesAsync(
+            journal.Manifest.Segments.Select(segment => segment.Id).ToArray(), entry.Id, ct);
+        foreach (var file in journal.MediaFiles!)
         {
-            await JsonFiles.WriteAsync(RetiredPath(session.Id), manifest, cancellationToken);
-            File.Delete(Path.Combine(actual, "场次.json"));
-        }
-        else if (Directory.Exists(actual))
-        {
-            Directory.Delete(actual, true);
-        }
-
-        await context.Collection<RecordingSegment>("segments")
-            .DeleteManyAsync(x => x.SessionId == session.Id, cancellationToken);
-        await context.Collection<SessionBookmark>("sessionBookmarks")
-            .DeleteManyAsync(x => x.SessionId == session.Id, cancellationToken);
-        await context.Collection<BroadcastSession>("sessions")
-            .DeleteOneAsync(x => x.Id == session.Id, cancellationToken);
-    }
-
-    private async Task CollectHiddenSourcesAsync(CancellationToken cancellationToken)
-    {
-        var changed = true;
-        while (changed)
-        {
-            changed = false;
-            var sessions = await context.Collection<BroadcastSession>("sessions")
-                .Find(FilterDefinition<BroadcastSession>.Empty).ToListAsync(cancellationToken);
-            var referenced = sessions.SelectMany(x => x.GroupedSessionIds).ToHashSet(StringComparer.Ordinal);
-            foreach (var session in sessions.Where(x =>
-                         x.IsHidden && !x.IsTrashed && x.ProjectionReady && x.EndedAtUtc != null &&
-                         !referenced.Contains(x.Id)))
+            var path = MediaPaths.Resolve(paths.RecordsDirectory,
+                file.RetainedInPlace ? file.OriginalRelativePath : file.TrashRelativePath);
+            if (!references.Contains(path))
             {
-                if (await HasActiveJobAsync(session.Id, cancellationToken))
-                {
-                    continue;
-                }
-
-                var segments = await context.Collection<RecordingSegment>("segments")
-                    .Find(x => x.SessionId == session.Id).ToListAsync(cancellationToken);
-                if (segments.Any(x => !x.IsClosed))
-                {
-                    continue;
-                }
-
-                await RetireManifestAsync(new() { Session = session, Segments = segments }, session.DirectoryPath,
-                    cancellationToken);
-                changed = true;
+                File.Delete(path);
             }
         }
+
+        await SaveStateAsync(journal, SessionMediaState.Purged, ct);
+        await FinishAsync(journal, ct);
     }
 
-    private async Task CollectRetiredSourcesAsync(CancellationToken cancellationToken)
+    private async Task ConvertLegacyAsync(SessionTrashJournal journal, CancellationToken ct)
     {
-        var root = MediaPaths.Resolve(paths.RecordsDirectory, Path.Combine(".trash", ".sources"));
-        if (!Directory.Exists(root))
+        if (journal.MediaFiles is not null)
         {
             return;
         }
 
-        foreach (var file in Directory.EnumerateFiles(root, "*.json"))
+        var entry = journal.Entry;
+        var source = ResolveDirectory(entry.OriginalRelativePath);
+        var trash = ResolveDirectory(entry.TrashRelativePath);
+        if (Directory.Exists(trash))
         {
-            var manifest = await ReadAsync<SessionManifest>(file, cancellationToken);
-            if (await HasReferencesAsync(manifest.Session.DirectoryPath, null, cancellationToken))
+            if (Directory.Exists(source))
             {
-                if (!await HasReferencesAsync(manifest.Session.DirectoryPath, null, cancellationToken, false))
-                {
-                    await RemoveRetiredMediaAsync(manifest, cancellationToken);
-                }
-
-                continue;
+                throw new InfrastructureException(MessageCode.STORAGE_TRASH_PATH_CONFLICT, 409);
             }
+            Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+            Directory.Move(trash, source);
+        }
 
-            var directory = ResolveDirectory(manifest.Session.DirectoryPath);
-            if (Directory.Exists(directory))
+        var session = journal.Manifest.Session;
+        session.IsTrashed = false;
+        await SaveArchiveMetadataAsync(journal.Manifest, ct);
+        await PlanFilesAsync(journal, ct);
+        var oldState = entry.State;
+        journal.PurgeRequested = oldState == "Purging";
+        if (oldState is "Moving" or "Active" or "Purging")
+        {
+            entry.State = "Moving";
+        }
+        else if (oldState is "Restoring" or "Restored")
+        {
+            foreach (var file in journal.MediaFiles!)
             {
-                Directory.Delete(directory, true);
+                file.RetainedInPlace = true;
             }
+        }
 
-            File.Delete(file);
+        await PersistAsync(journal, ct);
+        if (oldState == "Restored")
+        {
+            await SaveStateAsync(journal, SessionMediaState.Available, ct);
         }
     }
 
-    private async Task<bool> HasReferencesAsync(string relativeDirectory, string? excludedId,
-        CancellationToken cancellationToken, bool includeDerivedOutputs = true)
+    private async Task SaveStateAsync(SessionTrashJournal journal, SessionMediaState state, CancellationToken ct)
     {
-        var directory = ResolveDirectory(relativeDirectory);
-        if ((await SessionSegmentTrashFiles.RetainedPathsAsync(paths.RecordsDirectory, cancellationToken))
-            .Any(relative => IsInside(relative, directory)))
+        var snapshot = journal.Manifest.Session;
+        var stored = await ReadManifestAsync(snapshot.DirectoryPath, ct);
+        if (stored is not null && stored.Session.Id != snapshot.Id)
         {
-            return true;
+            throw new InvalidDataException("Media retention session identity does not match its manifest.");
         }
-        var jobs = await context.Collection<MediaJob>("jobs")
-            .Find(x => x.State == "Queued" || x.State == "Running" || x.State == "Publishing" || x.State == "Completed")
-            .ToListAsync(cancellationToken);
-        if (includeDerivedOutputs)
+        var current = await Sessions.Find(x => x.Id == snapshot.Id).FirstOrDefaultAsync(ct);
+        var session = current ?? stored?.Session ?? snapshot;
+        if (stored?.Session.ArchiveState == SessionArchiveState.Purged)
         {
-            var clips = await context.Collection<Clip>("clips").Find(x => !x.IsTrashed || x.PublicationPending).ToListAsync(cancellationToken);
-            var clipIntents = await context.Collection<TrashEntry>("trash").Find(x => x.Kind == "Clip" &&
-                (x.State == "Pending" || x.State == "Moving" || x.State == "Restoring")).ToListAsync(cancellationToken);
-            if (clips.Any(x => IsInside(x.RelativePath, directory)) ||
-                clipIntents.Any(x => IsInside(x.OriginalRelativePath, directory)) ||
-                jobs.Any(x => x.State == "Completed" && x.Kind != "Clip" &&
-                              x.OutputRelativePaths.Any(output => IsInside(output, directory))))
-            {
-                return true;
-            }
+            session.ArchiveState = SessionArchiveState.Purged;
+            session.EventSources = [];
+            session.HasDanmu = false;
         }
-
-        var sessions = await context.Collection<BroadcastSession>("sessions")
-            .Find(FilterDefinition<BroadcastSession>.Empty).ToListAsync(cancellationToken);
-        var diskManifests = new List<SessionManifest>();
-        foreach (var file in Directory.EnumerateFiles(paths.RecordsDirectory, "场次.json",
-                     new EnumerationOptions
-                         { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
+        var restore = state == SessionMediaState.Available;
+        var segments = state == SessionMediaState.Purged ? [] : journal.Manifest.Segments;
+        session.ArchiveState = session.ArchiveState == SessionArchiveState.Legacy ? snapshot.ArchiveState : session.ArchiveState;
+        session.ArchiveDurationMs = snapshot.ArchiveDurationMs ?? session.ArchiveDurationMs;
+        session.ArchiveAnalysisDurationMs = snapshot.ArchiveAnalysisDurationMs ?? session.ArchiveAnalysisDurationMs;
+        session.ArchiveAnalysisGaps = snapshot.ArchiveAnalysisGaps ?? session.ArchiveAnalysisGaps;
+        session.MediaState = state;
+        session.IsTrashed = false;
+        session.TotalBytes = restore ? segments.Where(x => x.Revision == session.MediaRevision).Sum(x => x.CommittedBytes) : 0;
+        if (restore)
         {
-            if (CanReconcile(paths.RecordsDirectory, file))
-            {
-                diskManifests.Add(await ReadAsync<SessionManifest>(file, cancellationToken));
-            }
+            session.RetentionStartedAtUtc = snapshot.RetentionStartedAtUtc;
         }
 
-        sessions.AddRange(diskManifests.Select(x => x.Session));
-        var others = sessions.Where(x => x.Id != excludedId).ToList();
-        if (others.Any(x => IsInside(x.DirectoryPath, directory) ||
-                            x.CoverRelativePath is { } cover && IsInside(cover, directory) ||
-                            x.EventSources.Any(source => IsInside(source.DirectoryPath, directory))))
+        foreach (var segment in segments)
         {
-            return true;
+            segment.AssetId = TranscodeAssetRegistry.AssetId(session, segment);
+            await Segments.ReplaceOneAsync(x => x.Id == segment.Id, segment, new ReplaceOptions { IsUpsert = true }, ct);
         }
-
-        var segments = await context.Collection<RecordingSegment>("segments").Find(x => x.SessionId != excludedId)
-            .ToListAsync(cancellationToken);
-        segments.AddRange(diskManifests.Where(x => x.Session.Id != excludedId).SelectMany(x => x.Segments));
-        if (segments.Any(x => x.RootRelativePath is { } media && IsInside(media, directory) ||
-                              x.RootIndexRelativePath is { } index && IsInside(index, directory)))
+        var manifest = new SessionManifest { Session = session, Segments = restore ? segments : [],
+            Captures = stored?.Captures ?? journal.Manifest.Captures };
+        await SessionManifestFiles.WriteAsync(ManifestPath(session.DirectoryPath), manifest, !restore, ct);
+        await RecordingSessionDocuments.ReplaceAsync(context, session, ct);
+        if (state == SessionMediaState.Purged)
         {
-            return true;
+            await Segments.DeleteManyAsync(x => x.SessionId == session.Id, ct);
         }
+        await context.Collection<RecordingSessionReceipt>("recordingSessions").UpdateManyAsync(
+            x => x.Id == session.Id || x.Descriptor.LogicalSessionId == session.Id,
+            Builders<RecordingSessionReceipt>.Update.Set(x => x.Retired, !restore), cancellationToken: ct);
 
-        foreach (var job in jobs.Where(x => x.State != "Completed"))
-        {
-            var owner = sessions.FirstOrDefault(x => x.Id == job.SessionId);
-            if (owner is not null && IsInside(owner.DirectoryPath, directory) ||
-                job.SourceSegments.Any(x => x.RootRelativePath is { } media && IsInside(media, directory) ||
-                                            x.RootIndexRelativePath is { } index && IsInside(index, directory)))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        journal.Manifest.Session = session;
     }
 
-    private bool IsInside(string relative, string directory)
+    private async Task<BroadcastSession> RequireSessionAsync(string id, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(relative))
-        {
-            return false;
-        }
-
-        var candidate = MediaPaths.Resolve(paths.RecordsDirectory, relative);
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return string.Equals(candidate, directory, comparison) ||
-               candidate.StartsWith(Path.TrimEndingDirectorySeparator(directory) + Path.DirectorySeparatorChar,
-                   comparison);
+        return await Sessions.Find(x => x.Id == id && !x.IsHidden && x.ProjectionReady).FirstOrDefaultAsync(ct)
+            ?? throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
     }
+
+    private void MoveFile(string from, string to)
+    {
+        var source = MediaPaths.Resolve(paths.RecordsDirectory, from);
+        var destination = MediaPaths.Resolve(paths.RecordsDirectory, to);
+        if (File.Exists(source))
+        {
+            if (File.Exists(destination))
+            {
+                throw new InfrastructureException(MessageCode.STORAGE_TRASH_PATH_CONFLICT, 409);
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Move(source, destination);
+        }
+    }
+
+    private async Task PersistAsync(SessionTrashJournal journal, CancellationToken ct)
+    {
+        await JsonFiles.WriteAsync(JournalPath(journal.Entry.Id), journal, ct);
+        await Entries.ReplaceOneAsync(x => x.Id == journal.Entry.Id, journal.Entry, new ReplaceOptions { IsUpsert = true }, ct);
+    }
+
+    private async Task FinishAsync(SessionTrashJournal journal, CancellationToken ct)
+    {
+        await Entries.DeleteOneAsync(x => x.Id == journal.Entry.Id && x.Kind == "Session", ct);
+        var directory = Path.GetDirectoryName(JournalPath(journal.Entry.Id))!;
+        if (Directory.Exists(directory))
+        {
+            Directory.Delete(directory, true);
+        }
+        await Transcodes.ReconcileUnderLibraryLockAsync(ct, AssetIds(journal));
+    }
+
+    private Task MarkDirtyAsync(SessionTrashJournal journal, CancellationToken ct) =>
+        Transcodes.MarkDirtyAsync(AssetIds(journal), ct);
+
+    private async Task SaveArchiveMetadataAsync(SessionManifest manifest, CancellationToken ct)
+    {
+        using var fallback = eventReader is null ? new EventArchiveReader() : null;
+        await SessionArchiveMetadata.CompleteAsync(manifest.Session, manifest.Segments, paths.RecordsDirectory,
+            eventReader ?? fallback!, ct);
+    }
+
+    private static string[] AssetIds(SessionTrashJournal journal) => journal.Manifest.Segments
+        .Select(segment => TranscodeAssetRegistry.AssetId(journal.Manifest.Session, segment)).Distinct().ToArray();
 
     private string ResolveDirectory(string relative)
     {
@@ -627,153 +566,49 @@ public sealed class SessionTrashService(IMongoContext context, ISettingsStore se
         {
             throw new InfrastructureException(MessageCode.PATH_MEDIA_DIRECTORY_SYMLINK);
         }
-
         return directory;
     }
 
-    private async Task RemoveRetiredMediaAsync(SessionManifest manifest, CancellationToken cancellationToken)
-    {
-        var directory = ResolveDirectory(manifest.Session.DirectoryPath);
-        var comparison = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        var keep = new HashSet<string>(comparison);
-        foreach (var relative in await SessionSegmentTrashFiles.RetainedPathsAsync(paths.RecordsDirectory, cancellationToken))
-        {
-            if (IsInside(relative, directory))
-            {
-                keep.Add(MediaPaths.Resolve(paths.RecordsDirectory, relative));
-            }
-        }
-        var jobs = await context.Collection<MediaJob>("jobs").Find(x => x.State == "Completed" && x.Kind != "Clip")
-            .ToListAsync(cancellationToken);
-        var clips = await context.Collection<Clip>("clips").Find(x => !x.IsTrashed || x.PublicationPending).ToListAsync(cancellationToken);
-        var intents = await context.Collection<TrashEntry>("trash").Find(x => x.Kind == "Clip" &&
-                                                                              (x.State == "Pending" ||
-                                                                               x.State == "Moving" ||
-                                                                               x.State == "Restoring"))
-            .ToListAsync(cancellationToken);
-        foreach (var relative in jobs.SelectMany(x => x.OutputRelativePaths).Concat(clips.Select(x => x.RelativePath))
-                     .Concat(intents.Select(x => x.OriginalRelativePath)))
-        {
-            if (IsInside(relative, directory))
-            {
-                keep.Add(MediaPaths.Resolve(paths.RecordsDirectory, relative));
-            }
-        }
-
-        foreach (var segment in manifest.Segments)
-        {
-            var relativeMedia = segment.RootRelativePath ??
-                                Path.Combine(manifest.Session.DirectoryPath, segment.RelativePath);
-            var relativeIndex = segment.RootIndexRelativePath ??
-                                (string.IsNullOrEmpty(segment.IndexRelativePath)
-                                    ? null
-                                    : Path.Combine(manifest.Session.DirectoryPath, segment.IndexRelativePath));
-            foreach (var relative in new[] { relativeMedia, relativeIndex })
-            {
-                if (string.IsNullOrEmpty(relative) || !IsInside(relative, directory))
-                {
-                    continue;
-                }
-
-                var file = MediaPaths.Resolve(paths.RecordsDirectory, relative);
-                if (!keep.Contains(file))
-                {
-                    File.Delete(file);
-                }
-            }
-        }
-    }
-
-    private async Task SaveManifestAsync(SessionManifest manifest, string directory, bool preserveRetention,
-        CancellationToken cancellationToken)
-    {
-        foreach (var segment in manifest.Segments)
-        {
-            segment.AssetId = TranscodeAssetRegistry.AssetId(manifest.Session, segment);
-        }
-        await SessionManifestFiles.WriteAsync(Path.Combine(directory, "场次.json"), manifest, preserveRetention,
-            cancellationToken);
-        await RecordingSessionDocuments.ReplaceAsync(context, manifest.Session, cancellationToken);
-        foreach (var segment in manifest.Segments)
-        {
-            await context.Collection<RecordingSegment>("segments").ReplaceOneAsync(x => x.Id == segment.Id, segment,
-                new ReplaceOptions { IsUpsert = true }, cancellationToken);
-        }
-    }
-
-    private async Task PersistAsync(SessionTrashJournal journal, CancellationToken cancellationToken)
-    {
-        await JsonFiles.WriteAsync(JournalPath(journal.Entry.Id), journal, cancellationToken);
-        await context.Collection<TrashEntry>("trash").ReplaceOneAsync(x => x.Id == journal.Entry.Id, journal.Entry,
-            new ReplaceOptions { IsUpsert = true }, cancellationToken);
-    }
-
-    private async Task FinishAsync(SessionTrashJournal journal, CancellationToken cancellationToken)
-    {
-        await context.Collection<TrashEntry>("trash")
-            .DeleteOneAsync(x => x.Id == journal.Entry.Id && x.Kind == "Session", cancellationToken);
-        var directory = Path.GetDirectoryName(JournalPath(journal.Entry.Id))!;
-        if (Directory.Exists(directory))
-        {
-            Directory.Delete(directory, true);
-        }
-        await new TranscodeLifecycle(context, paths).ReconcileUnderLibraryLockAsync(cancellationToken,
-            journal.Manifest.Segments.Select(segment => TranscodeAssetRegistry.AssetId(journal.Manifest.Session, segment)).ToArray());
-    }
-
-    private Task<bool> HasActiveJobAsync(string sessionId, CancellationToken cancellationToken)
-    {
-        return context.Collection<MediaJob>("jobs").Find(x => x.SessionId == sessionId &&
-                                                              (x.State == "Queued" || x.State == "Running" ||
-                                                               x.State == "Publishing")).AnyAsync(cancellationToken);
-    }
-
-    private async Task<TrashEntry?> CurrentAsync(string id, CancellationToken cancellationToken)
-    {
-        return await context.Collection<TrashEntry>("trash").Find(x => x.Id == id && x.Kind == "Session")
-            .FirstOrDefaultAsync(cancellationToken);
-    }
-
-    private async Task<SessionTrashJournal?> FindJournalAsync(string sessionId, CancellationToken cancellationToken)
+    private IEnumerable<string> JournalPaths()
     {
         var root = MediaPaths.Resolve(paths.RecordsDirectory, ".trash");
-        if (!Directory.Exists(root))
+        return Directory.Exists(root) ? Directory.EnumerateDirectories(root)
+            .Select(directory => JournalPath(Path.GetFileName(directory))).Where(File.Exists) : [];
+    }
+
+    private string JournalPath(string id) => MediaPaths.Resolve(paths.RecordsDirectory, Path.Combine(".trash", id, JOURNAL_NAME));
+
+    private string ManifestPath(string directory) => Path.Combine(ResolveDirectory(directory), "场次.json");
+
+    private async Task<SessionManifest?> ReadManifestAsync(string directory, CancellationToken ct)
+    {
+        var path = ManifestPath(directory);
+        if (!File.Exists(path))
         {
             return null;
         }
+        await using var input = File.OpenRead(path);
+        return await JsonSerializer.DeserializeAsync<SessionManifest>(input, JsonFiles.Options, ct)
+            ?? throw new InvalidDataException("Invalid recording manifest.");
+    }
 
-        foreach (var directory in Directory.EnumerateDirectories(root))
+    private async Task<SessionTrashJournal?> FindJournalAsync(string id, CancellationToken ct)
+    {
+        foreach (var path in JournalPaths())
         {
-            var file = Path.Combine(directory, JOURNAL_NAME);
-            if (!File.Exists(file))
-            {
-                continue;
-            }
-
-            var journal = await ReadAsync<SessionTrashJournal>(file, cancellationToken);
-            if (journal.Entry.EntityId == sessionId)
+            var journal = await ReadJournalAsync(path, ct);
+            if (journal.Entry.EntityId == id)
             {
                 return journal;
             }
         }
-
         return null;
     }
 
-    private string JournalPath(string id) =>
-        MediaPaths.Resolve(paths.RecordsDirectory, Path.Combine(".trash", id, JOURNAL_NAME));
-
-    private string RetiredPath(string id) =>
-        MediaPaths.Resolve(paths.RecordsDirectory, Path.Combine(".trash", ".sources", id + ".json"));
-
-    private Task<SessionTrashJournal> ReadJournalAsync(string id, CancellationToken cancellationToken) =>
-        ReadAsync<SessionTrashJournal>(JournalPath(id), cancellationToken);
-
-    private static async Task<T> ReadAsync<T>(string path, CancellationToken cancellationToken)
+    private static async Task<SessionTrashJournal> ReadJournalAsync(string path, CancellationToken ct)
     {
-        await using var input = new FileStream(path, FileMode.Open, FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete, 65536, true);
-        return await JsonSerializer.DeserializeAsync<T>(input, JsonFiles.Options, cancellationToken)
-               ?? throw new InvalidDataException("Invalid session trash journal.");
+        await using var input = File.OpenRead(path);
+        return await JsonSerializer.DeserializeAsync<SessionTrashJournal>(input, JsonFiles.Options, ct)
+            ?? throw new InvalidDataException("Invalid session trash journal.");
     }
 }

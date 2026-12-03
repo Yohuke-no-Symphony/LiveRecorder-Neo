@@ -59,9 +59,7 @@ public sealed class StorageUsageMetadataService(IMongoContext context, IAppPaths
                 }
                 var room = GetOrAddRoom(rooms, directory);
                 room.TrashBytes += trashBytes;
-                room.RetainedInPlace |= entry.Kind == "Segment"
-                    ? entry.RetainedInPlace
-                    : Directory.Exists(MediaPaths.Resolve(paths.RecordsDirectory, entry.OriginalRelativePath));
+                room.RetainedInPlace |= entry.RetainedInPlace;
             }
             else if (entry.Kind == "Clip" && trashBytes > 0 && !string.IsNullOrEmpty(entry.OwnerId))
             {

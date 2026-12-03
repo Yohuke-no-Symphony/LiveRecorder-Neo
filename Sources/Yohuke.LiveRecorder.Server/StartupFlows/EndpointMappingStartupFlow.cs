@@ -14,6 +14,7 @@ internal sealed class EndpointMappingStartupFlow(IReadOnlyCollection<string> dev
         app.MapIdentityEndpoints(developmentOrigins);
         app.MapBilibiliEndpoints();
         app.MapLibraryEndpoints();
+        app.MapSessionArchiveEndpoints();
         app.MapClipLibraryEndpoints();
         app.MapClipShareEndpoints();
         app.MapUserProfileEndpoints();
@@ -36,10 +37,15 @@ internal sealed class EndpointMappingStartupFlow(IReadOnlyCollection<string> dev
         app.MapAiWorkerEndpoints();
         app.MapOperationsAnalyticsWorkerEndpoints();
         app.MapOperationsAnalyticsEndpoints();
+        app.MapOperationsAnalysisLinkEndpoints();
+        app.MapPlatformArchiveEndpoints();
+        app.MapCollectionManagement();
+        app.MapPlatformCollectionWorkerEndpoints();
         app.MapAudienceMedalManagement();
         app.MapOperationsMedalEndpoints();
         app.MapAudienceMedalHistoryEndpoints();
         app.MapAudienceMedalWorkerEndpoints();
+        app.MapAudienceGuardWorkerEndpoints();
         app.MapTaskHistoryEndpoints();
         app.MapServerLogEndpoints();
         app.MapHub<StatusHub>("/hubs/status", options => options.CloseOnAuthenticationExpiration = true).RequireAuthorization();

@@ -100,7 +100,8 @@ public sealed partial class AgentConversationStore
                 await SharedTurns.InsertManyAsync(rows, cancellationToken: ct);
             }
             share.RequiredPermissions = permissions.Where(p => p is PermissionIds.AGENT_USE or PermissionIds.VIEW_RECORDINGS or
-                PermissionIds.VIEW_ANALYTICS or PermissionIds.VIEW_OPERATIONS_ANALYTICS).ToArray();
+                PermissionIds.VIEW_LIVE_ARCHIVES or PermissionIds.VIEW_ANALYTICS or PermissionIds.VIEW_OPERATIONS_ANALYTICS or
+                PermissionIds.VIEW_ARCHIVE_SNAPSHOTS or PermissionIds.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE).ToArray();
             share.SourceSessionIds = sessionIds.ToArray();
             await data.RecheckSourcesAsync(owner, share.RequiredPermissions, share.SourceSessionIds, ct);
             await Shares.InsertOneAsync(share, cancellationToken: ct);

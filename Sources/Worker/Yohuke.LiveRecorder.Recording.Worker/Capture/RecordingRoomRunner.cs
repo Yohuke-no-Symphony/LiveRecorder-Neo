@@ -55,7 +55,8 @@ internal sealed class RecordingRoomRunner : IDisposable
         session = previousCaptures.Where(value => !value.State.Descriptor.IsClosed)
             .MaxBy(value => value.State.Descriptor.StartedAtUtc);
         lastMediaAtUtc = session?.State.LastCapturedAtUtc;
-        lastCapturedSessionId = previousCaptures.Where(value => value.State.LastCapturedAtUtc is not null)
+        lastCapturedSessionId = previousCaptures.Where(value => value.State.LastCapturedAtUtc is not null
+                || value.State.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly)
             .MaxBy(value => value.State.Descriptor.StartedAtUtc)?.State.Descriptor.SessionId;
         continuation = spool.Assignments().FirstOrDefault(value => value.Assignment.AssignmentId == assignment.AssignmentId)?.LastContinuation
             ?? assignment.Continuation;
@@ -66,6 +67,7 @@ internal sealed class RecordingRoomRunner : IDisposable
                 LogicalSessionId = string.IsNullOrEmpty(session.State.Descriptor.LogicalSessionId)
                     ? session.State.Descriptor.SessionId : session.State.Descriptor.LogicalSessionId,
                 StartedAtUtc = session.State.Descriptor.LogicalStartedAtUtc ?? session.State.Descriptor.StartedAtUtc,
+                CaptureMode = session.State.Descriptor.CaptureMode,
                 Lifecycle = session.State.Descriptor.Lifecycle ?? new()
                 {
                     LastMediaReceivedAtUtc = session.State.LastMediaReceivedAtUtc
@@ -131,7 +133,10 @@ internal sealed class RecordingRoomRunner : IDisposable
                 AssignmentId = assignment.AssignmentId, Generation = assignment.Generation, Token = assignment.Token,
                 ConfigurationRevision = assignment.ConfigurationRevision, State = state,
                 ErrorCode = errorCode,
-                SessionId = lastCapturedSessionId, LastCapturedAtUtc = lastMediaAtUtc, Room = roomSnapshot,
+                SessionId = lastCapturedSessionId,
+                LastCapturedAtUtc = continuation?.CaptureMode == RecordingCaptureMode.DataOnly
+                    ? lifecycle?.State.LastObservationAtUtc : lastMediaAtUtc,
+                Room = roomSnapshot,
                 Continuation = continuation is not null ? continuation with { Lifecycle = lifecycle?.State ?? continuation.Lifecycle }
                     : lastClosedContinuation
             };
@@ -166,11 +171,15 @@ internal sealed class RecordingRoomRunner : IDisposable
                 {
                     if (continuation is not null)
                     {
-                        lifecycle ??= new(continuation.Lifecycle, time, current.SessionGraceMinutes, current.RecordingTimeoutMinutes);
-                        var recovered = lifecycle.State;
-                        inactivity ??= new(TimeSpan.FromMinutes(current.RecordingTimeoutMinutes), time,
-                            recovered.LastMediaReceivedAtUtc ?? recovered.TimeoutAnchorUtc, lifetimeToken);
-                        inactivity.Configure(TimeSpan.FromMinutes(current.RecordingTimeoutMinutes));
+                        lifecycle ??= new(continuation.Lifecycle, time, current.SessionGraceMinutes, current.RecordingTimeoutMinutes,
+                            continuation.CaptureMode);
+                        if (continuation.CaptureMode == RecordingCaptureMode.Video)
+                        {
+                            var recovered = lifecycle.State;
+                            inactivity ??= new(TimeSpan.FromMinutes(current.RecordingTimeoutMinutes), time,
+                                recovered.LastMediaReceivedAtUtc ?? recovered.TimeoutAnchorUtc, lifetimeToken);
+                            inactivity.Configure(TimeSpan.FromMinutes(current.RecordingTimeoutMinutes));
+                        }
                         if (lifecycle.Evaluate(current.SessionGraceMinutes, current.RecordingTimeoutMinutes) != RecordingSessionEndReason.None)
                         {
                             await CloseSessionAsync("The persisted broadcast deadline elapsed; the logical session is complete.");
@@ -206,48 +215,56 @@ internal sealed class RecordingRoomRunner : IDisposable
                     }
                     if (!spool.HasCapacity(configuration(), session?.DirectoryPath))
                     {
+                        if (continuation?.CaptureMode == RecordingCaptureMode.DataOnly)
+                        {
+                            await StopEventsAsync();
+                        }
                         SetState("StorageFull", "RecordingStorageFull");
                         await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(current.MonitorIntervalSeconds, 1, 300)), time, token);
                         continue;
-                    }
-                    LiveStreamDescriptor stream;
-                    try
-                    {
-                        stream = await source.ResolveStreamAsync(current, token);
-                    }
-                    catch
-                    {
-                        await StopEventsAsync();
-                        throw;
                     }
                     if (Current().ConfigurationRevision != current.ConfigurationRevision)
                     {
                         continue;
                     }
-                    if (session is null)
+                    var captureMode = continuation?.CaptureMode ?? current.CaptureMode;
+                    LiveStreamDescriptor? stream = null;
+                    if (captureMode == RecordingCaptureMode.Video)
                     {
-                        var physicalId = Guid.NewGuid().ToString("N");
-                        var now = time.GetUtcNow().UtcDateTime;
-                        continuation ??= new()
+                        try
                         {
-                            LogicalSessionId = physicalId, StartedAtUtc = now,
-                            Lifecycle = new() { TimeoutAnchorUtc = now, LiveTime = GetLiveTime(room) }
-                        };
-                        lifecycle ??= new(continuation.Lifecycle, time, current.SessionGraceMinutes, current.RecordingTimeoutMinutes);
-                        session = spool.CreateSession(current, new()
+                            stream = await source.ResolveStreamAsync(current, token);
+                        }
+                        catch
                         {
-                            SessionId = physicalId, RoomId = current.RoomId, LiveTime = GetLiveTime(room),
-                            LogicalSessionId = continuation.LogicalSessionId, LogicalStartedAtUtc = continuation.StartedAtUtc,
-                            Lifecycle = lifecycle.State, StartedAtUtc = now, Title = room.Title,
-                            StreamerName = room.Name, StreamerUid = room.Uid, CoverUrl = room.CoverUrl,
-                            HasDanmu = current.RecordDanmu
-                        }, configuration().TempDirectory);
-                        WriteCaptureLog(session, "Created a broadcast session; waiting for valid media.");
+                            await StopEventsAsync();
+                            throw;
+                        }
+                    }
+                    RecordingSpoolSession activeSession;
+                    lock (sync)
+                    {
+                        if (assignment.ConfigurationRevision != current.ConfigurationRevision)
+                        {
+                            continue;
+                        }
+                        activeSession = session ??= CreateSession(current, room, captureMode);
+                    }
+                    if (captureMode == RecordingCaptureMode.DataOnly)
+                    {
+                        lock (sync)
+                        {
+                            lastCapturedSessionId = activeSession.State.Descriptor.SessionId;
+                        }
+                        StartEvents(activeSession);
+                        SetState("Recording");
+                        await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(current.MonitorIntervalSeconds, 1, 300)), time, token);
+                        continue;
                     }
                     var activeLifecycle = lifecycle!.State;
                     inactivity ??= new(TimeSpan.FromMinutes(current.RecordingTimeoutMinutes), time,
                         activeLifecycle.LastMediaReceivedAtUtc ?? activeLifecycle.TimeoutAnchorUtc, lifetimeToken);
-                    await RecordAttemptAsync(current, session, stream, inactivity.Token);
+                    await RecordAttemptAsync(current, activeSession, stream!, inactivity.Token);
                     SetState("Retrying");
                     WriteCaptureLog(session, "The capture connection ended; room monitoring continues before reconnecting.");
                 }
@@ -295,7 +312,7 @@ internal sealed class RecordingRoomRunner : IDisposable
                     if (explicitStop && session is not null)
                     {
                         PersistLifecycle();
-                        spool.CloseSession(session.DirectoryPath, lastMediaAtUtc ?? time.GetUtcNow().UtcDateTime);
+                        spool.CloseSession(session.DirectoryPath, CaptureEnd(session));
                         WriteCaptureLog(session, "Capture stopped by the assignment; committed media and events remain queued for upload.");
                     }
                     else if (session is not null)
@@ -311,6 +328,32 @@ internal sealed class RecordingRoomRunner : IDisposable
                 }
             }
         }
+    }
+
+    private RecordingSpoolSession CreateSession(RecordingAssignment current, LiveRoomSnapshot room, RecordingCaptureMode captureMode)
+    {
+        var physicalId = Guid.NewGuid().ToString("N");
+        var now = time.GetUtcNow().UtcDateTime;
+        var liveTime = GetLiveTime(room);
+        continuation ??= new()
+        {
+            LogicalSessionId = physicalId, StartedAtUtc = now, CaptureMode = captureMode,
+            Lifecycle = new() { TimeoutAnchorUtc = now, LiveTime = liveTime }
+        };
+        lifecycle ??= new(continuation.Lifecycle, time, current.SessionGraceMinutes, current.RecordingTimeoutMinutes, captureMode);
+        lifecycle.ObserveRoom(true, liveTime, now);
+        var capture = spool.CreateSession(current, new()
+        {
+            SessionId = physicalId, RoomId = current.RoomId, LiveTime = liveTime,
+            LogicalSessionId = continuation.LogicalSessionId, LogicalStartedAtUtc = continuation.StartedAtUtc,
+            Lifecycle = lifecycle.State, StartedAtUtc = now, Title = room.Title,
+            StreamerName = room.Name, StreamerUid = room.Uid, CoverUrl = room.CoverUrl,
+            HasDanmu = captureMode == RecordingCaptureMode.DataOnly || current.RecordDanmu,
+            CaptureMode = captureMode
+        }, configuration().TempDirectory);
+        WriteCaptureLog(capture, captureMode == RecordingCaptureMode.DataOnly
+            ? "Created a broadcast session for event capture." : "Created a broadcast session; waiting for valid media.");
+        return capture;
     }
 
     private async Task RecordAttemptAsync(RecordingAssignment current, RecordingSpoolSession activeSession,
@@ -458,7 +501,7 @@ internal sealed class RecordingRoomRunner : IDisposable
                 return;
             }
             eventsCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
-            if (assignment.RecordDanmu)
+            if (activeSession.State.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly || assignment.RecordDanmu)
             {
                 spool.UpdateSession(activeSession.DirectoryPath, value => value.Descriptor = value.Descriptor with { HasDanmu = true });
             }
@@ -505,7 +548,7 @@ internal sealed class RecordingRoomRunner : IDisposable
             try
             {
                 WriteCaptureLog(activeSession, "Opening an event capture connection.");
-                await using var writer = Current().RecordDanmu
+                await using var writer = activeSession.State.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly || Current().RecordDanmu
                     ? new SessionEventWriter(Path.Combine(activeSession.DirectoryPath, "弹幕"), commit => spool.RecordEventsAsync(activeSession.DirectoryPath, commit))
                     : null;
                 await source.SubscribeEventsAsync(Current(), async (item, token) =>
@@ -587,7 +630,7 @@ internal sealed class RecordingRoomRunner : IDisposable
             lastClosedContinuation = continuation;
             if (session is not null)
             {
-                spool.CloseSession(session.DirectoryPath, lastMediaAtUtc ?? time.GetUtcNow().UtcDateTime);
+                spool.CloseSession(session.DirectoryPath, CaptureEnd(session));
                 WriteCaptureLog(session, message);
                 session = null;
                 lastMediaAtUtc = null;
@@ -616,10 +659,21 @@ internal sealed class RecordingRoomRunner : IDisposable
                 {
                     value.Descriptor = value.Descriptor with { Lifecycle = snapshot };
                     value.LastMediaReceivedAtUtc = snapshot.LastMediaReceivedAtUtc;
+                    if (value.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly)
+                    {
+                        value.LastCapturedAtUtc = snapshot.LastObservationAtUtc;
+                    }
                 });
             }
             spool.SaveContinuation(assignment.AssignmentId, continuation);
         }
+    }
+
+    private DateTime CaptureEnd(RecordingSpoolSession capture)
+    {
+        var ended = capture.State.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly ? lifecycle?.State.EndedAtUtc : lastMediaAtUtc;
+        var end = ended ?? time.GetUtcNow().UtcDateTime;
+        return end < capture.State.Descriptor.StartedAtUtc ? capture.State.Descriptor.StartedAtUtc : end;
     }
 
     private static long GetLiveTime(LiveRoomSnapshot room) => room.LiveStartedAtUtc is { } started

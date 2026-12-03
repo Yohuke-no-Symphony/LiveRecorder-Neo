@@ -1,4 +1,4 @@
-import { onScopeDispose, ref, watch } from 'vue'
+import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { MediaAPI } from '@/apis/MediaAPI'
 import type { BroadcastSession } from '@/models/media'
 import { i18n } from '@/plugins/i18n'
@@ -8,7 +8,13 @@ const PAGE_SIZE = 50
 
 export function useSessionPages(parameters: () => { streamerId?: string; search?: string })
 {
-  const sessions = ref<BroadcastSession[]>([])
+  return usePagedSessions(parameters, MediaAPI.sessions)
+}
+
+export function usePagedSessions<T extends { id: string }>(parameters: () => { streamerId?: string; search?: string },
+  fetchSessions: (streamerId?: string, search?: string, before?: string, take?: number) => Promise<T[]>)
+{
+  const sessions = shallowRef<T[]>([])
   const ready = ref(false)
   const loading = ref(false)
   const loadingMore = ref(false)
@@ -21,7 +27,7 @@ export function useSessionPages(parameters: () => { streamerId?: string; search?
   let refreshingGeneration: number | undefined
   let retryRequest = reload
 
-  function merge(first: BroadcastSession[], second: BroadcastSession[]): BroadcastSession[]
+  function merge(first: T[], second: T[]): T[]
   {
     const ids = new Set<string>()
     return [...first, ...second].filter(session =>
@@ -32,10 +38,10 @@ export function useSessionPages(parameters: () => { streamerId?: string; search?
     })
   }
 
-  async function fetchPage(before?: string): Promise<BroadcastSession[]>
+  async function fetchPage(before?: string): Promise<T[]>
   {
     const { streamerId, search } = parameters()
-    return await MediaAPI.sessions(streamerId, search || undefined, before, PAGE_SIZE)
+    return await fetchSessions(streamerId, search || undefined, before, PAGE_SIZE)
   }
 
   async function reload(): Promise<void>
@@ -107,7 +113,7 @@ export function useSessionPages(parameters: () => { streamerId?: string; search?
     const operation = generation
     const retentionAtStart = retentionRevision
     const existingIds = new Set(sessions.value.map(session => session.id))
-    const collected: BroadcastSession[] = []
+    const collected: T[] = []
     let before: string | undefined
     refreshingGeneration = operation
     try

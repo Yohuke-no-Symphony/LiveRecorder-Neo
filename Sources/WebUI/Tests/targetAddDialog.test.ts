@@ -27,7 +27,7 @@ function open(monitoredRoomIds: string[] = []): VueWrapper
   const wrapper = mount(TargetAddDialog, {
     props: {
       modelValue: true, monitoredRoomIds,
-      accounts: [{ id: 'account-1', uid: 42, userName: '采集账号', avatarUrl: '', status: 'Valid' }],
+      accounts: [{ id: 'account-1', userName: '采集账号', status: 'Valid' }],
     },
     global: {
       plugins: [i18n],
@@ -65,6 +65,18 @@ afterEach(() =>
 
 describe('直播间双 Tab 添加弹窗', () =>
 {
+  it('搜索添加时可以选择仅录数据', async () =>
+  {
+    const wrapper = open()
+    wrapper.findAllComponents({ name: 'VSelect' })[1]!.vm.$emit('update:modelValue', 'DataOnly')
+    await wrapper.get('input[name="roomSearch"]').setValue('主播')
+    await wrapper.get('form.room-search-form').trigger('submit')
+    await flushPromises()
+    await wrapper.get('button[aria-label="添加 主播"]').trigger('click')
+    await flushPromises()
+    expect(createStreamer).toHaveBeenCalledWith({ roomId: 21573665, accountId: null, enabled: true, captureMode: 'DataOnly' })
+  })
+
   it('默认自动搜索，双 Tab 和共用设置支持三语且打开不请求平台', async () =>
   {
     const wrapper = open()

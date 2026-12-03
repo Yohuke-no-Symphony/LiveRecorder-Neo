@@ -6,6 +6,7 @@ using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.AI;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
+using Yohuke.LiveRecorder.Infrastructure.DataCollection;
 using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Jobs;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
@@ -23,6 +24,7 @@ public sealed class AgentDataTools
     private readonly AgentReportReads reportReads;
     private readonly AgentReportMentions reportMentions;
     private readonly AgentMedalReads medalReads;
+    private readonly AgentPlatformArchiveReads platformReads;
     private readonly AiAnalysisService analysis;
     private readonly MediaJobService media;
     private readonly AgentIdentityIndex identities;
@@ -30,13 +32,15 @@ public sealed class AgentDataTools
     internal AgentDataTools(IMongoContext context, AgentArchiveStore archives, AgentAudienceDirectory audience,
         OperationsAnalyticsReportService reports, OperationsAnalyticsHistoryService history, AiAnalysisService analysis,
         MediaJobService media, AgentIdentityIndex identities, OperationsAnalyticsRankingService rankings, OperationsAudienceArchiveReader reportArchives,
-        ISettingsStore settingsStore, AudienceMedalHistoryService medalHistory, OperationsMedalAnalyticsService medalAnalytics)
+        ISettingsStore settingsStore, AudienceMedalHistoryService medalHistory, OperationsMedalAnalyticsService medalAnalytics,
+        PlatformArchiveService platformArchives, Library.SessionArchiveService liveArchives)
     {
         this.context = context;
         this.archives = archives;
         this.audience = audience;
         reportReads = new(context, reports, history, rankings, reportArchives, settingsStore, medalAnalytics);
         medalReads = new(medalHistory);
+        platformReads = new(platformArchives, liveArchives);
         reportMentions = new(context, reports);
         this.analysis = analysis;
         this.media = media;
@@ -51,9 +55,47 @@ public sealed class AgentDataTools
     public static bool IsWrite(string name) => AgentToolDefinitions.IsWrite(name);
 
     /// <summary>返回访问该工具及其返回内容所需权限。</summary>
-    public static IReadOnlyList<string> PermissionsFor(string name) =>
-        AgentToolDefinitions.Tools.TryGetValue(name, out var tool)
-            ? [PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS, ..tool.Permissions] : throw AgentToolArguments.Invalid();
+    public static IReadOnlyList<string> PermissionsFor(string name, JsonObject? arguments = null)
+    {
+        if (!AgentToolDefinitions.Tools.TryGetValue(name, out var tool))
+        {
+            throw AgentToolArguments.Invalid();
+        }
+        if (name is "list_archive_streamers" or "read_archive_snapshots")
+        {
+            return arguments?.ContainsKey("snapshotId") == true
+                ? [PermissionIds.AGENT_USE, ..tool.Permissions, PermissionIds.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE]
+                : [PermissionIds.AGENT_USE, ..tool.Permissions];
+        }
+        var needsArchiveOnly = name is "list_sessions" or "read_events" or "read_evidence" or "search_audience" or "get_session_metrics" or
+            "read_session_analytics" or "read_statistics" or "create_report" ||
+            name == "read_report" && arguments?["section"] is JsonValue section && section.TryGetValue<string>(out var value) &&
+            value.Trim() is "sources" or "events";
+        var needsArchiveAndMedia = name == "create_highlights" || name == "create_playback_link" && arguments?.ContainsKey("evidenceId") == true;
+        List<string> permissions = [PermissionIds.AGENT_USE, ..tool.Permissions];
+        if (needsArchiveOnly || needsArchiveAndMedia)
+        {
+            permissions.Add(PermissionIds.VIEW_LIVE_ARCHIVES);
+        }
+        if (!needsArchiveOnly)
+        {
+            permissions.Add(PermissionIds.VIEW_RECORDINGS);
+        }
+        if (name == "read_report" && arguments is not null)
+        {
+            if (arguments["section"] is JsonValue category && category.TryGetValue<string>(out var sectionName) &&
+                sectionName.Trim() is "guards" or "medals")
+            {
+                permissions.Add(PermissionIds.VIEW_ARCHIVE_SNAPSHOTS);
+            }
+            if (arguments["includePlatformSnapshots"] is JsonValue include && include.TryGetValue<bool>(out var requested) && requested)
+            {
+                permissions.Add(PermissionIds.VIEW_ARCHIVE_SNAPSHOTS);
+                permissions.Add(PermissionIds.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE);
+            }
+        }
+        return permissions.Distinct(StringComparer.Ordinal).ToArray();
+    }
 
     /// <summary>按实时账号状态校验会话及额外的数据权限。</summary>
     public async Task RequireAsync(string ownerId, IEnumerable<string> permissions, CancellationToken ct) =>
@@ -107,16 +149,15 @@ public sealed class AgentDataTools
         {
             throw AgentToolArguments.Invalid();
         }
-        var user = await UserAsync(ownerId, [PermissionIds.VIEW_RECORDINGS], ct);
-        var canReadOperations = user.Role == "Admin" || user.Permissions.Contains(PermissionIds.VIEW_OPERATIONS_ANALYTICS);
-        if (kind is ("user" or "report") && !canReadOperations)
-        {
-            throw new InfrastructureException(MessageCode.REQUEST_FORBIDDEN, 403);
-        }
-        string[] kinds = kind is not null ? [kind] : canReadOperations ? ["session", "user", "room", "report"] : ["session", "room"];
+        var user = await UserAsync(ownerId, [], ct);
+        var canReadOperations = CanUseAgent(user, [PermissionIds.VIEW_OPERATIONS_ANALYTICS]);
+        var canReadArchives = CanUseAgent(user, [PermissionIds.VIEW_LIVE_ARCHIVES]);
+        string[] kinds = kind is not null ? [kind] : !canReadOperations ? ["session", "room"] :
+            canReadArchives ? ["session", "user", "room", "report"] : ["session", "room", "report"];
+        var permissions = DiscoveryPermissions(user, kinds);
         var pages = await Task.WhenAll(kinds.Select(category => category switch
         {
-            "session" => recordings.FindMentionsAsync(term, ct),
+            "session" => recordings.FindMentionsAsync(term, ct, mediaOnly: !canReadArchives),
             "report" => reportMentions.SearchAsync(ownerId, term, ct),
             _ => identities.SearchAsync(term, category, ct)
         }));
@@ -124,21 +165,20 @@ public sealed class AgentDataTools
             .OrderByDescending(row => row.candidate.Id.Equals(term, StringComparison.OrdinalIgnoreCase))
             .ThenByDescending(row => row.candidate.Name.Equals(term, StringComparison.OrdinalIgnoreCase))
             .ThenBy(row => row.position).Take(PAGE_SIZE).Select(row => row.candidate);
-        await RequireAsync(ownerId, kinds.Any(category => category is "user" or "report") ? [PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS]
-            : [PermissionIds.VIEW_RECORDINGS], ct);
+        await RequireAsync(ownerId, permissions, ct);
         return AgentRecordingReads.Json(new { items });
     }
 
     internal async Task<AgentMentionedText> BindAsync(string ownerId, string text, OperationsQuestionMention[] mentions, CancellationToken ct)
     {
         var bindings = mentions.Select(item => new AgentMentionCandidate(item.Kind, item.Id, text.Substring(item.Start + 1, item.Length - 1))).ToArray();
-        string[] permissions = !bindings.Any(item => item.Kind is "user" or "report") ? [PermissionIds.VIEW_RECORDINGS]
-            : [PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS];
-        await RequireAsync(ownerId, permissions, ct);
+        var user = await UserAsync(ownerId, [], ct);
+        var permissions = DiscoveryPermissions(user, bindings.Select(item => item.Kind));
         var people = bindings.Where(item => item.Kind is "user" or "room").ToArray();
         var selected = bindings.Where(item => item.Kind == "session").ToArray();
         var (origins, streamerUids) = await identities.BindAsync(people, ct);
-        var sessions = selected.Length == 0 ? [] : await recordings.BindMentionsAsync(selected, ct);
+        var sessions = selected.Length == 0 ? [] : await recordings.BindMentionsAsync(selected, ct,
+            mediaOnly: !permissions.Contains(PermissionIds.VIEW_LIVE_ARCHIVES));
         var reportSources = await reportMentions.BindAsync(ownerId, bindings.Where(item => item.Kind == "report"), ct);
         if (reportSources.Length > 0)
         {
@@ -152,13 +192,28 @@ public sealed class AgentDataTools
             origins.Concat(sessions).Concat(reportSources).Distinct(StringComparer.Ordinal).ToArray(), verified);
     }
 
+    private static string[] DiscoveryPermissions(UserAccount user, IEnumerable<string> categories)
+    {
+        var kinds = categories.ToHashSet(StringComparer.Ordinal);
+        var hasArchive = CanUseAgent(user, [PermissionIds.VIEW_LIVE_ARCHIVES]);
+        var permission = kinds.Contains("user") || kinds.Contains("session") && hasArchive || !CanUseAgent(user, [PermissionIds.VIEW_RECORDINGS])
+            ? PermissionIds.VIEW_LIVE_ARCHIVES : PermissionIds.VIEW_RECORDINGS;
+        string[] permissions = kinds.Contains("user") || kinds.Contains("report") ? [permission, PermissionIds.VIEW_OPERATIONS_ANALYTICS] : [permission];
+        if (!CanUseAgent(user, permissions))
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_FORBIDDEN, 403);
+        }
+        return permissions;
+    }
+
     /// <summary>按工具参数与回合冻结时间读取内容。</summary>
     public async Task<JsonNode> ReadAsync(string ownerId, string name, JsonObject arguments, DateTime asOfUtc, CancellationToken ct, string? turnId = null)
     {
-        await RequireAsync(ownerId, PermissionsFor(name), ct);
+        var permissions = PermissionsFor(name, arguments);
+        var actor = await UserAsync(ownerId, permissions, ct);
         var args = new AgentToolArguments(name, arguments);
         args.Validate();
-        if (args.Text("sessionId") is { } sessionId)
+        if (args.Text("sessionId") is { } sessionId && permissions.Contains(PermissionIds.VIEW_LIVE_ARCHIVES))
         {
             await archives.VisibleAsync(sessionId, ct);
         }
@@ -172,7 +227,8 @@ public sealed class AgentDataTools
                 result = await recordings.EventsAsync(ownerId, args, asOfUtc, ct, turnId);
                 break;
             case "read_evidence":
-                result = await recordings.EvidenceAsync(ownerId, args.Required("evidenceId"), ct);
+                result = await recordings.EvidenceAsync(ownerId, args.Required("evidenceId"), ct,
+                    actor.Role == "Admin" || actor.Permissions.Contains(PermissionIds.VIEW_RECORDINGS));
                 break;
             case "create_playback_link":
                 if (arguments.ContainsKey("evidenceId") && arguments.Count != 1)
@@ -199,6 +255,12 @@ public sealed class AgentDataTools
             case "read_fan_medal_history":
                 result = await medalReads.ReadAsync(args, asOfUtc, ct);
                 break;
+            case "list_archive_streamers":
+                result = await platformReads.StreamersAsync(args, ct);
+                break;
+            case "read_archive_snapshots":
+                result = await platformReads.ReadAsync(args, asOfUtc, ct);
+                break;
             case "read_report_status":
             case "read_report":
                 result = await reportReads.ReadAsync(ownerId, args, asOfUtc, turnId, name == "read_report_status", ct);
@@ -213,7 +275,7 @@ public sealed class AgentDataTools
                 throw AgentToolArguments.Invalid();
         }
         var sources = result["sourceSessionIds"]?.AsArray().Select(node => node!.GetValue<string>()) ?? [];
-        await RecheckSourcesAsync(ownerId, PermissionsFor(name), sources, ct);
+        await RecheckSourcesAsync(ownerId, permissions, sources, ct);
         return result;
     }
 
@@ -230,7 +292,7 @@ public sealed class AgentDataTools
         var id = AgentArchiveStore.Key(ownerId + ":" + name + ":" + actionId)[..32];
         if (args.Text("sessionId") is { } sessionId)
         {
-            await archives.VisibleAsync(sessionId, ct);
+            await archives.MediaAsync(sessionId, ct);
         }
         switch (name)
         {

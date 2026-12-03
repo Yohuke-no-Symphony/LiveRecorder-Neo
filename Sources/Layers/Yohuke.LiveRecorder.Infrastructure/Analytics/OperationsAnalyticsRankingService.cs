@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.IO.Compression;
 using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
@@ -7,7 +5,6 @@ using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
-using Yohuke.LiveRecorder.Transcoding.Contracts;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 
@@ -127,32 +124,10 @@ public sealed class OperationsAnalyticsRankingService : IDisposable
     internal static async Task<List<OperationsAnalyticsRankingItem>> ReadUsersAsync(string path, OperationsAnalyticsReport report,
         CancellationToken cancellationToken)
     {
-        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 65536, true);
-        using var archive = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true);
-        var roomIds = report.Query.RoomIds.ToHashSet(StringComparer.Ordinal);
         var users = new List<OperationsAnalyticsRankingItem>();
-        var knownUids = new HashSet<long>();
-        foreach (var entry in archive.Entries.Where(entry => entry.FullName.StartsWith("users/", StringComparison.Ordinal) &&
-                     entry.FullName.EndsWith(".json", StringComparison.Ordinal)))
+        await foreach (var user in OperationsAnalyticsUserShardReader.ReadAsync(path, report, cancellationToken))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            await using var content = entry.Open();
-            await foreach (var artifact in JsonSerializer.DeserializeAsyncEnumerable<OperationsAnalyticsUserArtifact>(content,
-                               WorkerProtocol.JsonOptions, cancellationToken: cancellationToken))
-            {
-                if (artifact?.Detail is not { Rooms.Length: > 0, Metrics: not null } user ||
-                    !long.TryParse(user.Uid, NumberStyles.None, CultureInfo.InvariantCulture, out var uid) || uid <= 0 ||
-                    uid.ToString(CultureInfo.InvariantCulture) != user.Uid || !knownUids.Add(uid) ||
-                    user.Rooms.Any(room => room is null || room.Metrics is null || !roomIds.Contains(room.RoomId)))
-                {
-                    throw new InvalidDataException("The report contains an invalid user ranking input.");
-                }
-                users.Add(OperationsAnalyticsRankings.ProjectUser(user, report.Totals.ObservedAmount));
-            }
-        }
-        if (users.Count != report.Totals.InteractionUsers)
-        {
-            throw new InvalidDataException("The report user bucket count does not match the published summary.");
+            users.Add(OperationsAnalyticsRankings.ProjectUser(user, report.Totals.ObservedAmount));
         }
         return users;
     }

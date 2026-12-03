@@ -46,7 +46,8 @@ public sealed partial class AgentConversationStore
                     receipt = await JsonNode.ParseAsync(file, cancellationToken: ct) as JsonObject;
                 }
             }
-            if (receipt?["url"]?.GetValue<string>() is { } url && url.StartsWith("/sessions/", StringComparison.Ordinal))
+            if (receipt?["url"]?.GetValue<string>() is { } url &&
+                (url.StartsWith("/sessions/", StringComparison.Ordinal) || url.StartsWith("/archives/live/", StringComparison.Ordinal)))
             {
                 urls.Add(url);
             }
@@ -89,7 +90,7 @@ public sealed partial class AgentConversationStore
                 {
                     throw Invalid();
                 }
-                await data.RequireAsync(chat.OwnerId, AgentDataTools.PermissionsFor(name), ct);
+                await data.RequireAsync(chat.OwnerId, AgentDataTools.PermissionsFor(name, args), ct);
             }
             var activity = turn.Activities.FirstOrDefault(a => a.Id == callId);
             if (activity is null)
@@ -182,7 +183,7 @@ public sealed partial class AgentConversationStore
         }
         if (!local)
         {
-            var permissions = AgentDataTools.PermissionsFor(name);
+            var permissions = AgentDataTools.PermissionsFor(name, args);
             var sources = (result as JsonObject)?["sourceSessionIds"] as JsonArray;
             var ids = sources?.Select(s => s!.ToString()).Distinct().ToArray() ?? [];
             await data.RecheckSourcesAsync(initial.OwnerId, permissions, ids, ct);

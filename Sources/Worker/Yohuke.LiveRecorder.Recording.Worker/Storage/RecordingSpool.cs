@@ -202,12 +202,17 @@ internal sealed class RecordingSpool : IDisposable
                     + Math.Min(session.State.Events?.CommittedBytes ?? 0, receipt.Events?.CommittedBytes ?? 0)
                     + Math.Min(session.State.Events?.IndexCommittedBytes ?? 0, receipt.Events?.IndexCommittedBytes ?? 0));
                 var draft = Path.GetFileName(Path.GetDirectoryName(session.DirectoryPath)) == "drafts";
+                var descriptor = session.State.Descriptor;
+                var capturedDuration = descriptor.CaptureMode == RecordingCaptureMode.DataOnly
+                    ? Math.Max(0, ((descriptor.EndedAtUtc ?? session.State.LastCapturedAtUtc ?? descriptor.StartedAtUtc)
+                        - descriptor.StartedAtUtc).TotalMilliseconds)
+                    : commits.Sum(value => value.DurationMs);
                 result.Add(new()
                 {
                     AssignmentId = saved.Assignment.AssignmentId, Generation = saved.Assignment.Generation, Token = saved.Assignment.Token,
                     Descriptor = session.State.Descriptor, LastCapturedAtUtc = session.State.LastCapturedAtUtc,
                     CaptureState = draft ? "NoMedia" : session.State.Descriptor.IsClosed ? "Closed" : "Paused",
-                    CapturedDurationMs = commits.Sum(value => value.DurationMs), CommittedArchiveBytes = committed,
+                    CapturedDurationMs = capturedDuration, CommittedArchiveBytes = committed,
                     AcknowledgedArchiveBytes = acknowledged,
                     UploadState = draft ? "Skipped" : session.State.Descriptor.IsClosed && acknowledged >= committed
                         ? "Finalizing" : committed > 0 && acknowledged >= committed ? "CaughtUp" : "Queued"

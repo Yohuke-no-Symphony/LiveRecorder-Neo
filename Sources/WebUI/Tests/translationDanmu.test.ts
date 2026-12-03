@@ -9,7 +9,7 @@ import type { RecordedEvent } from '../src/models/media'
 import { i18n } from '../src/plugins/i18n'
 import type { SessionEventSnapshot } from '../src/models/sessionEventSnapshot'
 
-const auth = reactive({ user: { id: 'user-1' }, canConfigureRecordings: false, canViewRecordings: true })
+const auth = reactive({ user: { id: 'user-1' }, canConfigureRecordings: false, canViewRecordings: true, canViewLiveArchives: true })
 vi.mock('../src/stores/auth', () => ({ useAuthStore: () => auth }))
 const mounted: VueWrapper[] = []
 const container = defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) })
@@ -43,6 +43,7 @@ beforeEach(() =>
   auth.user = { id: 'user-1' }
   auth.canConfigureRecordings = false
   auth.canViewRecordings = true
+  auth.canViewLiveArchives = true
   scrollToIndex.mockReset()
   i18n.global.locale.value = 'zh-CN'
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -213,5 +214,11 @@ describe('同传列表和播放侧栏', () =>
     expect(panel.props('active')).toBe(true)
     await panel.get('.translation-entry').trigger('click')
     expect(wrapper.emitted('seek')).toEqual([[5000]])
+
+    auth.canViewLiveArchives = false
+    await flushPromises()
+    expect(wrapper.findComponent(SessionTranslationPanel).exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('同传')
+    expect(read).toHaveBeenCalledTimes(1)
   })
 })

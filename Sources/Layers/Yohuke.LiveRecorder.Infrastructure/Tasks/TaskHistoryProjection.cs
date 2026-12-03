@@ -6,33 +6,45 @@ using Yohuke.LiveRecorder.Domain;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Tasks;
 
-internal static class TaskHistoryProjection
+internal static partial class TaskHistoryProjection
 {
     internal const string INTERRUPTED_RECORDING_DISMISSAL_SUFFIX = ":Interrupted";
 
     private static BsonArray ReportAiPurposes() => new() { AiJobPurposes.AUDIENCE_PREFERENCES };
 
-    internal static List<BsonDocument> Build(TaskHistoryViewer viewer, bool administration, TaskHistoryQuery query, string? taskId = null)
+    internal static List<BsonDocument> Build(TaskHistoryViewer viewer, bool administration, TaskHistoryQuery query, string? taskId = null,
+        bool collection = false)
     {
-        var pipeline = ById(Media(), taskId);
-        pipeline.Add(Union("ai_analysis_jobs", ById(Ai(), taskId)));
-        pipeline.Add(Union("transcodeJobs", ById(Transcode(), taskId)));
+        var pipeline = collection ? [new BsonDocument("$match", new BsonDocument("_id", new BsonDocument("$exists", false)))] : ById(Media(), taskId);
+        if (!collection)
+        {
+            pipeline.Add(Union("ai_analysis_jobs", ById(Ai(), taskId)));
+            pipeline.Add(Union("transcodeJobs", ById(Transcode(), taskId)));
+        }
         var canViewOperations = viewer.IsAdmin || viewer.Has(PermissionIds.VIEW_RECORDINGS) && viewer.Has(PermissionIds.VIEW_OPERATIONS_ANALYTICS);
-        if (administration || canViewOperations)
+        if (!collection && (administration || canViewOperations))
         {
             pipeline.Add(Union(OperationsAnalyticsJob.COLLECTION, ById(OperationsAnalytics(), taskId)));
         }
-        if (administration)
+        if (administration || collection)
         {
             if (string.IsNullOrWhiteSpace(query.Kind) || query.Kind == "audienceMedal")
             {
-                pipeline.Add(Union(AudienceMedalJob.COLLECTION, ById(AudienceMedals(), taskId)));
+                pipeline.Add(Union(AudienceMedalJob.COLLECTION, ById(AudienceMedals(collection), taskId)));
             }
+            if (string.IsNullOrWhiteSpace(query.Kind) || query.Kind == "platformCollection")
+            {
+                pipeline.Add(Union(PlatformCollectionJob.COLLECTION, ById(PlatformCollection(), taskId)));
+                pipeline.Add(Union(AudienceGuardSnapshot.COLLECTION, ById(GuardCollection(), taskId)));
+            }
+        }
+        if (administration)
+        {
             pipeline.Add(Union("recordingSessionTasks", ById(Recording("snapshot"), taskId)));
             pipeline.Add(Union("recordingSessions", ById(Recording("receipt"), taskId)));
             pipeline.Add(Union("sessions", ById(Recording("library"), taskId)));
         }
-        if (!administration)
+        if (!administration && !collection)
         {
             pipeline.Add(new("$match", new BsonDocument { { "Origin", "User" }, { "InitiatorUserId", viewer.UserId } }));
             if (!viewer.IsAdmin)
@@ -62,7 +74,8 @@ internal static class TaskHistoryProjection
             { "InitiatorAvatarUrl", First("$_creator.AvatarUrl") },
             { nameof(BackgroundTaskSummary.InitiatorProfileId), Cond(Eq(First("$_creator.Status"), "Active"), First("$_creator._id"), BsonNull.Value) },
             { "WorkerName", IfNull(First("$_worker.Name"), "$WorkerId") },
-            { "FinishedAtUtc", Cond(Terminal(), IfNull("$FinishedAtUtc", "$CreatedAtUtc"), BsonNull.Value) }
+            { "FinishedAtUtc", Cond(Terminal(), Cond(Eq("$Kind", "platformCollection"), "$FinishedAtUtc",
+                IfNull("$FinishedAtUtc", "$CreatedAtUtc")), BsonNull.Value) }
         }));
         pipeline.Add(new("$unset", new BsonArray { "_creator", "_worker" }));
         var filter = new BsonDocument();
@@ -90,9 +103,10 @@ internal static class TaskHistoryProjection
         {
             pipeline.Add(new("$match", filter));
         }
-        pipeline.Add(new("$set", new BsonDocument("DismissalId", Cond(Terminal(), new BsonDocument("$concat", new BsonArray
+        var canDismiss = And(Terminal(), Ne(IfNull("$FinishedAtUtc", BsonNull.Value), BsonNull.Value));
+        pipeline.Add(new("$set", new BsonDocument("DismissalId", Cond(canDismiss, new BsonDocument("$concat", new BsonArray
         {
-            administration ? "Admin:" : "User:" + viewer.UserId + ":", "$Kind", ":", "$Id", ":",
+            administration || collection ? "Admin:" : "User:" + viewer.UserId + ":", "$Kind", ":", "$Id", ":",
             new BsonDocument("$toString", "$Attempt"), ":",
             new BsonDocument("$toString", new BsonDocument("$toLong", "$FinishedAtUtc")),
             Cond(And(Eq("$Kind", "recording"), Eq("$State", "Interrupted")), INTERRUPTED_RECORDING_DISMISSAL_SUFFIX, "")
@@ -197,14 +211,30 @@ internal static class TaskHistoryProjection
             })
     ];
 
-    private static List<BsonDocument> AudienceMedals() =>
-    [
-        Project("audienceMedal", Literal("CollectAudienceMedals"), Cond(Eq("$Kind", "Session"), "$SessionTitle", "$Kind"), "$SessionId",
-            Cond(new BsonDocument("$in", new BsonArray { "$Kind", new BsonArray { "Scheduled", "Session" } }), "Automatic", "User"),
-            "$OwnerId", Literal(""),
-            IfNull("$ExecutingWorkerId", "$WorkerId"), "$State", new BsonDocument("MedalJob", "$$ROOT")),
-        new("$unset", new BsonArray { "Data.MedalJob.AccountId", "Data.MedalJob.LastProcessedItemId" })
-    ];
+    private static List<BsonDocument> AudienceMedals(bool collection)
+    {
+        var stages = new List<BsonDocument>();
+        BsonValue title = Cond(Eq("$Kind", "Session"), "$SessionTitle", "$Kind");
+        BsonValue session = "$SessionId";
+        if (collection)
+        {
+            stages.Add(new("$match", new BsonDocument("Kind", "Session")));
+            stages.Add(Lookup("sessions", "SessionId", "_session", new("StreamerId", 1)));
+            stages.Add(Lookup("streamers", "_session.StreamerId", "_streamer", new("Name", 1)));
+            title = First("$_streamer.Name");
+            session = BsonNull.Value;
+        }
+        var automatic = Or(Eq("$Kind", "Scheduled"), And(Eq("$Kind", "Session"), Eq(IfNull("$OwnerId", ""), "")));
+        var summary = Fields("_id", "Kind", "State", "WorkerId", "ExecutingWorkerId", "PreparationStartedAtUtc", "PreparedAtUtc",
+            "CollectionStartedAtUtc", "FinishedAtUtc", "Total", "Processed", "Failed", "Hidden", "Succeeded", "Error");
+        if (!collection)
+        {
+            summary["ReportId"] = "$ReportId";
+        }
+        stages.Add(Project("audienceMedal", Literal("CollectAudienceMedals"), title, session, Cond(automatic, "Automatic", "User"),
+            "$OwnerId", Literal(""), IfNull("$ExecutingWorkerId", "$WorkerId"), "$State", new BsonDocument("MedalJob", summary)));
+        return stages;
+    }
 
     private static List<BsonDocument> Recording(string source)
     {
@@ -325,7 +355,8 @@ internal static class TaskHistoryProjection
                 Eq(IfNull("$_receipt.FinalizedAtUtc", BsonNull.Value), BsonNull.Value)), true));
 
     private static BsonDocument Project(string kind, BsonValue type, BsonValue title, BsonValue session, BsonValue origin,
-        BsonValue initiator, BsonValue name, BsonValue worker, BsonValue state, BsonDocument data)
+        BsonValue initiator, BsonValue name, BsonValue worker, BsonValue state, BsonDocument data,
+        BsonValue? finishedAt = null, BsonValue? attempt = null)
     {
         data["RawState"] = "$State";
         return new("$project", new BsonDocument
@@ -333,8 +364,8 @@ internal static class TaskHistoryProjection
         { "_id", 0 }, { "Id", "$_id" }, { "Kind", Literal(kind) }, { "Type", type },
         { "Title", IfNull(title, "") }, { "SessionId", session }, { "Origin", origin },
         { "InitiatorUserId", initiator }, { "InitiatorName", name }, { "WorkerId", IfNull(worker, BsonNull.Value) },
-        { "State", IfNull(state, "Queued") }, { "Progress", IfNull("$Progress", 0) }, { "Attempt", IfNull("$Attempt", 0) },
-        { "CreatedAtUtc", "$CreatedAtUtc" }, { "FinishedAtUtc", IfNull("$FinishedAtUtc", BsonNull.Value) }, { "Data", data }
+        { "State", IfNull(state, "Queued") }, { "Progress", IfNull("$Progress", 0) }, { "Attempt", IfNull(attempt ?? "$Attempt", 0) },
+        { "CreatedAtUtc", "$CreatedAtUtc" }, { "FinishedAtUtc", IfNull(finishedAt ?? "$FinishedAtUtc", BsonNull.Value) }, { "Data", data }
         });
     }
 
@@ -363,6 +394,7 @@ internal static class TaskHistoryProjection
     private static BsonDocument Eq(BsonValue first, BsonValue second) => new("$eq", new BsonArray { first, second });
     private static BsonDocument Cond(BsonValue condition, BsonValue yes, BsonValue no) => new("$cond", new BsonArray { condition, yes, no });
     private static BsonDocument And(params BsonValue[] values) => new("$and", new BsonArray(values));
+    private static BsonDocument Or(params BsonValue[] values) => new("$or", new BsonArray(values));
     private static BsonDocument First(string path) => new("$arrayElemAt", new BsonArray { path, 0 });
     private static BsonDocument Literal(string value) => new("$literal", value);
 

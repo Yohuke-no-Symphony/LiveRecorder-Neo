@@ -7,6 +7,8 @@ export interface Entity
   updatedAtUtc?: string
 }
 
+export type RecordingCaptureMode = 'Video' | 'DataOnly'
+
 export interface Streamer extends Entity
 {
   uid: number
@@ -18,12 +20,15 @@ export interface Streamer extends Entity
   accountId?: string | null
   quality?: number | null
   recordDanmu?: boolean | null
+  captureMode?: RecordingCaptureMode
   segmentBytes?: number | null
   isLive: boolean
   state: string
   error?: string | null
   lastCheckedAtUtc?: string | null
 }
+
+export type StreamerIdentity = Pick<Streamer, 'id' | 'name' | 'roomId'> & Partial<Pick<Streamer, 'isLive'>>
 
 export interface BroadcastSession extends Entity
 {

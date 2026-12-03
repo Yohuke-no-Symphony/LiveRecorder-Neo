@@ -11,13 +11,16 @@ using Yohuke.LiveRecorder.Worker.Common.Storage;
 namespace Yohuke.LiveRecorder.Analytics.Worker;
 
 internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer logs, AnalyticsWorkspace workspace,
-    AnalyticsExecutionTransport transport, AudienceMedalSampling medals) : IAnalyticsWorkerTasks
+    AnalyticsExecutionTransport transport, AudienceMedalSampling medals, GuardRosterSampling? guards = null,
+    PlatformCollectionSampling? platform = null) : IAnalyticsWorkerTasks
 {
     private readonly Dictionary<(string JobId, int Attempt), AnalyticsJobExecution> jobs = [];
     private readonly AnalyticsIndexExecution index = new(transport, workspace);
     private readonly AnalyticsReportExecution report = new(transport, workspace);
+    private readonly List<(string Name, Func<CancellationToken, Task<TimeSpan?>> Run)> samples = CreateSamples(medals, guards, platform);
     private AnalyticsWorkerConfiguration configuration = new();
-    private Task<bool>? medalTask;
+    private Task? samplingTask;
+    private int samplingCursor;
 
     public int ExecutionVersion => OperationsAnalyticsAssignment.EXECUTION_VERSION;
 
@@ -55,23 +58,9 @@ internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer
     public async Task WaitForNextHeartbeatAsync(TimeSpan interval, CancellationToken cancellationToken)
     {
         var heartbeat = Task.Delay(interval, cancellationToken);
-        if (medalTask?.IsCompletedSuccessfully == true)
+        if (samplingTask is null || samplingTask.IsCompleted)
         {
-            medalTask = null;
-        }
-        while (!heartbeat.IsCompleted)
-        {
-            medalTask ??= SampleMedalAsync(cancellationToken);
-            if (await Task.WhenAny(heartbeat, medalTask) == heartbeat)
-            {
-                break;
-            }
-            var continueSampling = await medalTask;
-            medalTask = null;
-            if (!continueSampling)
-            {
-                break;
-            }
+            samplingTask = SampleAsync(cancellationToken);
         }
         await heartbeat;
     }
@@ -80,7 +69,7 @@ internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer
     {
         try
         {
-            await Task.WhenAll(jobs.Values.Select(job => job.Task).Append(medalTask ?? Task.CompletedTask));
+            await Task.WhenAll(jobs.Values.Select(job => job.Task).Append(samplingTask ?? Task.CompletedTask));
         }
         finally
         {
@@ -91,31 +80,65 @@ internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer
         }
     }
 
-    private async Task<bool> SampleMedalAsync(CancellationToken ct)
+    private async Task SampleAsync(CancellationToken ct)
     {
         try
         {
-            var delay = await medals.RunOnceAsync(ct);
-            if (delay.HasValue)
+            var idle = 0;
+            while (!ct.IsCancellationRequested && idle < samples.Count)
             {
-                await Task.Delay(delay.Value, ct);
-                return true;
+                var sampler = samples[samplingCursor];
+                samplingCursor = (samplingCursor + 1) % samples.Count;
+                var delay = await SampleOneAsync(sampler.Name, sampler.Run, ct);
+                if (delay is { } wait)
+                {
+                    idle = 0;
+                    await Task.Delay(wait, ct);
+                }
+                else
+                {
+                    idle++;
+                }
             }
-        }
-        catch (WorkerLeaseLostException)
-        {
-            // The coordinator can revoke a sample when the account or assigned worker changes.
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // Shutdown cancels processing and the coordinator reclaims the lease.
+        }
+    }
+
+    private async Task<TimeSpan?> SampleOneAsync(string name, Func<CancellationToken, Task<TimeSpan?>> sample, CancellationToken ct)
+    {
+        try
+        {
+            return await sample(ct);
+        }
+        catch (WorkerLeaseLostException)
+        {
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException
             or System.Text.Json.JsonException or FormatException)
         {
-            Log("Medal sampling was interrupted (" + error.GetType().Name + ").", "Warning");
+            Log(name + " sampling was interrupted (" + error.GetType().Name + ").", "Warning");
         }
-        return false;
+        return null;
+    }
+
+    private static List<(string Name, Func<CancellationToken, Task<TimeSpan?>> Run)> CreateSamples(
+        AudienceMedalSampling medals, GuardRosterSampling? guards, PlatformCollectionSampling? platform)
+    {
+        var result = new List<(string Name, Func<CancellationToken, Task<TimeSpan?>> Run)> { ("Medal", medals.RunOnceAsync) };
+        if (guards is not null)
+        {
+            result.Add(("Guard roster", guards.RunOnceAsync));
+        }
+        if (platform is not null)
+        {
+            result.Add(("Platform", platform.RunOnceAsync));
+        }
+        return result;
     }
 
     private async Task ApplyLeasesAsync(IReadOnlyList<WorkerLeaseStatus> leases)

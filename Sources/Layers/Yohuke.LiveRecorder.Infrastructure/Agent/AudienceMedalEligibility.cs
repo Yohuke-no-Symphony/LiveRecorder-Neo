@@ -14,10 +14,11 @@ public sealed class AudienceMedalEligibility(IMongoContext context)
         EnumerateAsync(DateTime.UtcNow, cancellationToken);
 
     /// <summary>冻结候选 UID 的发现截止时间，供任务重启后继续准备同一范围。</summary>
-    public async IAsyncEnumerable<string> EnumerateAsync(DateTime knownAtUtc, [EnumeratorCancellation] CancellationToken cancellationToken)
+    public async IAsyncEnumerable<string> EnumerateAsync(DateTime knownAtUtc, [EnumeratorCancellation] CancellationToken cancellationToken,
+        bool requireCollection = false)
     {
         string? previousUid = null;
-        await foreach (var row in ReadVisibleAsync(null, null, knownAtUtc, cancellationToken))
+        await foreach (var row in ReadVisibleAsync(null, null, knownAtUtc, cancellationToken, requireCollection))
         {
             if (row.SubjectId != previousUid)
             {
@@ -33,9 +34,10 @@ public sealed class AudienceMedalEligibility(IMongoContext context)
 
     internal Task<string?> SourceAsync(string uid, CancellationToken cancellationToken) => SourceAsync(uid, null, cancellationToken);
 
-    internal async Task<string?> SourceAsync(string uid, string? sessionId, CancellationToken cancellationToken)
+    internal async Task<string?> SourceAsync(string uid, string? sessionId, CancellationToken cancellationToken,
+        bool requireCollection = false)
     {
-        await foreach (var row in ReadVisibleAsync(uid, sessionId, null, cancellationToken))
+        await foreach (var row in ReadVisibleAsync(uid, sessionId, null, cancellationToken, requireCollection))
         {
             return row.SourceId;
         }
@@ -43,7 +45,7 @@ public sealed class AudienceMedalEligibility(IMongoContext context)
     }
 
     private async IAsyncEnumerable<AgentIdentityRow> ReadVisibleAsync(string? uid, string? sessionId, DateTime? knownAtUtc,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        [EnumeratorCancellation] CancellationToken cancellationToken, bool requireCollection)
     {
         var filter = Builders<AgentIdentityRow>.Filter.Eq(row => row.Kind, "user");
         if (uid is not null)
@@ -66,7 +68,7 @@ public sealed class AudienceMedalEligibility(IMongoContext context)
             .ToCursorAsync(cancellationToken);
         while (await cursor.MoveNextAsync(cancellationToken))
         {
-            foreach (var row in await index.VisibleUsersAsync(cursor.Current.ToArray(), cancellationToken))
+            foreach (var row in await index.VisibleUsersAsync(cursor.Current.ToArray(), cancellationToken, requireCollection))
             {
                 yield return row;
             }

@@ -175,7 +175,7 @@ public sealed class SessionCoverTests
     }
 
     [Fact]
-    public async Task TrashingDuringExtractionDoesNotRecreateSessionDirectory()
+    public async Task TrashingDuringExtractionDoesNotPublishCover()
     {
         await using var fixture = await JobTestContext.CreateAsync();
         var (session, _) = await fixture.SeedSessionAsync();
@@ -193,9 +193,9 @@ public sealed class SessionCoverTests
 
         Assert.Null(await service.GetAsync(session.Id));
         var stored = await ReadSessionAsync(fixture, session.Id);
-        Assert.True(stored.IsTrashed);
+        Assert.Equal(SessionMediaState.InTrash, stored.MediaState);
         Assert.Null(stored.CoverRelativePath);
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, session.DirectoryPath)));
+        Assert.True(Directory.Exists(Path.Combine(fixture.Root, session.DirectoryPath)));
         Assert.Empty(Directory.EnumerateFiles(fixture.Paths.CacheDirectory, "*", SearchOption.AllDirectories));
     }
 

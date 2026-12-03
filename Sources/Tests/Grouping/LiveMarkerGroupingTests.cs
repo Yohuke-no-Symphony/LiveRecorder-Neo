@@ -97,9 +97,9 @@ public sealed class LiveMarkerGroupingTests
         Assert.Equal(250, Assert.Single((await records.ListAsync(left.Session.Id, actor)).Files).CalibrationMs);
     }
 
-    /// <summary>原地保留的场次可完整回收恢复；彻底删除只清附件并保留仍被引用的切片。</summary>
+    /// <summary>录像与事件清理都保留直播记录附件及独立切片。</summary>
     [Fact]
-    public async Task RetainedInPlaceTrashRestoresAttachmentsAndPurgeRemovesTheirMetadata()
+    public async Task MediaAndArchivePurgeBothKeepAttachments()
     {
         await using var fixture = await GroupingFixture.CreateAsync();
         var source = await fixture.SeedAsync();
@@ -121,7 +121,7 @@ public sealed class LiveMarkerGroupingTests
         await trash.TrashAsync(source.Session.Id, actor.Id);
         var entry = await fixture.Mongo.Collection<TrashEntry>("trash").Find(item => item.EntityId == source.Session.Id)
             .SingleAsync();
-        Assert.True(entry.RetainedInPlace);
+        Assert.False(entry.RetainedInPlace);
         await Assert.ThrowsAsync<InfrastructureException>(() => records.ListAsync(source.Session.Id, actor));
         await trash.RestoreAsync(entry);
         Assert.Equal(uploaded.Id, Assert.Single((await records.ListAsync(source.Session.Id, actor)).Files).Id);
@@ -129,7 +129,10 @@ public sealed class LiveMarkerGroupingTests
         entry = await fixture.Mongo.Collection<TrashEntry>("trash").Find(item => item.EntityId == source.Session.Id)
             .SingleAsync();
         await trash.PurgeAsync(entry);
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, source.Session.DirectoryPath,
+        Assert.True(Directory.Exists(Path.Combine(fixture.Root, source.Session.DirectoryPath,
+            LiveMarkerFileStore.DIRECTORY_NAME)));
+        await new SessionArchivePurgeService(fixture.Mongo, fixture.Paths).PurgeAsync(source.Session.Id);
+        Assert.True(Directory.Exists(Path.Combine(fixture.Root, source.Session.DirectoryPath,
             LiveMarkerFileStore.DIRECTORY_NAME)));
         Assert.Equal("keep clip", await File.ReadAllTextAsync(clipPath));
     }
@@ -148,7 +151,7 @@ public sealed class LiveMarkerGroupingTests
         var entry = await fixture.Mongo.Collection<TrashEntry>("trash").Find(item => item.EntityId == source.Session.Id)
             .SingleAsync();
         Assert.False(entry.RetainedInPlace);
-        Assert.True(File.Exists(Path.Combine(fixture.Root, entry.TrashRelativePath, LiveMarkerFileStore.DIRECTORY_NAME,
+        Assert.True(File.Exists(Path.Combine(fixture.Root, source.Session.DirectoryPath, LiveMarkerFileStore.DIRECTORY_NAME,
             uploaded.Id, LiveMarkerFileStore.ORIGINAL_FILE_NAME)));
         await trash.RestoreAsync(entry);
         Assert.Equal(-250, (await records.GetAsync(source.Session.Id, uploaded.Id, actor)).File.CalibrationMs);

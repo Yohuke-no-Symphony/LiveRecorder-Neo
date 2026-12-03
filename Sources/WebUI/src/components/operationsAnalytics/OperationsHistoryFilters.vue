@@ -1,7 +1,7 @@
 <template>
   <form class="history-filters filter-bar" @submit.prevent="apply">
     <OperationsHistoryIdentityPicker v-model="identities" class="history-identities" :report-type="reportType"/>
-    <OperationsDateRangeFields v-model:start-date="startDate" v-model:end-date="endDate" class="history-dates"
+    <DateRangeFields v-model:start-date="startDate" v-model:end-date="endDate" class="history-dates"
                                :start-label="t('operationsAnalytics.history.filters.startDate')"
                                :end-label="t('operationsAnalytics.history.filters.endDate')" clearable/>
     <v-select v-model="status" :items="statusOptions" :label="t('operationsAnalytics.history.filters.status')"
@@ -21,7 +21,7 @@ import { useI18n } from 'vue-i18n'
 import CardActions from '@/components/common/CardActions.vue'
 import type { OperationsAnalyticsHistoryFilterOption, OperationsAnalyticsHistoryFilters, OperationsAnalyticsHistoryStatus,
   OperationsAnalyticsReportType } from '@/models/operationsAnalytics'
-import OperationsDateRangeFields from './OperationsDateRangeFields.vue'
+import DateRangeFields from '@/components/common/DateRangeFields.vue'
 import OperationsHistoryIdentityPicker from './OperationsHistoryIdentityPicker.vue'
 import type { OperationsHistoryState } from './operationsHistoryState'
 

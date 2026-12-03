@@ -84,6 +84,7 @@
   <data name="LIBRARY_ROOM_ID_REQUIRED" xml:space="preserve"><value>请输入直播间号。</value></data>
   <data name="LIBRARY_ROOM_ALREADY_EXISTS" xml:space="preserve"><value>直播间已存在。</value></data>
   <data name="LIBRARY_RECORDING_PARAMETERS_INVALID" xml:space="preserve"><value>录制参数无效。</value></data>
+  <data name="LIBRARY_ARCHIVE_SOURCE_MISSING" xml:space="preserve"><value>此场次的事件归档文件缺失。</value></data>
   <data name="LIBRARY_ACCESS_DENIED" xml:space="preserve"><value>无权访问该条目。</value></data>
   <data name="LIBRARY_CLIP_NOT_FOUND" xml:space="preserve"><value>切片不存在。</value></data>
   <data name="LIBRARY_TRASH_NOT_FOUND" xml:space="preserve"><value>回收条目不存在。</value></data>
@@ -160,6 +161,7 @@
   <data name="REQUEST_ENDPOINT_NOT_FOUND" xml:space="preserve"><value>接口不存在。</value></data>
   <data name="REQUEST_WEBUI_NOT_BUILT" xml:space="preserve"><value>WebUI 尚未构建。</value></data>
   <data name="REQUEST_INVALID" xml:space="preserve"><value>请求参数无效。</value></data>
+  <data name="AUDIENCE_MEDAL_SESSION_UNAVAILABLE" xml:space="preserve"><value>该主播暂无已结束且有可用弹幕档案的场次。场次归档完成后即可采集粉丝牌。</value></data>
   <data name="REQUEST_UNAUTHORIZED" xml:space="preserve"><value>请先登录。</value></data>
   <data name="REQUEST_FORBIDDEN" xml:space="preserve"><value>无权执行此操作。</value></data>
   <data name="REQUEST_RATE_LIMIT" xml:space="preserve"><value>请求过于频繁，请稍后重试。</value></data>

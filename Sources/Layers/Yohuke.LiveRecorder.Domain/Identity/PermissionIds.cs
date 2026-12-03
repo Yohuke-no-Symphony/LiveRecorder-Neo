@@ -17,4 +17,10 @@ public static class PermissionIds
     public const string VIEW_OPERATIONS_ANALYTICS = "analytics.operations.view";
     public const string GENERATE_ANALYTICS = "analytics.generate";
     public const string PURGE_RECORDINGS = "recordings.purge";
+    public const string VIEW_LIVE_ARCHIVES = "archives.live.view";
+    public const string DOWNLOAD_LIVE_ARCHIVES = "archives.live.download";
+    public const string PURGE_LIVE_ARCHIVES = "archives.live.purge";
+    public const string VIEW_ARCHIVE_SNAPSHOTS = "archives.snapshots.view";
+    public const string VIEW_ARCHIVE_SNAPSHOT_AUDIENCE = "archives.snapshots.audience.view";
+    public const string MANAGE_ARCHIVE_COLLECTION = "archives.collect.manage";
 }

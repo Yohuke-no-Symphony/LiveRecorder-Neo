@@ -19,9 +19,14 @@ public sealed partial class AudienceMedalCollectionService
         await using var identity = await WorkerIdentityLock.AcquireAsync(paths, workerId, ct);
         await RequireWorkerAsync(workerId, credentialHash, ct);
         await using var guard = await CommandLockAsync(ct);
-        var policy = (await settings.GetAsync(ct)).AudienceMedals;
+        var configured = (await settings.GetAsync(ct)).EffectiveDataCollection();
+        if (!configured.MedalsEnabled)
+        {
+            return null;
+        }
+        var policy = configured.ToLegacyMedals();
         var clock = await Clock.Find(row => row.Id == "global").FirstOrDefaultAsync(ct);
-        if (clock?.LeaseUntilUtc > Now || clock?.CooldownUntilUtc > Now ||
+        if (clock?.LeaseUntilUtc > Now || clock?.GuardLeaseUntilUtc > Now || clock?.CooldownUntilUtc > Now ||
             clock?.LastRequestAtUtc?.AddSeconds(policy.RequestIntervalSeconds) > Now)
         {
             return null;
@@ -50,7 +55,7 @@ public sealed partial class AudienceMedalCollectionService
                 await FinishItemAsync(job, item, recorded.Status, ct, recorded.Error);
                 continue;
             }
-            if (await eligibility.SourceAsync(item.Uid, job.SessionId, ct) is null ||
+            if (await eligibility.SourceAsync(item.Uid, job.SessionId, ct, requireCollection: true) is null ||
                 !SamplesEveryUser(job) && !(await DueAsync([item.Uid], policy, Now, ct)).Contains(item.Uid))
             {
                 await FinishItemAsync(job, item, "Skipped", ct);
@@ -84,9 +89,9 @@ public sealed partial class AudienceMedalCollectionService
         await using var guard = await CommandLockAsync(ct);
         var clock = await RequireLeaseAsync(workerId, credentialHash, jobId, token, ct);
         var job = await RequireAsync(jobId, ct);
-        var policy = (await settings.GetAsync(ct)).AudienceMedals;
-        if (clock.AccountVersion is not null || job.State != "Running" || job.Kind == "Scheduled" ||
-            !await SourceExistsAsync(job, ct) || await eligibility.SourceAsync(clock.Uid!, job.SessionId, ct) is null)
+        var policy = (await settings.GetAsync(ct)).EffectiveDataCollection();
+        if (!policy.MedalsEnabled || clock.AccountVersion is not null || job.State != "Running" || job.Kind == "Scheduled" ||
+            !await SourceExistsAsync(job, ct) || await eligibility.SourceAsync(clock.Uid!, job.SessionId, ct, requireCollection: true) is null)
         {
             throw ExpiredLease();
         }
@@ -127,10 +132,11 @@ public sealed partial class AudienceMedalCollectionService
         {
             throw ExpiredLease();
         }
-        var policy = (await settings.GetAsync(ct)).AudienceMedals;
+        var policy = (await settings.GetAsync(ct)).EffectiveDataCollection();
         var job = await RequireAsync(jobId, ct);
-        var active = job.State == "Running" && await SourceExistsAsync(job, ct);
-        if (active && result.Status is ("RateLimited" or "AccountUnavailable") && await eligibility.SourceAsync(clock.Uid!, job.SessionId, ct) is not null)
+        var active = policy.MedalsEnabled && job.State == "Running" && await SourceExistsAsync(job, ct);
+        if (active && result.Status is ("RateLimited" or "AccountUnavailable") &&
+            await eligibility.SourceAsync(clock.Uid!, job.SessionId, ct, requireCollection: true) is not null)
         {
             await store.AppendAsync(new()
             {
@@ -157,7 +163,7 @@ public sealed partial class AudienceMedalCollectionService
             else
             {
                 var item = new AudienceMedalWorkItem { Id = job.Id + ":" + clock.Uid, Uid = clock.Uid!, JobId = job.Id };
-                if (await eligibility.SourceAsync(item.Uid, job.SessionId, ct) is not null)
+                if (await eligibility.SourceAsync(item.Uid, job.SessionId, ct, requireCollection: true) is not null)
                 {
                     await store.AppendAsync(new()
                     {

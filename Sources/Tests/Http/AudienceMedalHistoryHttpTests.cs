@@ -24,7 +24,8 @@ public sealed class AudienceMedalHistoryHttpTests
         var actor = await fixture.CreateUserAsync("medal-history@example.test");
         var accounts = fixture.Context.Collection<UserAccount>("users");
         await accounts.UpdateOneAsync(user => user.Id == actor.Id, Builders<UserAccount>.Update.Set(user => user.Permissions,
-            new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS])));
+            new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS,
+                PermissionIds.VIEW_ARCHIVE_SNAPSHOTS, PermissionIds.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE])));
         const string UID = "9007199254740993";
         var now = DateTime.UtcNow;
         var session = new BroadcastSession { DirectoryPath = "medal-history", StartedAtUtc = now.AddDays(-5), RoomId = 123 };

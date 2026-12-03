@@ -8,7 +8,7 @@ namespace Yohuke.LiveRecorder.Http.Tests;
 /// <summary>验证媒体权限即时撤销时所有资源地址和任务重试均无法绕过。</summary>
 public sealed class RecordingPermissionsHttpTests
 {
-    /// <summary>撤销观看权限立即封锁已生成清单、媒体分片、封面和所有场次读取入口。</summary>
+    /// <summary>撤销录像观看权限立即封锁媒体地址，档案仍按独立权限交付。</summary>
     [MongoHttpFact]
     public async Task RevokingViewingBlocksExistingResourceUrlsButPreservesPrivateCleanup()
     {
@@ -29,10 +29,8 @@ public sealed class RecordingPermissionsHttpTests
         var session = $"/api/sessions/{media.Session.Id}";
         foreach (var path in new[]
                  {
-                     "/api/sessions", "/api/streamers", session, session + "/cover", session + "/events",
-                     session + "/events/download", session + "/events/download?translationsOnly=true",
-                     session + "/timeline", session + "/bookmarks", session + "/events/1/avatar",
-                     session + "/events/1/emoticons/0", media.PlaybackUrl,
+                     "/api/sessions", "/api/streamers", session, session + "/cover", session + "/bookmarks",
+                     session + "/events/snapshot", session + "/events/playback?offsetMs=0", media.PlaybackUrl,
                      media.PlaybackUrl.Replace("index.m3u8", "segment0.ts", StringComparison.Ordinal),
                      $"/api/clips/{media.Clip.Id}/media", $"/api/clips/{media.Clip.Id}/download",
                      $"/api/jobs/{media.Job.Id}/outputs/0"
@@ -45,6 +43,27 @@ public sealed class RecordingPermissionsHttpTests
         using (var playback = await browser.SendAsync(HttpMethod.Post, session + "/playback", new { offsetMs = 0 }))
         {
             Assert.Equal(HttpStatusCode.Forbidden, playback.StatusCode);
+        }
+
+        foreach (var path in new[] { session + "/events", session + "/timeline", session + "/events/download",
+                     $"/api/live-archives/{media.Session.Id}/events" })
+        {
+            using var response = await browser.Client.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        await SetPermissionsAsync(fixture, user.Id,
+            new(PermissionSet.MemberDefaults.Where(id => id != PermissionIds.VIEW_LIVE_ARCHIVES)));
+        foreach (var path in new[] { session + "/events", session + "/timeline", session + "/events/download",
+                     session + "/events/1/avatar", session + "/events/1/emoticons/0", session + "/events/snapshot",
+                     $"/api/live-archives/{media.Session.Id}/events" })
+        {
+            using var response = await browser.Client.GetAsync(path);
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        }
+        using (var playback = await browser.Client.GetAsync(media.PlaybackUrl))
+        {
+            Assert.Equal(HttpStatusCode.OK, playback.StatusCode);
         }
 
         using (var cancel = await browser.SendAsync(HttpMethod.Post, $"/api/jobs/{media.Job.Id}/cancel"))
@@ -81,7 +100,6 @@ public sealed class RecordingPermissionsHttpTests
         foreach (var path in new[]
                  {
                      $"/api/sessions/{media.Session.Id}/segments/known-id/download",
-                     events, events + "?translationsOnly=true",
                      $"/api/clips/{media.Clip.Id}/download", $"/api/jobs/{media.Job.Id}/outputs/0"
                  })
         {
@@ -89,6 +107,22 @@ public sealed class RecordingPermissionsHttpTests
             request.Headers.Range = new(0, 9);
             using var response = await browser.Client.SendAsync(request);
             Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        }
+
+        using (var attachment = await browser.Client.GetAsync(events))
+        {
+            Assert.Equal(HttpStatusCode.OK, attachment.StatusCode);
+        }
+        await SetPermissionsAsync(fixture, user.Id,
+            new(PermissionSet.MemberDefaults.Where(id => id != PermissionIds.DOWNLOAD_LIVE_ARCHIVES)));
+        foreach (var path in new[] { events, events + "?translationsOnly=true", $"/api/live-archives/{media.Session.Id}/events/download" })
+        {
+            using var denied = await browser.Client.GetAsync(path);
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        }
+        using (var file = await browser.Client.GetAsync($"/api/clips/{media.Clip.Id}/download"))
+        {
+            Assert.Equal(HttpStatusCode.OK, file.StatusCode);
         }
 
         using var preview = await browser.Client.GetAsync($"/api/clips/{media.Clip.Id}/media");

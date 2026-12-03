@@ -43,7 +43,7 @@ public sealed class RecordingHandoffService(IMongoContext context, IAppPaths pat
             await context.Collection<BroadcastSession>("sessions").UpdateOneAsync(value => value.Id == session.Id && value.EndedAtUtc == null,
                 Builders<BroadcastSession>.Update.Set(value => value.State, "Waiting").Set(value => value.Lifecycle, session.Lifecycle),
                 cancellationToken: cancellationToken);
-            await publisher.PublishAsync("session", session.Id, cancellationToken: cancellationToken);
+            await publisher.PublishAsync(RecordingSessionProjectionService.StatusTopic(session.CaptureMode), session.Id, cancellationToken: cancellationToken);
         }
     }
 }

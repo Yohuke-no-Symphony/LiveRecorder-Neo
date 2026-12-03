@@ -29,7 +29,9 @@ interface HlsDouble
 const hlsState = vi.hoisted(() => ({ supported: true, instances: [] as HlsDouble[] }))
 const eventsRequest = vi.hoisted(() => vi.fn())
 vi.mock('../src/apis/MediaAPI', () => ({ MediaAPI: { playbackEvents: eventsRequest, eventSnapshot: eventsRequest } }))
-vi.mock('../src/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 'playback-test-user' }, canViewRecordings: true }) }))
+vi.mock('../src/stores/auth', () => ({ useAuthStore: () => ({
+  user: { id: 'playback-test-user' }, canViewRecordings: true, canViewLiveArchives: true,
+}) }))
 vi.mock('hls.js', () => ({ default: class
 {
   static isSupported() { return hlsState.supported }

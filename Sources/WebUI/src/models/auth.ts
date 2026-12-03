@@ -27,6 +27,12 @@ export const PERMISSIONS = {
   viewAnalytics: 'analytics.view',
   viewOperationsAnalytics: 'analytics.operations.view',
   purgeRecordings: 'recordings.purge',
+  viewLiveArchives: 'archives.live.view',
+  downloadLiveArchives: 'archives.live.download',
+  purgeLiveArchives: 'archives.live.purge',
+  viewArchiveSnapshots: 'archives.snapshots.view',
+  viewArchiveSnapshotAudience: 'archives.snapshots.audience.view',
+  manageArchiveCollection: 'archives.collect.manage',
 } as const
 
 export interface UserProfile

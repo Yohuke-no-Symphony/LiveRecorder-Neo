@@ -18,7 +18,7 @@ namespace Yohuke.LiveRecorder.Infrastructure.Tasks;
 public sealed class TaskHistoryService(IMongoContext context, WorkerConnectionStatusTracker connections, IAppPaths paths,
     AudienceMedalCollectionService audienceMedals)
 {
-    private static readonly HashSet<string> Kinds = ["media", "ai", "transcode", "recording", "analytics", "audienceMedal"];
+    private static readonly HashSet<string> Kinds = ["media", "ai", "transcode", "recording", "analytics", "audienceMedal", "platformCollection"];
     private static readonly HashSet<string> States = ["all", "active", "failed", "Preparing", "Queued", "Running", "Publishing", "Paused", "Completed", "Failed", "Cancelled", "Skipped", "Partial", "Interrupted"];
 
     /// <summary>批量投影每个节点最新的三条活动任务。</summary>
@@ -62,10 +62,22 @@ public sealed class TaskHistoryService(IMongoContext context, WorkerConnectionSt
     }
 
     /// <summary>在所有来源合并和权限过滤之后执行统一游标分页。</summary>
-    public async Task<TaskHistoryPage> ListAsync(TaskHistoryQuery query, TaskHistoryViewer viewer, bool administration, CancellationToken cancellationToken)
+    public Task<TaskHistoryPage> ListAsync(TaskHistoryQuery query, TaskHistoryViewer viewer, bool administration, CancellationToken cancellationToken) =>
+        ListCoreAsync(query, viewer, administration, false, cancellationToken);
+
+    /// <summary>只读列出获得采集管理授权的共享平台采集任务。</summary>
+    public Task<TaskHistoryPage> ListCollectionAsync(TaskHistoryQuery query, TaskHistoryViewer viewer, CancellationToken cancellationToken) =>
+        ListCoreAsync(query, viewer, false, true, cancellationToken);
+
+    private async Task<TaskHistoryPage> ListCoreAsync(TaskHistoryQuery query, TaskHistoryViewer viewer, bool administration,
+        bool collection, CancellationToken cancellationToken)
     {
+        if (collection)
+        {
+            RequireCollection(query.Kind, viewer);
+        }
         Require(query, viewer, administration);
-        var pipeline = TaskHistoryProjection.Build(viewer, administration, query);
+        var pipeline = TaskHistoryProjection.Build(viewer, administration, query, collection: collection);
         var page = new BsonArray();
         if (!string.IsNullOrWhiteSpace(query.Cursor))
         {
@@ -85,26 +97,38 @@ public sealed class TaskHistoryService(IMongoContext context, WorkerConnectionSt
         }));
         var result = await Rows.Aggregate<BsonDocument>(pipeline, new AggregateOptions { AllowDiskUse = true }).FirstOrDefaultAsync(cancellationToken);
         var rows = result?["items"].AsBsonArray.Select(value => value.AsBsonDocument).ToArray() ?? [];
-        var items = await SummarizeAsync(rows.Take(query.Limit), viewer, cancellationToken);
+        var items = await SummarizeAsync(rows.Take(query.Limit), viewer, cancellationToken, collection);
         var total = result?["total"].AsBsonArray.FirstOrDefault()?.AsBsonDocument["value"].ToInt64() ?? 0;
         return new(items, total, rows.Length > query.Limit && items.Length > 0 ? Encode(items[^1]) : null);
     }
 
     /// <summary>读取同一权限范围内任务的阶段详情。</summary>
-    public async Task<BackgroundTaskSummary> GetAsync(string kind, string id, TaskHistoryViewer viewer, bool administration, CancellationToken cancellationToken)
+    public Task<BackgroundTaskSummary> GetAsync(string kind, string id, TaskHistoryViewer viewer, bool administration, CancellationToken cancellationToken) =>
+        GetCoreAsync(kind, id, viewer, administration, false, cancellationToken);
+
+    /// <summary>按独立采集管理权限读取一条共享采集任务的阶段。</summary>
+    public Task<BackgroundTaskSummary> GetCollectionAsync(string kind, string id, TaskHistoryViewer viewer, CancellationToken cancellationToken) =>
+        GetCoreAsync(kind, id, viewer, false, true, cancellationToken);
+
+    private async Task<BackgroundTaskSummary> GetCoreAsync(string kind, string id, TaskHistoryViewer viewer, bool administration,
+        bool collection, CancellationToken cancellationToken)
     {
+        if (collection)
+        {
+            RequireCollection(kind, viewer);
+        }
         RequireIdentity(kind, id);
         var query = new TaskHistoryQuery { Kind = kind };
         Require(query, viewer, administration);
-        var pipeline = TaskHistoryProjection.Build(viewer, administration, query, id);
+        var pipeline = TaskHistoryProjection.Build(viewer, administration, query, id, collection);
         pipeline.Add(new("$limit", 1));
         var row = await Rows.Aggregate<BsonDocument>(pipeline).FirstOrDefaultAsync(cancellationToken)
             ?? throw new InfrastructureException(MessageCode.REQUEST_ENDPOINT_NOT_FOUND, 404);
-        return (await SummarizeAsync([row], viewer, cancellationToken))[0];
+        return (await SummarizeAsync([row], viewer, cancellationToken, collection))[0];
     }
 
     private async Task<BackgroundTaskSummary[]> SummarizeAsync(IEnumerable<BsonDocument> rows, TaskHistoryViewer viewer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool collection = false)
     {
         var entries = rows.Select(row =>
         {
@@ -117,7 +141,7 @@ public sealed class TaskHistoryService(IMongoContext context, WorkerConnectionSt
         {
             await audienceMedals.RefreshWaitingAsync(jobs, cancellationToken);
         }
-        return entries.Select(entry => TaskSummaryMapper.From(entry.Row, viewer, connections, entry.MedalJob)).ToArray();
+        return entries.Select(entry => TaskSummaryMapper.From(entry.Row, viewer, connections, entry.MedalJob, collection)).ToArray();
     }
 
     /// <summary>由管理员确认缓存丢失后结束历史任务；较新的场次进度使确认失效。</summary>
@@ -246,6 +270,18 @@ public sealed class TaskHistoryService(IMongoContext context, WorkerConnectionSt
             || query.Type?.Length > 64 || query.WorkerId?.Length > 128 || query.InitiatorUserId?.Length > 128)
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
+        }
+    }
+
+    private static void RequireCollection(string? kind, TaskHistoryViewer viewer)
+    {
+        if (!viewer.Has(PermissionIds.MANAGE_ARCHIVE_COLLECTION))
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_FORBIDDEN, 403);
+        }
+        if (!string.IsNullOrEmpty(kind) && kind is not ("audienceMedal" or "platformCollection"))
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_ENDPOINT_NOT_FOUND, 404);
         }
     }
 

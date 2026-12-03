@@ -1,7 +1,7 @@
 import { post, query, request } from './APIBase'
 import type { AudienceMedalJob, AudienceMedalJobStatus, AudienceMedalReport, AudienceMedalSnapshot, AudienceMedalMarker, AudienceMedalChange } from '@/models/audienceMedals'
 
-const jobsPath = 'settings/audience-medals/jobs'
+const jobsPath = 'collection/audience-medals/jobs'
 const reportPath = (id: string) => 'operations-analytics/reports/' + encodeURIComponent(id) + '/medals'
 const historyPath = (uid: string) => 'operations-analytics/audience/' + encodeURIComponent(uid) + '/medals'
 

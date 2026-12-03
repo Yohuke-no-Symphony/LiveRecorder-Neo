@@ -61,6 +61,16 @@ public sealed class DatabaseIndexWorker(IMongoContext context, IBootstrapStore b
                     await context.Collection<BroadcastSession>("sessions").Indexes.CreateOneAsync(new CreateIndexModel<BroadcastSession>(
                         Builders<BroadcastSession>.IndexKeys.Ascending(value => value.RoomId).Descending(value => value.EndedAtUtc),
                         new CreateIndexOptions { Name = "operations_analytics_room_sessions" }), cancellationToken: stoppingToken);
+                    var archiveKeys = Builders<BroadcastSession>.IndexKeys;
+                    await context.Collection<BroadcastSession>("sessions").Indexes.CreateManyAsync(
+                    [
+                        new(archiveKeys.Descending(value => value.StartedAtUtc).Descending(value => value.Id),
+                            new CreateIndexOptions { Name = "live_archive_sessions" }),
+                        new(archiveKeys.Ascending(value => value.RoomId).Descending(value => value.StartedAtUtc).Descending(value => value.Id),
+                            new CreateIndexOptions { Name = "live_archive_room_sessions" }),
+                        new(archiveKeys.Ascending(value => value.StreamerId).Descending(value => value.StartedAtUtc).Descending(value => value.Id),
+                            new CreateIndexOptions { Name = "live_archive_streamer_sessions" })
+                    ], cancellationToken: stoppingToken);
                     await context.Collection<OperationsAnalyticsJob>(OperationsAnalyticsJob.COLLECTION).Indexes.CreateManyAsync(
                     [
                         new(Builders<OperationsAnalyticsJob>.IndexKeys.Ascending(value => value.State).Ascending(value => value.LeaseUntilUtc)

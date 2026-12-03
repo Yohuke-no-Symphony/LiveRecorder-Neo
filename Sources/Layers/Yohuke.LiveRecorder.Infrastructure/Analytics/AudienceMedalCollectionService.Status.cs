@@ -40,7 +40,7 @@ public sealed partial class AudienceMedalCollectionService
             row.JobId, row.WorkerId, row.LeaseUntilUtc, row.CooldownUntilUtc, row.RateLimitedUntilUtc,
             row.LastRequestAtUtc, row.RateLimitedAttempts
         }).FirstOrDefaultAsync(ct);
-        var policy = (await settings.GetAsync(ct)).AudienceMedals;
+        var policy = (await settings.GetAsync(ct)).EffectiveDataCollection();
         var intervalEnd = clock?.LastRequestAtUtc?.AddSeconds(policy.RequestIntervalSeconds) ?? DateTime.MinValue;
         var cooldown = clock?.CooldownUntilUtc ?? DateTime.MinValue;
         var nextRequest = intervalEnd > cooldown ? intervalEnd : cooldown;

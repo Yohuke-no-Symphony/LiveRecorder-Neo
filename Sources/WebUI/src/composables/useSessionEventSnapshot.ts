@@ -67,7 +67,7 @@ function createSessionEventSnapshot(options: SessionEventSnapshotOptions)
 
   function allowed(): boolean
   {
-    return !disposed && !!auth.user && auth.canViewRecordings && toValue(options.enabled) && toValue(options.active)
+    return !disposed && auth.canViewRecordings && auth.canViewLiveArchives && toValue(options.enabled) && toValue(options.active)
   }
 
   function cancel(): void
@@ -199,7 +199,7 @@ function createSessionEventSnapshot(options: SessionEventSnapshotOptions)
     }
   }
 
-  watch([() => toValue(options.sessionId), () => toValue(options.enabled), () => auth.canViewRecordings, identity, locale, () => toValue(options.configurationRevision)], () =>
+  watch([() => toValue(options.sessionId), () => toValue(options.enabled), () => auth.canViewRecordings && auth.canViewLiveArchives, identity, locale, () => toValue(options.configurationRevision)], () =>
   {
     cancel()
     clear()

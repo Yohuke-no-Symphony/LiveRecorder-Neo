@@ -39,6 +39,17 @@ async function globals(permissions = ['recordings.view', 'analytics.operations.v
 }
 
 describe('Agent 中的运营报表', () => {
+  it('直播档案证据保留场次、时间和事件位置', () => {
+    const archive = '/archives/live/example-archive?at=1000&event=12'
+    expect(markdownTokens(`[原始弹幕](${archive})`, [])).toContainEqual({kind: 'url', label: '原始弹幕', url: archive})
+    for (const unsafe of ['/archives/live/%2E%2E?at=0', '/archives/live/%2Fvideo?at=0', archive + '&revision=2'])
+      expect(markdownTokens(`[原始弹幕](${unsafe})`, []).some(token => token.kind === 'url')).toBe(false)
+    const platform = '/archives/streamers/streamer-123/videos'
+    expect(markdownTokens(`[视频快照](${platform})`, [])).toContainEqual({kind: 'url', label: '视频快照', url: platform})
+    for (const unsafe of ['/archives/streamers/%2E%2E/guards', '/archives/streamers/%2Fadmin/audience', platform + '/download'])
+      expect(markdownTokens(`[平台档案](${unsafe})`, []).some(token => token.kind === 'url')).toBe(false)
+  })
+
   it('规范链接才能预览，支持 Markdown 及独立裸地址，保留代码、外部链接和未授权路由边界', () => {
     expect(operationsReportId(path)).toBe(id)
     for (const candidate of [null,path+'\n',path+'&snapshot=true',path+'#x',path+'0',path.toUpperCase(),

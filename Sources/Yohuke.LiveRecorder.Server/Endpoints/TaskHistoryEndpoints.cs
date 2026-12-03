@@ -17,6 +17,17 @@ public static class TaskHistoryEndpoints
     public static IEndpointRouteBuilder MapTaskHistoryEndpoints(this IEndpointRouteBuilder endpoints)
     {
         Map(endpoints.MapGroup("/api/tasks").RequireAuthorization(), false);
+        var collection = endpoints.MapGroup("/api/collection/tasks").RequireAuthorization(UserPermissionNames.MANAGE_ARCHIVE_COLLECTION);
+        collection.MapGet("", async (HttpContext http, TaskHistoryService tasks, CancellationToken ct) =>
+        {
+            NoStore(http);
+            return Results.Ok(await tasks.ListCollectionAsync(Query(http.Request), Viewer(http), ct));
+        });
+        collection.MapGet("/{kind}/{id}", async (string kind, string id, HttpContext http, TaskHistoryService tasks, CancellationToken ct) =>
+        {
+            NoStore(http);
+            return Results.Ok(await tasks.GetCollectionAsync(kind, id, Viewer(http), ct));
+        });
         var admin = endpoints.MapGroup("/api/admin/worker-tasks").RequireAuthorization(policy => policy.RequireRole("Admin"));
         Map(admin, true);
         admin.MapPost("/recording/{id}/interrupt", async (string id, RecordingTaskInterruptRequest request, HttpContext http,

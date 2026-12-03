@@ -101,7 +101,7 @@ public sealed class AgentDataHttpTests
         await fixture.InstallAsync();
         var user = await fixture.CreateUserAsync("approver@example.test");
         var permissions = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS,
-            PermissionIds.VIEW_ANALYTICS, PermissionIds.GENERATE_ANALYTICS, PermissionIds.GENERATE_LIVE_MARKERS, PermissionIds.CREATE_CLIPS]);
+            PermissionIds.VIEW_LIVE_ARCHIVES, PermissionIds.VIEW_ANALYTICS, PermissionIds.GENERATE_ANALYTICS, PermissionIds.GENERATE_LIVE_MARKERS, PermissionIds.CREATE_CLIPS]);
         await fixture.Context.Collection<UserAccount>("users").UpdateOneAsync(u => u.Id == user.Id,
             Builders<UserAccount>.Update.Set(u => u.Permissions, permissions));
         await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
@@ -148,7 +148,7 @@ public sealed class AgentDataHttpTests
         await fixture.InstallAsync();
         var user = await fixture.CreateUserAsync("stream-viewer@example.test");
         var accounts = fixture.Context.Collection<UserAccount>("users");
-        var rights = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_ANALYTICS]);
+        var rights = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_LIVE_ARCHIVES, PermissionIds.VIEW_ANALYTICS]);
         await accounts.UpdateOneAsync(u => u.Id == user.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, rights));
         var tools = fixture.App.Services.GetRequiredService<AgentDataTools>();
         var session = new BroadcastSession { StartedAtUtc = DateTime.UtcNow.AddHours(-2), DirectoryPath = "session-metrics", RoomId = 713 };
@@ -182,6 +182,10 @@ public sealed class AgentDataHttpTests
         var evidence = window["items"]![0]!["evidenceId"]!.GetValue<string>();
         var exact = await tools.ReadAsync(user.Id, "read_evidence", new JsonObject { ["evidenceId"] = evidence }, now, default);
         Assert.StartsWith("调查", exact["item"]!["text"]!.ToString());
+        Assert.StartsWith($"/archives/live/{session.Id}?at=", exact["url"]!.ToString());
+        var playback = await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(user.Id, "create_playback_link",
+            new() { ["sessionId"] = session.Id, ["offsetMs"] = 1000 }, now, default));
+        Assert.Equal(403, playback.StatusCode);
         await accounts.UpdateOneAsync(u => u.Id == user.Id, Builders<UserAccount>.Update.Set(u => u.Permissions,
             new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS])));
         Assert.Equal(403, (await Assert.ThrowsAsync<InfrastructureException>(() => Read("minutes"))).StatusCode);
@@ -251,7 +255,7 @@ public sealed class AgentDataHttpTests
         await fixture.InstallAsync();
         var user = await fixture.CreateUserAsync("operator@example.test");
         var permissions = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS,
-            PermissionIds.VIEW_OPERATIONS_ANALYTICS]);
+            PermissionIds.VIEW_LIVE_ARCHIVES, PermissionIds.VIEW_OPERATIONS_ANALYTICS]);
         var accounts = fixture.Context.Collection<UserAccount>("users");
         await accounts.UpdateOneAsync(u => u.Id == user.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, permissions));
         var streamer = new Streamer { RoomId = 123, Name = "主播甲" };
@@ -379,11 +383,20 @@ public sealed class AgentDataHttpTests
             new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS])));
         var denied = await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(user.Id, "read_statistics", args, now, ct));
         Assert.Equal(403, denied.StatusCode);
+        var deniedEvidence = await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(user.Id, "read_evidence", evidence, now, ct));
+        Assert.Equal(403, deniedEvidence.StatusCode);
+        await accounts.UpdateOneAsync(u => u.Id == user.Id, Builders<UserAccount>.Update.Set(u => u.Permissions,
+            new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_LIVE_ARCHIVES])));
         await fixture.Context.Collection<BroadcastSession>("sessions").UpdateOneAsync(s => s.Id == session.Id,
             Builders<BroadcastSession>.Update.Set(s => s.IsHidden, true));
         var hidden = await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(user.Id, "read_evidence", evidence, now, ct));
         Assert.Equal(404, hidden.StatusCode);
         var hiddenLink = await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(user.Id, "create_playback_link", evidence, now, ct));
         Assert.Equal(404, hiddenLink.StatusCode);
+        await fixture.Context.Collection<BroadcastSession>("sessions").UpdateOneAsync(s => s.Id == session.Id,
+            Builders<BroadcastSession>.Update.Set(s => s.IsHidden, false).Set(s => s.ArchiveState, SessionArchiveState.Purged));
+        await tools.RecheckSourcesAsync(user.Id, [PermissionIds.AGENT_USE, PermissionIds.VIEW_LIVE_ARCHIVES], [session.Id], ct);
+        var removed = await Assert.ThrowsAsync<InfrastructureException>(() => tools.ReadAsync(user.Id, "read_evidence", evidence, now, ct));
+        Assert.Equal(404, removed.StatusCode);
     }
 }

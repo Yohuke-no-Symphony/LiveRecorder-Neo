@@ -16,7 +16,7 @@ import MediaPlayer from '../src/components/player/MediaPlayer.vue'
 
 const { hlsConstructor, supported, eventsRequest } = vi.hoisted(() => ({ hlsConstructor: vi.fn(), supported: vi.fn(() => true), eventsRequest: vi.fn() }))
 vi.mock('hls.js', () => ({ default: Object.assign(hlsConstructor, { isSupported: supported, Events: { MANIFEST_PARSED: 'manifest', ERROR: 'error' } }) }))
-const auth = reactive({ user: { id: 'viewer' }, canViewRecordings: true })
+const auth = reactive({ user: { id: 'viewer' }, canViewRecordings: true, canViewLiveArchives: true })
 vi.mock('../src/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('../src/apis/MediaAPI', () => ({ MediaAPI: {
   eventSnapshot: async (id: string, cursor?: string, signal?: AbortSignal) =>
@@ -54,7 +54,20 @@ function pocketEvents(): RecordedEvent[]
 
 beforeAll(() => { config.global.plugins = [...originalPlugins, i18n] })
 afterAll(() => { config.global.plugins = originalPlugins })
-beforeEach(() => { auth.user.id = 'viewer'; auth.canViewRecordings = true; vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1)); vi.stubGlobal('cancelAnimationFrame', vi.fn()); vi.stubGlobal('ResizeObserver', vi.fn(function () { return { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() } })); i18n.global.locale.value = 'zh-CN'; hlsConstructor.mockClear(); supported.mockClear(); eventsRequest.mockReset(); scrollToIndex.mockClear() })
+beforeEach(() =>
+{
+  auth.user.id = 'viewer'
+  auth.canViewRecordings = true
+  auth.canViewLiveArchives = true
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal('ResizeObserver', vi.fn(function () { return { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() } }))
+  i18n.global.locale.value = 'zh-CN'
+  hlsConstructor.mockClear()
+  supported.mockClear()
+  eventsRequest.mockReset()
+  scrollToIndex.mockClear()
+})
 afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 describe('实际消息内容组件', () =>
@@ -249,12 +262,14 @@ describe('消息播放与阅读稳定性', () =>
     expect(wrapper.text()).toContain('观看权限已撤销')
   })
 
-  it.each(['account', 'permission'] as const)('暂停阅读时变更%s也不能残留旧身份消息', async change =>
+  it.each(['account', 'canViewRecordings', 'canViewLiveArchives'] as const)('暂停阅读时变更%s也不能残留旧身份消息', async change =>
   {
     eventsRequest.mockResolvedValueOnce({ items: [event({ text: '旧账号的消息' })], nextCursor: null })
     const wrapper = mountFeed()
     await flushPromises()
+    expect(wrapper.text()).toContain('旧账号的消息')
     await wrapper.get('.event-scroll').trigger('wheel', { deltaY: -100 })
+    const requests = eventsRequest.mock.calls.length
     eventsRequest.mockReturnValueOnce(new Promise(() => {}))
     if (change === 'account')
     {
@@ -262,11 +277,15 @@ describe('消息播放与阅读稳定性', () =>
     }
     else
     {
-      auth.canViewRecordings = false
+      auth[change] = false
     }
     await flushPromises()
     expect(wrapper.text()).not.toContain('旧账号的消息')
     expect(wrapper.find('.event-row').exists()).toBe(false)
+    if (change !== 'account')
+    {
+      expect(eventsRequest).toHaveBeenCalledTimes(requests)
+    }
   })
 
   function mountFeed(offsetMs = 2000, isLive = false): VueWrapper

@@ -19,6 +19,7 @@ public sealed class BroadcastSession : Entity
     public RecordingSessionLifecycleState? Lifecycle { get; set; }
     public string State { get; set; } = "Recording";
     public bool HasDanmu { get; set; }
+    public RecordingCaptureMode CaptureMode { get; set; }
     public DateTime? PendingMedalCollectionAtUtc { get; set; }
     public string? TranslationDanmuPatternOverride { get; set; }
     public int ConfigurationRevision { get; set; } = 1;
@@ -27,6 +28,11 @@ public sealed class BroadcastSession : Entity
     public string? ErrorCode { get; set; }
     public List<string> ErrorArguments { get; set; } = [];
     public bool IsTrashed { get; set; }
+    public SessionMediaState MediaState { get; set; }
+    public SessionArchiveState ArchiveState { get; set; }
+    public double? ArchiveDurationMs { get; set; }
+    public double? ArchiveAnalysisDurationMs { get; set; }
+    public List<SessionArchiveGap>? ArchiveAnalysisGaps { get; set; }
     public bool IsPermanent { get; set; }
     public DateTime? RetentionStartedAtUtc { get; set; }
     public int MediaRevision { get; set; } = 1;

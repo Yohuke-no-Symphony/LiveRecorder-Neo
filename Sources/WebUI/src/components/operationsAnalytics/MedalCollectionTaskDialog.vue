@@ -14,7 +14,7 @@
                       :label="t('audienceMedals.resumeAccount')" :disabled="busy || accountsLoading"/>
             <div class="d-flex flex-wrap ga-2">
               <v-btn variant="tonal" :disabled="busy || accountsLoading" @click="act('resume')">{{ t('audienceMedals.resume') }}</v-btn>
-              <v-btn variant="text" to="/admin/accounts">{{ t('audienceMedals.manageAccounts') }}</v-btn>
+              <v-btn v-if="auth.isAdmin" variant="text" to="/admin/accounts">{{ t('audienceMedals.manageAccounts') }}</v-btn>
             </div>
           </template>
           <v-alert v-if="accountsError" type="error" role="alert">
@@ -46,12 +46,14 @@ import { useMedalCollectionOptions } from '@/composables/useMedalCollectionOptio
 import { usePolling } from '@/composables/usePolling'
 import { isActiveMedalJob, type AudienceMedalJobStatus } from '@/models/audienceMedals'
 import { formatDate } from '@/utilities/format'
+import { useAuthStore } from '@/stores/auth'
 import MedalJobProgress from './MedalJobProgress.vue'
 
 const opened = defineModel<boolean>({ required: true })
 const props = defineProps<{ jobId: string; stageId?: string }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
+const auth = useAuthStore()
 const titleId = useId()
 const { accountsLoading, accountsError, loadAccounts, validAccounts, accountName,
   workersError, loadWorkers, workerName } = useMedalCollectionOptions()

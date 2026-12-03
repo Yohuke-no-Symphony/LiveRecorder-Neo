@@ -86,7 +86,7 @@ public sealed class OperationsAudiencePreferencesService
         }
         var locale = language is "zh-CN" or "en-US" or "ja-JP" ? language : "zh-CN";
         var identity = AiArchiveDataSource.Identity(report.Fingerprint, settings,
-            AiJobPurposes.AUDIENCE_PREFERENCES + ":SessionInspection:" + locale + ":" + reportJob.IndexSha256);
+            AiJobPurposes.AUDIENCE_PREFERENCES + ":SessionInspection:GuardMembershipV1:" + locale + ":" + reportJob.IndexSha256);
         if (!force && await Jobs.Find(Owned(reportId, ownerId) & Builders<AiAnalysisJob>.Filter.Where(value =>
                 value.AudienceUid == subject && value.Identity == identity && value.State == "Completed"))
                 .SortByDescending(value => value.CreatedAtUtc).FirstOrDefaultAsync(cancellationToken) is { } saved)
