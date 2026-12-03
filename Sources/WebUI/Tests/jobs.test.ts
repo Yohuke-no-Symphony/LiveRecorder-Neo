@@ -212,15 +212,18 @@ describe('统一任务表格', () =>
     expect(row.text()).not.toContain('900')
   })
 
-  it.each(['Waiting', 'Pending', 'Queued'])('等待状态 %s 的任务标签和步骤节点使用黄色及 timer 图标', async state =>
+  it.each([['Waiting', '等待'], ['Pending', '待开始'], ['Queued', '排队']])('任务状态 %s 使用任务文案和等待图标', async (state, label) =>
   {
     api.list.mockResolvedValue(page([task({ state, stages: [{ id: 'Encoding', state, progress: null, metrics: [] }] })]))
     const wrapper = await open()
     const row = wrapper.get('[data-job-id="clip"]')
     const status = row.getComponent(StatusChip)
+    expect(status.text()).toBe(label)
     expect(status.attributes('color')).toBe('warning')
     expect(status.attributes('prepend-icon')).toBe('mdi-timer-outline')
     const stage = row.get('[data-stage-id="Encoding"]')
+    await stage.trigger('click')
+    expect(wrapper.get('[role="dialog"]').getComponent(StatusChip).text()).toBe(label)
     expect(stage.get('.task-stage').classes()).toContain('stage-warning')
     expect(stage.get('v-progress-circular-stub').attributes('color')).toBe('warning')
     expect(stage.get('v-icon-stub').attributes('icon')).toBe('mdi-timer-outline')

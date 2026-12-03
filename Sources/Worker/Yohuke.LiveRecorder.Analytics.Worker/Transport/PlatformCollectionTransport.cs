@@ -39,6 +39,10 @@ internal sealed class PlatformCollectionTransport(WorkerConnectionOptions option
 
     internal async Task CompleteAsync(PlatformCollectionAssignment lease, PlatformCollectionResult result, CancellationToken ct)
     {
+        if (lease.AcceptsPageProgress && result.Status == "Complete" && result.HasMorePages())
+        {
+            result = result with { Status = "Running" };
+        }
         for (var attempt = 0; ; attempt++)
         {
             try

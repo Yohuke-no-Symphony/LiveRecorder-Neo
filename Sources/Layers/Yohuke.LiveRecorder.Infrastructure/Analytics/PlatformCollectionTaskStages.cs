@@ -20,7 +20,7 @@ public static class PlatformCollectionTaskStages
         var waitReason = job.State switch
         {
             "WaitingForAccount" => job.Error ?? "AccountUnavailable",
-            "Queued" => job.Error ?? "WaitingForWorker",
+            "Queued" => job.Error ?? (claimed ? null : "AwaitingAssignment"),
             _ => null
         };
         var failure = job.State switch
@@ -65,7 +65,11 @@ public static class PlatformCollectionTaskStages
         var claimed = snapshot.CollectionStartedAtUtc.HasValue || snapshot.PublishingStartedAtUtc.HasValue ||
             workerId is not null || snapshot.ExpectedCount.HasValue || completedPages > 0 || snapshot.State is "Running" or "Published";
         var failure = snapshot.State is "Failed" or "Cancelled" ? snapshot.State : null;
-        var waitReason = snapshot.CollectionWaitReason ?? (snapshot.State == "Queued" ? "WaitingForWorker" : null);
+        var waitReason = snapshot.CollectionWaitReason ?? (snapshot.State == "Queued" && !claimed ? "AwaitingAssignment" : null);
+        if (waitReason == "WaitingForWorker" && completedPages > 0)
+        {
+            waitReason = null;
+        }
         return CollectionStages("CollectingGuards", claimed, published, failure, waitReason, snapshot.Error, snapshot.CreatedAtUtc,
             snapshot.CollectionStartedAtUtc, snapshot.PublishingStartedAtUtc, snapshot.PublishedAtUtc, snapshot.FinishedAtUtc,
             metrics, progress);
@@ -83,7 +87,7 @@ public static class PlatformCollectionTaskStages
             (false, _, not null, _) => "Skipped",
             (false, _, _, _) => "Pending",
             (_, _, string stopped, _) => stopped,
-            (_, _, _, not null) => "Waiting",
+            (_, _, _, not null) when !IsRequestDelay(waitReason) => "Waiting",
             _ => "Running"
         };
         var publicationState = (published, publicationReached, failure) switch
@@ -138,12 +142,12 @@ public static class PlatformCollectionTaskStages
             job.PublishedAtUtc.HasValue && job.StatisticsScheduledAtUtc is null);
         if (statistics is null || statistics.Total == 0)
         {
-            return Stage(STAGE, dispatchPending ? "Waiting" : "Skipped", substate: dispatchPending ? "WaitingForWorker" : null);
+            return Stage(STAGE, dispatchPending ? "Waiting" : "Skipped");
         }
         var state = statistics switch
         {
             { Running: > 0 } => "Running",
-            { Queued: > 0 } => "Waiting",
+            { Queued: > 0 } => QueuedStageState(statistics),
             _ when dispatchPending => "Waiting",
             { Completed: > 0, Failed: > 0 } or { Completed: > 0, Cancelled: > 0 } => "Partial",
             { Failed: > 0 } => "Failed",
@@ -162,7 +166,7 @@ public static class PlatformCollectionTaskStages
             metrics.Add(new("skippedVideos", statistics.Skipped));
         }
         return Stage(STAGE, state, statistics.StartedAtUtc, state is "Waiting" or "Running" ? null : statistics.FinishedAtUtc,
-            state == "Waiting" ? "WaitingForWorker" : null, statistics.Error, metrics, Progress(processed, statistics.Total));
+            BatchSubstate(state, statistics), statistics.Error, metrics, Progress(processed, statistics.Total));
     }
 
     private static TaskStageSummary CommentStage(string id, PlatformVideoStatisticsTaskSummary? work, bool discovering, string? failure)
@@ -175,7 +179,7 @@ public static class PlatformCollectionTaskStages
         var state = work switch
         {
             { Running: > 0 } => "Running",
-            { Queued: > 0 } => "Waiting",
+            { Queued: > 0 } => QueuedStageState(work),
             _ when discovering => "Running",
             { Completed: > 0, Failed: > 0 } or { Completed: > 0, Cancelled: > 0 } => "Partial",
             { Failed: > 0 } => "Failed",
@@ -190,8 +194,19 @@ public static class PlatformCollectionTaskStages
             metrics.Add(new("expectedThreads", work.Total));
         }
         return Stage(id, state, work.StartedAtUtc, state is "Running" or "Waiting" ? null : work.FinishedAtUtc,
-            state == "Waiting" ? "WaitingForWorker" : null, work.Error, metrics, Progress(processed, work.Total));
+            BatchSubstate(state, work), work.Error, metrics, Progress(processed, work.Total));
     }
+
+    internal static bool IsRequestDelay(string? reason) => reason is "RequestInterval" or "RateLimited" or "PlatformCooldown";
+
+    private static string QueuedStageState(PlatformVideoStatisticsTaskSummary work)
+    {
+        var started = work.StartedAtUtc.HasValue || work.CompletedPages > 0 || work.Completed > 0;
+        return started && (work.WaitReason is null || IsRequestDelay(work.WaitReason)) ? "Running" : "Waiting";
+    }
+
+    private static string? BatchSubstate(string state, PlatformVideoStatisticsTaskSummary work) =>
+        state == "Waiting" ? work.WaitReason ?? "AwaitingAssignment" : null;
 
     private static TaskStageSummary Stage(string id, string state, DateTime? start = null, DateTime? finish = null,
         string? substate = null, string? error = null, IReadOnlyList<TaskMetric>? metrics = null, double? progress = null) => new()

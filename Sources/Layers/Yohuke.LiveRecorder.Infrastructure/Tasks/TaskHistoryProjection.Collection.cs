@@ -26,7 +26,7 @@ internal static partial class TaskHistoryProjection
             { "Running", "$_statistics.Running" }, { "Completed", "$_statistics.Completed" }, { "Failed", "$_statistics.Failed" },
             { "Cancelled", cancelledCount }, { "Skipped", "$_statistics.Skipped" }, { "StartedAtUtc", "$_statistics.StartedAtUtc" },
             { "FinishedAtUtc", statisticsEnd }, { "LastUpdatedAtUtc", Maximum("$_statistics.LastUpdatedAtUtc", "$StatisticsDispatchCancelledAtUtc") },
-            { "Error", "$_statistics.Error" }
+            { "Error", "$_statistics.Error" }, { "WaitReason", "$_statistics.WaitReason" }
         };
         var data = new BsonDocument
         {
@@ -62,19 +62,25 @@ internal static partial class TaskHistoryProjection
         var legacyBatch = Cond(Gt(new BsonDocument("$size", legacyId), 1), new BsonDocument("$arrayElemAt", new BsonArray { legacyId, 0 }), "$CreatedAtUtc");
         var active = Eq(IfNull("$IsActive", true), true);
         var failed = In("$State", "Failed", "Unavailable");
+        var queued = And(active, In("$State", "Queued", "WaitingForAccount"));
+        var reason = Cond(Eq("$State", "WaitingForAccount"), "AccountUnavailable", IfNull("$Error", BsonNull.Value));
+        var waitPriority = Cond(queued, Cond(Eq(reason, BsonNull.Value), 3,
+            Cond(In(reason, "RequestInterval", "RateLimited", "PlatformCooldown"), 2, 1)), 0);
         var ranking = new BsonDocument { { "_workerRank", Cond(Ne(IfNull("$WorkerId", BsonNull.Value), BsonNull.Value),
             Cond(And(active, Eq("$State", "Running")), 2, 1), 0) },
+            { "_waitRank", waitPriority },
             { "_failureRank", Cond(And(failed, Ne(IfNull("$Error", BsonNull.Value), BsonNull.Value)), 1, 0) },
             { "_lastUpdate", Maximum("$FinishedAtUtc", "$PublishedAtUtc", "$ObservedAtUtc", "$RequestStartedAtUtc", "$CreatedAtUtc") } };
         var group = new BsonDocument
         {
             { "_id", "$_batch" }, { "CreatedAtUtc", new BsonDocument("$max", "$CreatedAtUtc") },
             { "CompletedPages", new BsonDocument("$sum", "$CompletedPages") }, { "CollectedComments", new BsonDocument("$sum", "$ItemCount") },
-            { "Total", new BsonDocument("$sum", 1) }, { "Queued", SumWhen(And(active, In("$State", "Queued", "WaitingForAccount"))) },
+            { "Total", new BsonDocument("$sum", 1) }, { "Queued", SumWhen(queued) },
             { "Running", SumWhen(And(active, Eq("$State", "Running"))) }, { "Completed", SumWhen(Eq("$State", "Completed")) },
             { "Failed", SumWhen(failed) }, { "Cancelled", SumWhen(Eq("$State", "Cancelled")) }, { "Skipped", SumWhen(Eq("$State", "Skipped")) },
             { "StartedAtUtc", new BsonDocument("$min", "$CollectionStartedAtUtc") },
             { "FinishedAtUtc", new BsonDocument("$max", "$FinishedAtUtc") }, { "LastUpdatedAtUtc", new BsonDocument("$max", "$_lastUpdate") },
+            { "WaitReason", Top("_waitRank", Cond(queued, reason, BsonNull.Value)) },
             { "WorkerId", Top("_workerRank", "$WorkerId") }, { "Error", Top("_failureRank", Cond(failed, "$Error", BsonNull.Value)) }
         };
         return new("$lookup", new BsonDocument
@@ -129,8 +135,14 @@ internal static partial class TaskHistoryProjection
             }, finishedAt: Maximum("$FinishedAtUtc", "$PublishedAtUtc"), attempt: First("$_work.Attempts"))
     ];
 
-    private static BsonDocument NormalizedCollectionState() => Cond(Eq("$State", "WaitingForAccount"), "Queued",
-        Cond(Eq("$State", "Unavailable"), "Failed", "$State"));
+    private static BsonDocument NormalizedCollectionState()
+    {
+        var claimed = Ne(IfNull("$CollectionStartedAtUtc", IfNull("$RequestStartedAtUtc", BsonNull.Value)), BsonNull.Value);
+        var automatic = Or(Eq(IfNull("$Error", BsonNull.Value), BsonNull.Value),
+            In("$Error", "RequestInterval", "RateLimited", "PlatformCooldown"));
+        return Cond(And(Eq("$State", "Queued"), claimed, automatic), "Running",
+            Cond(Eq("$State", "WaitingForAccount"), "Queued", Cond(Eq("$State", "Unavailable"), "Failed", "$State")));
+    }
 
     private static BsonDocument Fields(params string[] names) => new(names.Select(name => new BsonElement(name, "$" + name)));
     private static BsonDocument In(BsonValue value, params string[] options) => new("$in", new BsonArray { value, new BsonArray(options) });

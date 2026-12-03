@@ -34,7 +34,8 @@ public sealed class AudienceGuardCollectionTests
         Assert.NotNull(pending.CollectionStartedAtUtc);
         Assert.Equal(1, pending.CompletedPages);
         Assert.Equal(2, pending.TotalPages);
-        Assert.Equal("Waiting", PlatformCollectionTaskStages.Summarize(pending)[1].State);
+        Assert.Equal("Running", PlatformCollectionTaskStages.Summarize(pending)[1].State);
+        Assert.Null(pending.CollectionWaitReason);
         time.Advance(TimeSpan.FromSeconds(11));
         var second = Assert.IsType<GuardRosterAssignment>(await service.ClaimAsync(worker.Id, worker.SecretHash, default));
         Assert.Equal(first.SnapshotId, second.SnapshotId);

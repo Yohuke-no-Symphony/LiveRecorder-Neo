@@ -3,7 +3,7 @@ namespace Yohuke.LiveRecorder.Analytics.Contracts;
 /// <summary>分析节点的一次主站公开指标采集租约；目录凭据通过独立接口按需取得。</summary>
 public sealed record PlatformCollectionAssignment(string JobId, string Kind, string StreamerUid, string LeaseToken,
     DateTime LeaseUntilUtc, double RequestIntervalSeconds, int Page = 1, int PageSize = 30, string? Bvid = null,
-    string? Aid = null, string? RootRpid = null, string? DirectoryJobId = null, string? CommentCursor = null)
+    string? Aid = null, string? RootRpid = null, string? DirectoryJobId = null, string? CommentCursor = null, bool AcceptsPageProgress = false)
 {
     public const int EXECUTION_VERSION = 1;
     public const string FOLLOWERS = "Followers";

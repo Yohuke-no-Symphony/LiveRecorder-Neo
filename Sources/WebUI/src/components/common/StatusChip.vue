@@ -6,9 +6,9 @@
 import {computed} from 'vue'
 import {useI18n} from 'vue-i18n'
 
-const {t} = useI18n()
+const {t, te} = useI18n()
 
-const props = defineProps<{ status: string }>()
+const props = defineProps<{ status: string; context?: 'task' }>()
 const definitions: Record<string, { labelKey: string; color: string; icon?: string }> = {
   recording: {labelKey: 'components.status.recording', color: 'error', icon: 'mdi-record'},
   live: {labelKey: 'components.status.live', color: 'error', icon: 'mdi-record'},
@@ -51,7 +51,9 @@ const definitions: Record<string, { labelKey: string; color: string; icon?: stri
 }
 const appearance = computed(() => {
   const definition = definitions[props.status.toLowerCase()]
-  return definition ? {...definition, label: t(definition.labelKey)} : {
+  const taskKey = `taskHistory.stageStates.${props.status}`
+  const labelKey = props.context === 'task' && te(taskKey) ? taskKey : definition?.labelKey
+  return definition && labelKey ? {...definition, label: t(labelKey)} : {
     label: props.status,
     color: 'secondary',
     icon: undefined

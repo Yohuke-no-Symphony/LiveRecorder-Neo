@@ -99,7 +99,7 @@ public sealed partial class PlatformCollectionService
                     VIDEO_COMMENTS => PlatformCollectionAssignment.COMMENT_ROOT_PAGE_SIZE,
                     VIDEO_REPLIES => PlatformCollectionAssignment.COMMENT_PAGE_SIZE,
                     _ => PAGE_SIZE
-                }, job.Bvid, job.Aid, job.RootRpid, job.DirectoryJobId, job.CommentCursor);
+                }, job.Bvid, job.Aid, job.RootRpid, job.DirectoryJobId, job.CommentCursor, AcceptsPageProgress: true);
         }
         return null;
     }
@@ -166,7 +166,7 @@ public sealed partial class PlatformCollectionService
         {
             throw Invalid(409);
         }
-        if (job.IsActive && RequiresPlatformAccount(job.Kind) && result.Status == "Complete" && job.AccountVersion is null)
+        if (job.IsActive && RequiresPlatformAccount(job.Kind) && result.Status is ("Complete" or "Running") && job.AccountVersion is null)
         {
             throw Invalid(409);
         }
@@ -192,7 +192,7 @@ public sealed partial class PlatformCollectionService
         {
             await FinishAsync(job, "Cancelled", "SourceUnavailable", ct);
         }
-        else if (result.Status == "Complete")
+        else if (result.Status is "Complete" or "Running")
         {
             await AcceptAsync(job, result, observedAt, ct);
             await SetClockAsync(ClockUpdate.Set(row => row.RateLimitedAttempts, 0), ct);
@@ -213,7 +213,8 @@ public sealed partial class PlatformCollectionService
         }
         else if (result.Status != "Unavailable" && result.Error != "InvalidResponse" && job.Attempts < MAX_ATTEMPTS)
         {
-            await UpdateJobAsync(job, JobUpdate.Set(row => row.State, "Queued").Set(row => row.Error, result.Error ?? result.Status)
+            await UpdateJobAsync(job, JobUpdate.Set(row => row.State, result.Status == "RateLimited" ? "Running" : "Queued")
+                .Set(row => row.Error, result.Error ?? result.Status)
                 .Set(row => row.DueAtUtc, result.Status == "RateLimited" ? cooldown : now.AddSeconds(30 * job.Attempts)), ct);
         }
         else

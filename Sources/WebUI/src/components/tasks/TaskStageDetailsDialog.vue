@@ -7,7 +7,7 @@
     <ContentCard v-if="stage && task" :title="taskStageLabel(stage.id, task.type)" :title-id="titleId">
       <div class="stage-context">
         <strong class="stage-task-title">{{ task.title || taskTitle(task) }}</strong>
-        <StatusChip :status="stage.state"/>
+        <StatusChip context="task" :status="stage.state"/>
       </div>
       <TaskStages :stages="task.stages" :task-type="task.type" :selected-id="stage.id" expanded
                   @select="selectedId = $event"/>

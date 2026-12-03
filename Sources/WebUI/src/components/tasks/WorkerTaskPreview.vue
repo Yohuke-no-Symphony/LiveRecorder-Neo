@@ -12,7 +12,7 @@
             :title="taskTitle(task)">{{ taskTitle(task) }}
         <MedalSessionLink v-if="task.audienceMedalKind === 'Session' && task.sessionId" :session-id="task.sessionId" :session-title="task.title"/>
       </span>
-      <StatusChip :status="task.state"/>
+      <StatusChip context="task" :status="task.state"/>
       <TaskStages :stages="task.stages" :task-type="task.type" @select="emit('stage', task, $event)"/>
     </div>
     <div v-if="!tasks && !unavailable" class="worker-task-item" role="status" :aria-label="t('taskHistory.loading')">

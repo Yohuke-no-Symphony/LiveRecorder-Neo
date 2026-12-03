@@ -11,7 +11,7 @@ public sealed class PlatformCollectionTaskStagesTests
     private static readonly DateTime CREATED = new(2026, 12, 3, 9, 30, 0, DateTimeKind.Utc);
 
     [Fact]
-    public void FollowerWaitsOnRetryAndRetainsOriginalCollectionStart()
+    public void FollowerRemainsRunningOnRetryAndRetainsOriginalCollectionStart()
     {
         var job = new PlatformCollectionJob
         {
@@ -21,10 +21,10 @@ public sealed class PlatformCollectionTaskStagesTests
         };
         var waiting = PlatformCollectionTaskStages.Summarize(job);
         Assert.Equal(new[] { "Preparing", "CollectingFollowers", "Publishing" }, waiting.Select(stage => stage.Id));
-        Assert.Equal(new[] { "Completed", "Waiting", "Pending" }, waiting.Select(stage => stage.State));
+        Assert.Equal(new[] { "Completed", "Running", "Pending" }, waiting.Select(stage => stage.State));
         Assert.Equal(3000, waiting[0].ElapsedMs);
         Assert.Equal(job.CollectionStartedAtUtc, waiting[1].StartedAtUtc);
-        Assert.Equal("RateLimited", waiting[1].Substate);
+        Assert.Null(waiting[1].Substate);
         Assert.Null(waiting[1].FinishedAtUtc);
 
         job.State = "Completed";
@@ -94,6 +94,7 @@ public sealed class PlatformCollectionTaskStagesTests
         var queued = PlatformCollectionTaskStages.Summarize(job);
         Assert.Equal(new[] { "Waiting", "Pending", "Pending", "Pending" }, queued.Select(stage => stage.State));
         Assert.Empty(queued[1].Metrics);
+        Assert.Equal("AwaitingAssignment", queued[0].Substate);
         job.State = "WaitingForAccount";
         Assert.Equal("AccountUnavailable", PlatformCollectionTaskStages.Summarize(job)[0].Substate);
         job.State = "Cancelled";
@@ -114,8 +115,8 @@ public sealed class PlatformCollectionTaskStagesTests
         };
         var stage = PlatformCollectionTaskStages.Summarize(snapshot, 1, 9)[1];
         Assert.Equal("CollectingGuards", stage.Id);
-        Assert.Equal("Waiting", stage.State);
-        Assert.Equal("RateLimited", stage.Substate);
+        Assert.Equal("Running", stage.State);
+        Assert.Null(stage.Substate);
         Assert.Equal(50, stage.Progress);
         Assert.Equal(33, Assert.Single(stage.Metrics, metric => metric.Key == "collectedMembers").Value);
         Assert.Equal(1, Assert.Single(stage.Metrics, metric => metric.Key == "completedPages").Value);
@@ -140,6 +141,29 @@ public sealed class PlatformCollectionTaskStagesTests
         Assert.Equal(0, Assert.Single(stages[1].Metrics, metric => metric.Key == "directoryVideos").Value);
     }
 
+    [Theory]
+    [InlineData(0, null, "Waiting", "AwaitingAssignment")]
+    [InlineData(1, null, "Running", null)]
+    [InlineData(1, "RateLimited", "Running", null)]
+    [InlineData(1, "AccountUnavailable", "Waiting", "AccountUnavailable")]
+    public void CommentStagesDistinguishContinuedWorkFromBlockedAssignments(int completedPages, string? reason,
+        string expected, string? expectedReason)
+    {
+        var job = new PlatformCollectionJob
+        {
+            Kind = PlatformCollectionAssignment.VIDEO_DIRECTORY, State = "Completed", DirectoryComplete = true,
+            CollectVideoComments = true, StatisticsScheduledAtUtc = CREATED
+        };
+        var batch = new PlatformVideoStatisticsTaskSummary(1, 1, 0, 0, 0, 0, 0, CompletedPages: completedPages, WaitReason: reason);
+        var stages = PlatformCollectionTaskStages.Summarize(job, comments: batch, replies: batch);
+        Assert.All(stages.Skip(4), stage =>
+        {
+            Assert.Equal(expected, stage.State);
+            Assert.Equal(expectedReason, stage.Substate);
+            Assert.Null(stage.FinishedAtUtc);
+        });
+    }
+
     [Fact]
     public void CancelledDispatchReportsActualSuccessAndUnqueuedVideosSeparately()
     {
@@ -159,7 +183,7 @@ public sealed class PlatformCollectionTaskStagesTests
 
     [Theory]
     [InlineData(1, 1, 1, 0, 0, 0, "Running")]
-    [InlineData(1, 0, 0, 1, 1, 0, "Waiting")]
+    [InlineData(1, 0, 0, 1, 1, 0, "Running")]
     [InlineData(0, 0, 1, 1, 1, 0, "Partial")]
     [InlineData(0, 0, 0, 3, 0, 0, "Failed")]
     [InlineData(0, 0, 0, 0, 3, 0, "Cancelled")]

@@ -84,7 +84,7 @@ public sealed partial class PlatformCollectionService
         {
             await UpdateJobAsync(job, update.Set(row => row.CommentCursor, page.NextCursor)
                 .Set(row => row.Page, checked(job.Page + 1)).Set(row => row.Attempts, 0)
-                .Set(row => row.DueAtUtc, Now).Set(row => row.State, "Queued"), ct);
+                .Set(row => row.DueAtUtc, Now).Set(row => row.State, "Running"), ct);
             return;
         }
         if (isRoot && job.CommentCutoffUtc.HasValue)

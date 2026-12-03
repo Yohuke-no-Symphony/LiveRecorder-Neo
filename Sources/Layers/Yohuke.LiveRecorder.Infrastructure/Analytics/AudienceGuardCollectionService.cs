@@ -202,7 +202,7 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
                     UpdateWork.Set(row => row.NextAttemptAtUtc, page.Status == "RateLimited" ? cooldown : Now.AddSeconds(30 * work.Attempts)),
                     cancellationToken: ct);
                 await Snapshots.UpdateOneAsync(row => row.Id == snapshotId && row.IsActive,
-                    UpdateSnapshot.Set(row => row.CollectionWaitReason, page.Error ?? page.Status), cancellationToken: ct);
+                    UpdateSnapshot.Set(row => row.CollectionWaitReason, page.Status == "RateLimited" ? null : page.Error ?? page.Status), cancellationToken: ct);
             }
         }
         else
@@ -343,7 +343,7 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
         await Snapshots.UpdateOneAsync(row => row.Id == snapshot.Id && row.IsActive,
             UpdateSnapshot.Set(row => row.ExpectedCount, page.TotalCount).Set(row => row.MemberCount, (int)count)
                 .Set(row => row.CompletedPages, page.Page).Set(row => row.TotalPages, page.TotalPages)
-                .Set(row => row.CollectionWaitReason, lastPage ? null : "WaitingForWorker"), cancellationToken: ct);
+                .Set(row => row.CollectionWaitReason, null), cancellationToken: ct);
         if (lastPage)
         {
             if (snapshot.PublishingStartedAtUtc is null)

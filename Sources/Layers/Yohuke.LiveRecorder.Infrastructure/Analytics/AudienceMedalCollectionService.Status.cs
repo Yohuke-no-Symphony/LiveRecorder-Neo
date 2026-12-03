@@ -52,6 +52,7 @@ public sealed partial class AudienceMedalCollectionService
         var online = capable.Where(worker => connections.IsOnline(worker) || clock?.LeaseUntilUtc > now && clock.WorkerId == worker)
             .ToHashSet(StringComparer.Ordinal);
 
+        var hasRequestDelay = false;
         foreach (var job in dispatchable)
         {
             var available = job.WorkerId is null ? online.Count > 0 : online.Contains(job.WorkerId);
@@ -62,7 +63,9 @@ public sealed partial class AudienceMedalCollectionService
             }
             else if (nextRequest > now)
             {
-                job.CollectionWaitReason = rateLimited ? "RateLimited" : "RequestInterval";
+                hasRequestDelay = true;
+                var started = job.CollectionStartedAtUtc.HasValue || job.Processed > 0;
+                job.CollectionWaitReason = started ? null : rateLimited ? "RateLimited" : "RequestInterval";
             }
             else
             {
@@ -70,6 +73,6 @@ public sealed partial class AudienceMedalCollectionService
             }
             job.WaitingForWorker = job.CollectionWaitReason == "WaitingForWorker";
         }
-        return dispatchable.Any(job => job.CollectionWaitReason is "RateLimited" or "RequestInterval") ? nextRequest : null;
+        return hasRequestDelay ? nextRequest : null;
     }
 }

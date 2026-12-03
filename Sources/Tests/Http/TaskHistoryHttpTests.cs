@@ -199,7 +199,7 @@ public sealed class TaskHistoryHttpTests
         Assert.DoesNotContain((await fixture.Admin.Client.GetFromJsonAsync<TaskHistoryPage>(path))!.Items, task => task.Id == done.Id);
     }
 
-    /// <summary>限流生效时各视图使用相同等待原因和采集进度。</summary>
+    /// <summary>已开始的采集在平台冷却期间，各视图继续返回运行状态和采集进度。</summary>
     [MongoHttpFact]
     public async Task MedalTaskStagesUseTheSamePlatformCooldownAcrossViews()
     {
@@ -223,8 +223,8 @@ public sealed class TaskHistoryHttpTests
         foreach (var task in new[] { Assert.Single(list.Items), detail, Assert.Single(preview["sampler"]) })
         {
             var collection = Assert.Single(task.Stages, stage => stage.Id == "CollectingMedals");
-            Assert.Equal("Waiting", collection.State);
-            Assert.Equal("RateLimited", collection.Substate);
+            Assert.Equal("Running", collection.State);
+            Assert.Null(collection.Substate);
             Assert.Equal(100d / 3, collection.Progress);
         }
     }

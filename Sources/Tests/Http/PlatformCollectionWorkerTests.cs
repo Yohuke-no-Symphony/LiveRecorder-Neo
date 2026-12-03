@@ -252,6 +252,29 @@ public sealed class PlatformCollectionWorkerTests
         Assert.Equal(1, completions);
     }
 
+    [Theory]
+    [InlineData("VideoDirectory", true, true, "Running")]
+    [InlineData("VideoComments", true, true, "Running")]
+    [InlineData("VideoReplies", true, true, "Running")]
+    [InlineData("VideoComments", true, false, "Complete")]
+    [InlineData("VideoReplies", false, true, "Complete")]
+    public async Task ReportsPageProgressWithoutWaiting(string kind, bool acceptsProgress, bool hasMore, string expected)
+    {
+        var lease = Lease(kind) with { AcceptsPageProgress = acceptsProgress };
+        var options = new WorkerConnectionOptions { ApiBaseUrl = "https://coordinator.example", WorkerId = "worker", Secret = "key" };
+        PlatformCollectionResult? report = null;
+        using var transport = new PlatformCollectionTransport(options, new AiWorkerTestHttpHandler(respond: async (request, ct) =>
+        {
+            report = await request.Content!.ReadFromJsonAsync<PlatformCollectionResult>(WorkerProtocol.JsonOptions, ct);
+            return new(HttpStatusCode.NoContent);
+        }));
+        var page = kind == PlatformCollectionAssignment.VIDEO_DIRECTORY
+            ? new PlatformCollectionResult("Complete", kind, DateTime.UtcNow, Directory: new(1, 30, hasMore ? 31 : 30, []))
+            : new PlatformCollectionResult("Complete", kind, DateTime.UtcNow, Comments: new("1", lease.RootRpid, 1, 10, hasMore, []));
+        await transport.CompleteAsync(lease, page, default);
+        Assert.Equal(expected, report?.Status);
+    }
+
     [Fact]
     public async Task ReturnsBoundedFailureWhenRequiredRequestSpacingCannotFitTheLease()
     {

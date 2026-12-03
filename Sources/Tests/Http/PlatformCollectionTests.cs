@@ -37,8 +37,8 @@ public sealed class PlatformCollectionTests
         await collection.CompleteAsync(worker.Id, worker.SecretHash, first.JobId, first.LeaseToken,
             new("RateLimited", first.Kind, time.GetUtcNow().UtcDateTime, RetryAfterSeconds: 120), default);
         var waiting = PlatformCollectionTaskStages.Summarize(await jobs.Find(row => row.Id == first.JobId).SingleAsync())[1];
-        Assert.Equal("Waiting", waiting.State);
-        Assert.Equal("RateLimited", waiting.Substate);
+        Assert.Equal("Running", waiting.State);
+        Assert.Null(waiting.Substate);
         Assert.Null(waiting.FinishedAtUtc);
         time.Advance(TimeSpan.FromSeconds(119));
         Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
@@ -80,7 +80,8 @@ public sealed class PlatformCollectionTests
         var now = time.GetUtcNow().UtcDateTime;
         PlatformVideoDirectoryItem Video(int number, DateTime publishedAt) =>
             new("BV" + number.ToString("D10"), number.ToString(), first.StreamerUid, "文章 " + number, publishedAt);
-        var firstPage = new PlatformCollectionResult("Complete", first.Kind, now, Directory: new(1, 30, 31,
+        Assert.True(first.AcceptsPageProgress);
+        var firstPage = new PlatformCollectionResult("Running", first.Kind, now, Directory: new(1, 30, 31,
             Enumerable.Range(1, 30).Select(number => Video(number, now.AddMinutes(-number))).ToArray()));
         await collection.CompleteAsync(worker.Id, worker.SecretHash, first.JobId, first.LeaseToken, firstPage, default);
         await collection.CompleteAsync(worker.Id, worker.SecretHash, first.JobId, first.LeaseToken, firstPage, default);
@@ -89,7 +90,10 @@ public sealed class PlatformCollectionTests
         var inProgress = await jobs.Find(row => row.Id == first.JobId).SingleAsync();
         Assert.Null(inProgress.PublishingStartedAtUtc);
         var directoryStage = PlatformCollectionTaskStages.Summarize(inProgress)[1];
-        Assert.Equal("Waiting", directoryStage.State);
+        Assert.Equal("Running", inProgress.State);
+        Assert.Equal("Running", directoryStage.State);
+        Assert.Null(directoryStage.Substate);
+        Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
         Assert.Equal(1, Assert.Single(directoryStage.Metrics, metric => metric.Key == "completedPages").Value);
 
         time.Advance(TimeSpan.FromSeconds(11));
@@ -352,9 +356,9 @@ public sealed class PlatformCollectionTests
             await service.CredentialsAsync(legacy.Id, legacy.SecretHash, lease.JobId, lease.LeaseToken, default);
             return lease;
         }
-        Task Report(PlatformCollectionAssignment lease, PlatformCommentPage page) =>
+        Task Report(PlatformCollectionAssignment lease, PlatformCommentPage page, string status = "Complete") =>
             service.CompleteAsync(legacy.Id, legacy.SecretHash, lease.JobId, lease.LeaseToken,
-                new("Complete", lease.Kind, time.GetUtcNow().UtcDateTime, Comments: page), default);
+                new(status, lease.Kind, time.GetUtcNow().UtcDateTime, Comments: page), default);
 
         var first = await Claim();
         Assert.Equal("VideoComments", first.Kind);
@@ -362,12 +366,19 @@ public sealed class PlatformCollectionTests
         PlatformCommentItem Item(string id, string? root, long count) => new(id, "9007199254740993", "观众", "原文",
             now.AddMinutes(-1), root, root, 0, count);
         var firstPage = new PlatformCommentPage(AID, null, 1, first.PageSize, true, [Item("111", null, 1)], "next:2");
-        await Report(first, firstPage);
+        await Report(first, firstPage, "Running");
         await Report(first, firstPage);
         var stored = await jobs.Find(row => row.Id == first.JobId).SingleAsync();
         Assert.Equal(1, stored.ItemCount);
         Assert.Equal(1, stored.CompletedPages);
         Assert.Equal(2, stored.Page);
+        Assert.Equal("Running", stored.State);
+        var activeTask = (await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>(
+            "/api/admin/worker-tasks/platformCollection/" + directory.Id))!;
+        var activeStage = Assert.Single(activeTask.Stages, stage => stage.Id == "CollectingVideoComments");
+        Assert.Equal("Running", activeTask.State);
+        Assert.Equal("Running", activeStage.State);
+        Assert.Null(activeStage.Substate);
         Assert.Equal("next:2", stored.CommentCursor);
         Assert.Equal("归档视频", stored.VideoTitle);
         Assert.Equal(1, await jobs.CountDocumentsAsync(row => row.Kind == "VideoReplies"));
@@ -383,6 +394,8 @@ public sealed class PlatformCollectionTests
                 var page = new PlatformCommentPage(AID, lease.RootRpid, 1, lease.PageSize, false, [reply]);
                 var mismatch = await Assert.ThrowsAsync<InfrastructureException>(() => Report(lease, page with { Aid = "52" }));
                 Assert.Equal(409, mismatch.StatusCode);
+                var invalidProgress = await Assert.ThrowsAsync<InfrastructureException>(() => Report(lease, page, "Running"));
+                Assert.Equal(400, invalidProgress.StatusCode);
                 await Report(lease, page);
             }
             else

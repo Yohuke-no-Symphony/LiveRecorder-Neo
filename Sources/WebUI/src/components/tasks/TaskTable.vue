@@ -26,7 +26,7 @@
                 :prepend-icon="task.recordingUploadAbandonmentState === 'Pending' ? 'mdi-timer-outline' : undefined">
           {{ t(`taskHistory.recordingUploadAbandonment.${task.recordingUploadAbandonmentState}`) }}
         </v-chip>
-        <StatusChip v-else :status="task.state"/>
+        <StatusChip context="task" v-else :status="task.state"/>
         <div class="task-time mono" :title="t('taskHistory.duration')">{{ duration(task) }}</div>
         <time class="task-time" :datetime="task.createdAtUtc">{{ formatDate(task.createdAtUtc) }}</time>
       </td>

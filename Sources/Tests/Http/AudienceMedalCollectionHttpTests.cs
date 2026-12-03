@@ -259,7 +259,9 @@ public sealed class AudienceMedalCollectionHttpTests
         Assert.True(cooling.CooldownUntilUtc > DateTime.UtcNow.AddMinutes(59));
         var (limited, explicitCooldown) = await collection.ReadJobAsync(nextJob.Id, default);
         Assert.Equal(cooling.CooldownUntilUtc, explicitCooldown);
-        Assert.Equal("RateLimited", AudienceMedalStages.Summarize(limited!)[1].Substate);
+        var stage = AudienceMedalStages.Summarize(limited!)[1];
+        Assert.Equal("Running", stage.State);
+        Assert.Null(stage.Substate);
         Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
 
         var expired = await ReopenRequestWindowAsync();

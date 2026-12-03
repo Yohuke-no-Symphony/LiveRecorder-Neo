@@ -14,4 +14,5 @@ public sealed record PlatformVideoStatisticsTaskSummary(
     DateTime? LastUpdatedAtUtc = null,
     string? Error = null,
     long CompletedPages = 0,
-    long CollectedComments = 0);
+    long CollectedComments = 0,
+    string? WaitReason = null);

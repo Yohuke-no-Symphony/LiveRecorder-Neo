@@ -54,13 +54,16 @@ public sealed class PlatformCollectionTaskHistoryHttpTests
         Assert.Equal(ownerId, follower.InitiatorUserId);
         Assert.Equal("User", follower.Origin);
         Assert.Equal("采集主播", follower.Title);
-        Assert.Equal("RateLimited", follower.Stages[1].Substate);
-        Assert.Equal("Waiting", follower.Stages[1].State);
+        Assert.Equal("Running", follower.State);
+        Assert.Equal("Running", follower.Stages[1].State);
+        Assert.Null(follower.Stages[1].Substate);
         Assert.False(follower.CanRetry);
         Assert.False(follower.CanCancel);
         var guard = Assert.Single(page.Items, row => row.Type == "CollectGuards");
         Assert.Equal("Automatic", guard.Origin);
         Assert.Equal(WORKER, guard.WorkerId);
+        Assert.Equal("Running", guard.Stages[1].State);
+        Assert.Null(guard.Stages[1].Substate);
         Assert.Equal(50, guard.Stages[1].Progress);
         Assert.Equal(33, Assert.Single(guard.Stages[1].Metrics, metric => metric.Key == "collectedMembers").Value);
 

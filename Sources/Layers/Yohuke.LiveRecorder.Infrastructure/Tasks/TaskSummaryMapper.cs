@@ -64,7 +64,7 @@ internal static class TaskSummaryMapper
             stages = stages.Select(stage => stage with
             {
                 Error = PublicCollectionError(stage.Error),
-                Substate = stage.Substate is "WaitingForWorker" or "WaitingForAccount" or "RequestInterval" or "Paused" ||
+                Substate = stage.Substate is "AwaitingAssignment" or "WaitingForWorker" or "WaitingForAccount" or "RequestInterval" or "Paused" ||
                     stage.Substate is not null && CollectionErrors.Contains(stage.Substate) ? stage.Substate : null
             }).ToArray();
         }
@@ -141,7 +141,8 @@ internal static class TaskSummaryMapper
         PlatformVideoStatisticsTaskSummary? Summary(string field) => data.GetValue(field, BsonNull.Value) is BsonDocument counts ? new PlatformVideoStatisticsTaskSummary(
             Count(counts, "Total"), Count(counts, "Queued"), Count(counts, "Running"), Count(counts, "Completed"), Count(counts, "Failed"),
             Count(counts, "Cancelled"), Count(counts, "Skipped"), Date(counts, "StartedAtUtc"), Date(counts, "FinishedAtUtc"),
-            Date(counts, "LastUpdatedAtUtc"), Text(counts, "Error"), Count(counts, "CompletedPages"), Count(counts, "CollectedComments")) : null;
+            Date(counts, "LastUpdatedAtUtc"), Text(counts, "Error"), Count(counts, "CompletedPages"), Count(counts, "CollectedComments"),
+            Text(counts, "WaitReason")) : null;
         return PlatformCollectionTaskStages.Summarize(BsonSerializer.Deserialize<PlatformCollectionJob>(job),
             Summary("Statistics"), Summary("Comments"), Summary("Replies"));
     }

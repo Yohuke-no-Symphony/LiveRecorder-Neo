@@ -32,8 +32,11 @@ public static class AudienceMedalStages
             "Preparing" => "Pending",
             "Failed" or "Cancelled" when !prepared => "Skipped",
             "Completed" when job.Total == 0 => "Skipped",
+            "Queued" when (job.CollectionStartedAtUtc.HasValue || job.Processed > 0) && !job.WaitingForWorker &&
+                (job.CollectionWaitReason is null || PlatformCollectionTaskStages.IsRequestDelay(job.CollectionWaitReason)) => "Running",
             "Queued" or "Paused" => "Waiting",
-            "Running" when job.CollectionWaitReason is not null || job.WaitingForWorker => "Waiting",
+            "Running" when job.WaitingForWorker || job.CollectionWaitReason is not null &&
+                !PlatformCollectionTaskStages.IsRequestDelay(job.CollectionWaitReason) => "Waiting",
             _ => job.State
         };
         var substate = job.State switch
@@ -45,7 +48,7 @@ public static class AudienceMedalStages
         var collectionEnd = collectionState is "Completed" or "Failed" or "Cancelled" ? job.FinishedAtUtc : null;
         var collection = new TaskStageSummary
         {
-            Id = "CollectingMedals", State = collectionState, Substate = substate,
+            Id = "CollectingMedals", State = collectionState, Substate = collectionState == "Running" ? null : substate,
             StartedAtUtc = job.CollectionStartedAtUtc, FinishedAtUtc = collectionEnd,
             ElapsedMs = Duration(job.CollectionStartedAtUtc, collectionEnd),
             Progress = job.Total > 0 ? Math.Clamp(job.Processed * 100d / job.Total, 0, 100) : null,

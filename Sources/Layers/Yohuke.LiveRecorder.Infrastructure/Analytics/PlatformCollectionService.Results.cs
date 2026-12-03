@@ -107,7 +107,7 @@ public sealed partial class PlatformCollectionService
         else
         {
             await UpdateJobAsync(job, update.Set(row => row.Page, page.Page + 1).Set(row => row.Attempts, 0)
-                .Set(row => row.State, "Queued").Set(row => row.DueAtUtc, Now), ct);
+                .Set(row => row.State, "Running").Set(row => row.DueAtUtc, Now), ct);
         }
     }
 
@@ -209,17 +209,19 @@ public sealed partial class PlatformCollectionService
 
     private static void Validate(PlatformCollectionResult result)
     {
-        if (result.Status is not ("Complete" or "Failed" or "RateLimited" or "Unavailable") ||
+        var successful = result.Status is "Complete" or "Running";
+        if (result.Status is not ("Complete" or "Running" or "Failed" or "RateLimited" or "Unavailable") ||
+            result.Status == "Running" && (!result.HasMorePages() || result.Error is not null) ||
             result.Kind is not (FOLLOWERS or VIDEO_DIRECTORY or VIDEO_STATISTICS or VIDEO_COMMENTS or VIDEO_REPLIES) ||
-            result.Comments is not null && (result.Status != "Complete" || result.Kind is not (VIDEO_COMMENTS or VIDEO_REPLIES)) ||
+            result.Comments is not null && (!successful || result.Kind is not (VIDEO_COMMENTS or VIDEO_REPLIES)) ||
             result.RetryAfterSeconds is < 0 or > 86400 ||
             result.RetryAfterSeconds is not null && result.Status != "RateLimited" ||
             result.Error is { } error && (error.Length is < 1 or > 64 || !error.All(char.IsAsciiLetter)) ||
-            result.Status != "Complete" && (result.FollowerCount is not null || result.Directory is not null || result.Video is not null))
+            !successful && (result.FollowerCount is not null || result.Directory is not null || result.Video is not null))
         {
             throw Invalid();
         }
-        if (result.Status != "Complete")
+        if (!successful)
         {
             return;
         }
