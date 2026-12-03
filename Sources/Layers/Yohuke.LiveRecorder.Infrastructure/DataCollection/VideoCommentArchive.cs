@@ -10,7 +10,7 @@ using Yohuke.LiveRecorder.Infrastructure.Persistence;
 namespace Yohuke.LiveRecorder.Infrastructure.DataCollection;
 
 /// <summary>保存投稿评论变化，并按当时可见的版本读取作者和原文。</summary>
-public sealed class VideoCommentArchive(IMongoContext context)
+public sealed partial class VideoCommentArchive(IMongoContext context)
 {
     private const int PAGE_SIZE = 30;
     private static readonly FilterDefinitionBuilder<VideoCommentVersion> Filter = Builders<VideoCommentVersion>.Filter;
@@ -28,7 +28,7 @@ public sealed class VideoCommentArchive(IMongoContext context)
         }
         var bvid = job.Bvid ?? throw Invalid();
         var items = page.Items.DistinctBy(item => item.Rpid).ToArray();
-        var scope = Scope(job.StreamerId, bvid) & Filter.In(row => row.Comment.Rpid, items.Select(item => item.Rpid));
+        var scope = Scope(job.StreamerId, bvid) & RealComments & Filter.In(row => row.Comment.Rpid, items.Select(item => item.Rpid));
         var previous = (await Latest(scope & Filter.Lte(row => row.Comment.ObservedAtUtc, observedAtUtc)).ToListAsync(ct))
             .ToDictionary(item => item.Rpid);
         var receivedAt = receivedAtUtc ?? DateTime.UtcNow;
@@ -63,7 +63,7 @@ public sealed class VideoCommentArchive(IMongoContext context)
     internal async Task<Dictionary<string, DateTime>> ReadRootArchiveStartsAsync(string streamerId, IEnumerable<string> bvids,
         CancellationToken ct)
     {
-        var scope = Filter.Eq(row => row.Comment.StreamerId, streamerId) & Filter.Eq(row => row.Comment.RootRpid, null) &
+        var scope = Filter.Eq(row => row.Comment.StreamerId, streamerId) & Filter.Eq(row => row.Comment.RootRpid, null) & RealComments &
                     Filter.In(row => row.Comment.Bvid, bvids);
         var roots = await Versions.Aggregate().Match(scope)
             .SortBy(row => row.Comment.Bvid).ThenBy(row => row.CreatedAtUtc)
@@ -78,30 +78,33 @@ public sealed class VideoCommentArchive(IMongoContext context)
 
     private async Task IndexPageAuthorsAsync(string streamerId, FilterDefinition<VideoCommentVersion> page, CancellationToken ct)
     {
-        var aliases = await Versions.Aggregate().Match(page)
+        using var aliases = await Versions.Aggregate(new AggregateOptions { AllowDiskUse = true, BatchSize = 256 }).Match(page & RealComments)
             .Group(row => new { row.Comment.Uid, row.Comment.Name }, group => new
             {
                 group.Key.Uid, group.Key.Name,
                 FirstVisible = group.Min(row => row.CreatedAtUtc >= row.Comment.ObservedAtUtc ? row.CreatedAtUtc : row.Comment.ObservedAtUtc)
-            }).ToListAsync(ct);
-        var writes = new List<WriteModel<VideoCommentAuthorAlias>>(aliases.Count);
-        foreach (var alias in aliases)
+            }).ToCursorAsync(ct);
+        while (await aliases.MoveNextAsync(ct))
         {
-            var id = $"{alias.Uid}:{streamerId.Length}:{streamerId}:{alias.Name}";
-            var normalized = alias.Name.ToUpperInvariant();
-            var update = Builders<VideoCommentAuthorAlias>.Update.SetOnInsert(row => row.StreamerId, streamerId)
-                .SetOnInsert(row => row.Uid, alias.Uid).SetOnInsert(row => row.Name, alias.Name)
-                .SetOnInsert(row => row.NormalizedName, normalized)
-                .SetOnInsert(row => row.Terms, IdentitySearchTerms.Create(normalized, alias.Uid))
-                .Min(row => row.FirstVisibleAtUtc, alias.FirstVisible);
-            writes.Add(new UpdateOneModel<VideoCommentAuthorAlias>(Builders<VideoCommentAuthorAlias>.Filter.Eq(row => row.Id, id), update)
+            var writes = new List<WriteModel<VideoCommentAuthorAlias>>();
+            foreach (var alias in aliases.Current)
             {
-                IsUpsert = true
-            });
-        }
-        if (writes.Count > 0)
-        {
-            await Authors.BulkWriteAsync(writes, new BulkWriteOptions { IsOrdered = false }, ct);
+                var id = $"{alias.Uid}:{streamerId.Length}:{streamerId}:{alias.Name}";
+                var normalized = alias.Name.ToUpperInvariant();
+                var update = Builders<VideoCommentAuthorAlias>.Update.SetOnInsert(row => row.StreamerId, streamerId)
+                    .SetOnInsert(row => row.Uid, alias.Uid).SetOnInsert(row => row.Name, alias.Name)
+                    .SetOnInsert(row => row.NormalizedName, normalized)
+                    .SetOnInsert(row => row.Terms, IdentitySearchTerms.Create(normalized, alias.Uid))
+                    .Min(row => row.FirstVisibleAtUtc, alias.FirstVisible);
+                writes.Add(new UpdateOneModel<VideoCommentAuthorAlias>(Builders<VideoCommentAuthorAlias>.Filter.Eq(row => row.Id, id), update)
+                {
+                    IsUpsert = true
+                });
+            }
+            if (writes.Count > 0)
+            {
+                await Authors.BulkWriteAsync(writes, new BulkWriteOptions { IsOrdered = false }, ct);
+            }
         }
     }
 
@@ -113,7 +116,7 @@ public sealed class VideoCommentArchive(IMongoContext context)
         {
             throw Invalid();
         }
-        var scope = Scope(streamerId, bvid) & Visible(asOfUtc);
+        var scope = Scope(streamerId, bvid) & Visible(asOfUtc) & RealComments;
         if (uid is not null)
         {
             scope &= Filter.Eq(row => row.Comment.Uid, uid);
@@ -184,7 +187,7 @@ public sealed class VideoCommentArchive(IMongoContext context)
         }
         var scope = Scope(streamerId, bvid) & Visible(asOfUtc);
         var records = await CommentsPageAsync(scope & Filter.Eq(row => row.Comment.RootRpid, rootRpid), page, ct);
-        var distinct = Versions.Aggregate().Match(scope)
+        var distinct = Versions.Aggregate().Match(scope & RealComments)
             .Group(row => row.Comment.Rpid, group => new { Rpid = group.Key });
         var count = (await distinct.Count().FirstOrDefaultAsync(ct))?.Count ?? 0;
         var coverage = await CoverageAsync(streamerId, bvid, count, ct);
@@ -203,9 +206,10 @@ public sealed class VideoCommentArchive(IMongoContext context)
     private async Task<string> CoverageAsync(string streamerId, string bvid, long count, CancellationToken ct)
     {
         var jobs = context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
-        var batch = await jobs.Find(job => job.StreamerId == streamerId && job.Bvid == bvid &&
+        var batch = await jobs.Find(Builders<PlatformCollectionJob>.Filter.Ne(job => job.ArchiveDataPurged, true) &
+            Builders<PlatformCollectionJob>.Filter.Where(job => job.StreamerId == streamerId && job.Bvid == bvid &&
                 job.Kind == PlatformCollectionAssignment.VIDEO_COMMENTS && (job.CollectionStartedAtUtc != null ||
-                    job.Page > 1 || job.State == "Completed" || job.State == "Unavailable" || job.State == "Failed"))
+                    job.Page > 1 || job.State == "Completed" || job.State == "Unavailable" || job.State == "Failed")))
             .SortByDescending(job => job.CreatedAtUtc).ThenByDescending(job => job.Id).FirstOrDefaultAsync(ct);
         if (batch is null)
         {
@@ -270,6 +274,8 @@ public sealed class VideoCommentArchive(IMongoContext context)
         }
         return scope;
     }
+
+    private static FilterDefinition<VideoCommentVersion> RealComments => Filter.Ne(row => row.Comment.IsClearedParent, true);
 
     private static FilterDefinition<VideoCommentVersion> Visible(DateTime asOfUtc) =>
         Filter.Lte(row => row.CreatedAtUtc, asOfUtc) & Filter.Lte(row => row.Comment.ObservedAtUtc, asOfUtc);

@@ -114,7 +114,7 @@ public sealed class RecordingPermissionsHttpTests
             Assert.Equal(HttpStatusCode.OK, attachment.StatusCode);
         }
         await SetPermissionsAsync(fixture, user.Id,
-            new(PermissionSet.MemberDefaults.Where(id => id != PermissionIds.DOWNLOAD_LIVE_ARCHIVES)));
+            new(PermissionSet.MemberDefaults.Where(id => id != PermissionIds.VIEW_LIVE_ARCHIVES)));
         foreach (var path in new[] { events, events + "?translationsOnly=true", $"/api/live-archives/{media.Session.Id}/events/download" })
         {
             using var denied = await browser.Client.GetAsync(path);

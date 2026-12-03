@@ -101,8 +101,7 @@ public static class LibraryEndpoints
             var path = MediaPaths.ResolveSegment(paths.RecordsDirectory, detail.Session.DirectoryPath, segment);
             return Download(path, Path.GetFileName(path));
         });
-        archives.MapGet("/sessions/{id}/events/download", SessionArchiveEndpoints.DownloadEventsAsync)
-            .RequireAuthorization(UserPermissionNames.DOWNLOAD_LIVE_ARCHIVES);
+        archives.MapGet("/sessions/{id}/events/download", SessionArchiveEndpoints.DownloadEventsAsync);
         viewing.MapGet("/sessions/{id}/cover", async (string id, SessionCoverService covers, CancellationToken ct) =>
         {
             var path = await covers.GetAsync(id, ct);
@@ -135,7 +134,7 @@ public static class LibraryEndpoints
         viewing.MapGet("/sessions/{id}/events/playback", async (string id, double offsetMs, string? kind, int? limit, LibraryService library, IAppPaths paths, SessionEventReader reader, CancellationToken ct) =>
         {
             var detail = await library.GetAsync(id, ct);
-            if (detail.Session.ArchiveState == SessionArchiveState.Purged)
+            if (detail.Session.ArchiveState is SessionArchiveState.Purged or SessionArchiveState.InTrash)
             {
                 throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
             }
@@ -381,8 +380,7 @@ public static class LibraryEndpoints
 
     private static bool CanBrowseStreamer(ClaimsPrincipal user) =>
         UserPermissionNames.IsGranted(user, UserPermissionNames.VIEW_RECORDINGS) ||
-        UserPermissionNames.IsGranted(user, UserPermissionNames.VIEW_LIVE_ARCHIVES) ||
-        UserPermissionNames.IsGranted(user, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS);
+        UserPermissionNames.IsGranted(user, UserPermissionNames.VIEW_LIVE_ARCHIVES);
 
     private static string Owner(HttpContext http) => http.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
 

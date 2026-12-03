@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using Yohuke.LiveRecorder.Infrastructure.DataCollection;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
@@ -152,7 +153,7 @@ public sealed partial class AudienceMedalCollectionService
     }
 
     private Task<FileStream> CommandLockAsync(CancellationToken ct) =>
-        MediaJobExecutionLock.AcquireAsync(paths, "audience-medal-commands", ct);
+        PlatformArchiveCleanupService.AcquireCommandLockAsync(context, paths, ct);
 
     private async Task<AudienceMedalJob> RequireAsync(string id, CancellationToken ct) =>
         await Jobs.Find(job => job.Id == id).FirstOrDefaultAsync(ct)

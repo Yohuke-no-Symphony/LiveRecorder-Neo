@@ -16,7 +16,8 @@
         <SkeletonBlock v-for="field in (kind === 'live' ? 2 : 3)" :key="field" class="loading-field" height="40px"/>
         <SkeletonBlock width="6rem" height="36px"/>
       </div>
-      <ArchiveTableLoading :kind="kind"/>
+      <SessionGridLoading v-if="kind === 'live'" class="mt-4" :aria-label="t('archives.live')"/>
+      <ArchiveTableLoading v-else :kind="kind"/>
     </ContentCard>
   </div>
 </template>
@@ -27,6 +28,7 @@ import {useI18n} from 'vue-i18n'
 import {useRoute} from 'vue-router'
 import ContentCard from '@/components/common/ContentCard.vue'
 import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
+import SessionGridLoading from '@/components/library/SessionGridLoading.vue'
 import ArchiveOverviewLoading from './ArchiveOverviewLoading.vue'
 import ArchiveTableLoading from './ArchiveTableLoading.vue'
 import ArchiveVideoGridLoading from './ArchiveVideoGridLoading.vue'

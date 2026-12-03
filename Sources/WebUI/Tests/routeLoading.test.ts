@@ -200,7 +200,7 @@ it('分享请求先返回 401 时保留净化过的回跳地址，并隔离迟�
 it('主播档案切换页签时保留原头像与标题，平台快照慢请求只影响页签正文', async () =>
 {
   const viewer = useAuthStore().user!
-  viewer.permissions.push('archives.live.view', 'archives.snapshots.view')
+  viewer.permissions.push('archives.live.view')
   const streamers = deferred<Awaited<ReturnType<typeof LiveArchiveAPI.streamers>>>()
   const directory = vi.spyOn(LiveArchiveAPI, 'streamers').mockReturnValue(streamers.promise)
   const rows = [
@@ -212,7 +212,7 @@ it('主播档案切换页签时保留原头像与标题，平台快照慢请求�
   vi.spyOn(ArchiveSnapshotsAPI, 'snapshots').mockReturnValue(history.promise)
   const router = await openApp(async () => ({default: ClipsView}))
   await router.push('/archives/streamers/first/live')
-  await vi.waitFor(() => expect(wrapper.get('.content-loading[aria-label="直播场次"]').findAll('thead th')).toHaveLength(4))
+  await vi.waitFor(() => expect(wrapper.get('.content-loading[aria-label="直播场次"]').findAll('.session-cover')).toHaveLength(4))
   await router.push('/archives/streamers/first/overview')
   expect(wrapper.get('.archive-overview-grid').findAll('.content-card')).toHaveLength(6)
   await router.push('/archives/streamers/first/audience')

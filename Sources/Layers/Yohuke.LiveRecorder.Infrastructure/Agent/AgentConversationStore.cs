@@ -37,7 +37,7 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
     private async Task<AgentConversation> OwnedAsync(string id, string owner, CancellationToken ct)
     {
         var item = await Conversations.Find(c => c.Id == id && c.OwnerId == owner && !c.Deleted && !c.Initializing).FirstOrDefaultAsync(ct) ?? throw Missing();
-        await data.RecheckSourcesAsync(owner, item.RequiredPermissions.Append(PermissionIds.AGENT_USE), item.SourceSessionIds, ct);
+        await data.RecheckSourcesAsync(owner, item.RequiredPermissions.Append(PermissionIds.AGENT_USE), item.SourceSessionIds, ct, item.RawArchiveSessionIds);
         return item;
     }
 
@@ -145,7 +145,7 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
     public async Task<AgentConversation> CreateAsync(string owner, JsonObject body, CancellationToken ct)
     {
         await using var guard = await LockAsync(ct);
-        var conversation = new AgentConversation { OwnerId = owner, TitleState = "Pending", Title = Title(body["title"]?.ToString() ?? "") };
+        var conversation = new AgentConversation { OwnerId = owner, RawArchiveSessionIds = [], TitleState = "Pending", Title = Title(body["title"]?.ToString() ?? "") };
         if (body.ContainsKey("clientId"))
         {
             conversation.Id = Hash(JsonSerializer.Serialize(new[] { "create", owner, Required(body, "clientId", 128) }));
@@ -177,7 +177,7 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
     {
         if (body["mentions"] is null || body["mentions"] is JsonArray { Count: 0 })
         {
-            return new(text, [], [], []);
+            return new(text, [], [], [], []);
         }
         if (body["mentions"] is not JsonArray refs)
         {
@@ -213,10 +213,12 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
         {
             return;
         }
-        await data.RecheckSourcesAsync(conversation.OwnerId, input.Permissions, input.SessionIds, ct);
+        await data.RecheckSourcesAsync(conversation.OwnerId, input.Permissions, input.SessionIds, ct, input.RawArchiveSessionIds);
         await Conversations.UpdateOneAsync(c => c.Id == conversation.Id && c.OwnerId == conversation.OwnerId && !c.Deleted,
             Builders<AgentConversation>.Update.AddToSetEach(c => c.RequiredPermissions, input.Permissions)
-                .AddToSetEach(c => c.SourceSessionIds, input.SessionIds), cancellationToken: ct);
+                .AddToSetEach(c => c.SourceSessionIds, input.SessionIds)
+                .Set(c => c.RawArchiveSessionIds, AgentDataTools.ArchiveDependencies(conversation.RawArchiveSessionIds,
+                    conversation.RequiredPermissions, conversation.SourceSessionIds).Union(input.RawArchiveSessionIds).ToArray()), cancellationToken: ct);
     }
 
     /// <summary>幂等提交回合，按会话顺序执行。</summary>
@@ -253,6 +255,7 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
             ScopeTracked = true,
             RequiredPermissions = question.Permissions,
             SourceSessionIds = question.SessionIds,
+            RawArchiveSessionIds = question.RawArchiveSessionIds,
             Mentions = question.Mentions
         };
         var configuration = await settings.GetAsync(ct);
@@ -373,7 +376,7 @@ public sealed partial class AgentConversationStore(IMongoContext db, IAppPaths p
                 ForkKey = key,
                 Initializing = true,
                 RequiredPermissions = parent.RequiredPermissions,
-                SourceSessionIds = parent.SourceSessionIds
+                SourceSessionIds = parent.SourceSessionIds, RawArchiveSessionIds = parent.RawArchiveSessionIds
             };
             await Conversations.InsertOneAsync(branch, cancellationToken: ct);
         }

@@ -20,18 +20,27 @@ internal sealed class AgentArchiveStore(IMongoContext context, IAppPaths paths, 
 {
     private IMongoCollection<AgentSourceSnapshot> Snapshots => context.Collection<AgentSourceSnapshot>("agent_source_snapshots");
 
-    internal static async Task<bool> AreSourcesVisibleAsync(IMongoContext context, IEnumerable<string> sources, CancellationToken ct)
+    internal static async Task<Dictionary<string, (SessionArchiveState State, bool PurgedFromTrash)>> VisibleSourceStatesAsync(IMongoContext context,
+        IEnumerable<string> sources, CancellationToken ct)
     {
+        var states = new Dictionary<string, (SessionArchiveState State, bool PurgedFromTrash)>(StringComparer.Ordinal);
         var sessions = context.Collection<BroadcastSession>("sessions");
         foreach (var ids in sources.Distinct(StringComparer.Ordinal).Chunk(128))
         {
-            if (await sessions.CountDocumentsAsync(s => ids.Contains(s.Id) && !s.IsHidden && !s.IsTrashed && s.ProjectionReady,
-                    cancellationToken: ct) != ids.Length)
+            var rows = await sessions.Find(s => ids.Contains(s.Id) && !s.IsHidden && !s.IsTrashed && s.ProjectionReady)
+                .Project(s => new { s.Id, s.ArchiveState, s.ArchivePurgedFromTrashAtUtc }).ToListAsync(ct);
+            foreach (var row in rows)
             {
-                return false;
+                states.Add(row.Id, (row.ArchiveState, row.ArchivePurgedFromTrashAtUtc.HasValue));
             }
         }
-        return true;
+        return states;
+    }
+
+    internal static async Task<bool> AreSourcesVisibleAsync(IMongoContext context, IEnumerable<string> sources, CancellationToken ct)
+    {
+        var ids = sources.Distinct(StringComparer.Ordinal).ToArray();
+        return (await VisibleSourceStatesAsync(context, ids, ct)).Count == ids.Length;
     }
 
     internal Task<SessionDetail> VisibleAsync(string sessionId, CancellationToken ct) => archives.GetAnalysisAsync(sessionId, ct);

@@ -15,6 +15,10 @@ public sealed class StorageUsageTests
         var records = fixture.Paths.RecordsDirectory;
         await fixture.WriteAsync(records, "room/session/source.flv", 11);
         await fixture.WriteAsync(records, "room/session/events.jsonl", 3);
+        await fixture.WriteAsync(records, "room/session/弹幕/事件.jsonl", 2);
+        await fixture.WriteAsync(records, "room/session/弹幕/事件.index.jsonl", 3);
+        await fixture.WriteAsync(records, "room/session/分析/summary.json", 5);
+        await fixture.WriteAsync(records, "room/session/分析/timeline.json", 11);
         await fixture.WriteAsync(records, "room/session/切片/owner/job/v1/output.mp4", 7);
         await fixture.WriteAsync(records, ".trash/entry/payload.mp4", 13);
         await fixture.WriteAsync(records, ".work/jobs/pending/output.mp4", 17);
@@ -26,17 +30,20 @@ public sealed class StorageUsageTests
         Assert.False(report.IsPartial);
         var recordingVolume = Assert.Single(report.Volumes, volume => volume.Id == "recordings");
         Assert.Equal(14L, recordingVolume.RecordingBytes);
+        Assert.Equal(21L, recordingVolume.ArchiveBytes);
         Assert.Equal(7L, recordingVolume.ClipBytes);
         Assert.Equal(13L, recordingVolume.TrashBytes);
         Assert.Equal(0L, recordingVolume.CacheBytes);
         Assert.Equal(recordingVolume.UsedBytes,
-            recordingVolume.RecordingBytes + recordingVolume.ClipBytes + recordingVolume.OtherBytes);
+            recordingVolume.RecordingBytes + recordingVolume.ArchiveBytes + recordingVolume.ClipBytes + recordingVolume.OtherBytes);
         var dataVolume = Assert.Single(report.Volumes, volume => volume.Id == "data");
         Assert.Equal(19L, dataVolume.CacheBytes);
         Assert.Equal(0L, dataVolume.RecordingBytes);
         Assert.Equal(0L, dataVolume.ClipBytes);
-        Assert.Equal(93L, report.Directories.Sum(directory => directory.TotalBytes));
-        Assert.Equal(21L, Assert.Single(report.Rooms).TotalBytes);
+        Assert.Equal(114L, report.Directories.Sum(directory => directory.TotalBytes));
+        Assert.Equal(42L, Assert.Single(report.Rooms).TotalBytes);
+        Assert.Equal(21L, Assert.Single(report.Rooms).ArchiveBytes);
+        Assert.Equal(21L, Assert.Single(report.Directories, directory => directory.Kind == "recordings").ArchiveBytes);
         Assert.Equal(7L, Assert.Single(report.Users).ClipBytes);
         Assert.Equal(17L, Assert.Single(report.Directories, directory => directory.Kind == "work").OtherBytes);
     }
@@ -69,14 +76,17 @@ public sealed class StorageUsageTests
         using var fixture = new StorageUsageTestContext();
         await fixture.WriteAsync(fixture.Paths.RecordsDirectory, ".trash/entry/recording/切片/owner/job/v1/output.mp4", 17);
 
+        await fixture.WriteAsync(fixture.Paths.RecordsDirectory, ".trash/entry/弹幕/事件.jsonl", 7);
+
         var report = await fixture.Service.GetDetailsAsync();
 
-        Assert.Equal(17L, report.Volumes[0].TrashBytes);
+        Assert.Equal(24L, report.Volumes[0].TrashBytes);
+        Assert.Equal(0L, report.Volumes[0].ArchiveBytes);
         Assert.Equal(0L, report.Volumes[0].RecordingBytes);
         Assert.Equal(0L, report.Volumes[0].ClipBytes);
         Assert.Empty(report.Rooms);
         Assert.Empty(report.Users);
-        Assert.Equal(17L, Assert.Single(report.Directories).TrashBytes);
+        Assert.Equal(24L, Assert.Single(report.Directories).TrashBytes);
     }
 
     /// <summary>缓存复用与显式刷新共享同一份新的摘要数据。</summary>

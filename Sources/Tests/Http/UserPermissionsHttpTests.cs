@@ -28,8 +28,7 @@ public sealed class UserPermissionsHttpTests
         {
             UserPermissionNames.MANAGE_RECORDINGS, UserPermissionNames.VIEW_ANALYTICS,
             UserPermissionNames.PURGE_RECORDINGS, UserPermissionNames.MANAGE_CLIPS,
-            UserPermissionNames.VIEW_LIVE_ARCHIVES, UserPermissionNames.DOWNLOAD_LIVE_ARCHIVES,
-            UserPermissionNames.PURGE_LIVE_ARCHIVES, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS
+            UserPermissionNames.VIEW_LIVE_ARCHIVES, UserPermissionNames.PURGE_LIVE_ARCHIVES, UserPermissionNames.MANAGE_ARCHIVE_COLLECTION
         };
         for (var mask = 0; mask < (1 << policies.Length); mask++)
         {

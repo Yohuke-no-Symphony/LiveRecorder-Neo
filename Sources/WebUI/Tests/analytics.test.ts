@@ -343,8 +343,8 @@ describe('指定录播分析导航', () =>
   {
     const { wrapper } = await mountView('/analytics?sessionId=older-session')
     expect(analytics).toHaveBeenCalledTimes(1)
-    expect(analytics).toHaveBeenCalledWith('older-session')
-    expect(sessionDetail).toHaveBeenCalledWith('older-session')
+    expect(analytics).toHaveBeenCalledWith('older-session', undefined, expect.any(AbortSignal))
+    expect(sessionDetail).toHaveBeenCalledWith('older-session', expect.any(AbortSignal))
     expect(wrapper.get('.session-selector').text()).toContain('测试直播 older-session')
     expect(sessions).not.toHaveBeenCalled()
     await wrapper.get('.session-selector').trigger('click')

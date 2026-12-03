@@ -14,4 +14,5 @@ public sealed class AgentConversationShare : Entity
     public DateTime PublishedAtUtc { get; set; }
     public string[] RequiredPermissions { get; set; } = [];
     public string[] SourceSessionIds { get; set; } = [];
+    public string[]? RawArchiveSessionIds { get; set; }
 }

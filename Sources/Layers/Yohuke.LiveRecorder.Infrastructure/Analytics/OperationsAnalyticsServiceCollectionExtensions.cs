@@ -25,6 +25,7 @@ public static class OperationsAnalyticsServiceCollectionExtensions
         services.AddSingleton<OperationsGuardAnalyticsService>();
         services.AddSingleton<VideoCommentArchive>();
         services.AddSingleton<PlatformArchiveService>();
+        services.AddSingleton<PlatformArchiveCleanupService>();
         services.AddSingleton<StreamerArchiveOverviewService>();
         services.AddSingleton<PlatformCollectionService>();
         services.AddHostedService<PlatformCollector>();

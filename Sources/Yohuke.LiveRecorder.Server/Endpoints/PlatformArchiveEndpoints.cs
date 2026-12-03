@@ -19,14 +19,11 @@ public static class PlatformArchiveEndpoints
             invocation.HttpContext.Response.Headers.CacheControl = "private, no-store";
             return next(invocation);
         });
-        api.MapGet("/overview", async (string streamerId, int? days, string? timeZone, HttpContext http,
+        api.MapGet("/overview", async (string streamerId, int? days, string? timeZone,
             StreamerArchiveOverviewService overview, CancellationToken ct) => Results.Ok(await overview.ReadAsync(streamerId,
-                days, timeZone, UserPermissionNames.IsGranted(http.User, UserPermissionNames.VIEW_LIVE_ARCHIVES),
-                UserPermissionNames.IsGranted(http.User, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS), ct)))
-            .RequireAuthorization(policy => policy.RequireAssertion(authorization =>
-                UserPermissionNames.IsGranted(authorization.User, UserPermissionNames.VIEW_LIVE_ARCHIVES) ||
-                UserPermissionNames.IsGranted(authorization.User, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS)));
-        var snapshots = api.MapGroup("").RequireAuthorization(UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS);
+                days, timeZone, true, true, ct)))
+            .RequireAuthorization(UserPermissionNames.VIEW_LIVE_ARCHIVES);
+        var snapshots = api.MapGroup("").RequireAuthorization(UserPermissionNames.VIEW_LIVE_ARCHIVES);
         snapshots.MapGet("/snapshots", async (string streamerId, string kind, string? bvid, DateTimeOffset? fromUtc,
             DateTimeOffset? toUtc, int? page, PlatformArchiveService archives, TimeProvider clock, CancellationToken ct) =>
             Results.Ok(await archives.ReadAsync(streamerId, kind, bvid, fromUtc?.UtcDateTime, toUtc?.UtcDateTime,
@@ -35,16 +32,28 @@ public static class PlatformArchiveEndpoints
             PlatformArchiveService archives, TimeProvider clock, CancellationToken ct) =>
             Results.Ok(await archives.CompareAsync(streamerId, kind, bvid, beforeId, afterId, clock.GetUtcNow().UtcDateTime, ct)));
         snapshots.MapGet("/snapshots/{snapshotId}/audience", async (string streamerId, string snapshotId, string kind,
-            int? page, PlatformArchiveService archives, TimeProvider clock, CancellationToken ct) =>
-            Results.Ok(await archives.AudienceAsync(streamerId, kind, snapshotId, page ?? 1, clock.GetUtcNow().UtcDateTime, ct)))
-            .RequireAuthorization(UserPermissionNames.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE);
+            int? page, string? sortBy, string? sortOrder, PlatformArchiveService archives, TimeProvider clock, CancellationToken ct) =>
+            Results.Ok(await archives.AudienceAsync(streamerId, kind, snapshotId, page ?? 1, clock.GetUtcNow().UtcDateTime,
+                ct, sortBy, sortOrder)));
         snapshots.MapGet("/videos/{bvid}/comments", async (string streamerId, string bvid, string? rootRpid, int? page,
             VideoCommentArchive comments, TimeProvider clock, CancellationToken ct) =>
-            Results.Ok(await comments.ThreadAsync(streamerId, bvid, rootRpid, page ?? 1, clock.GetUtcNow().UtcDateTime, ct)))
-            .RequireAuthorization(UserPermissionNames.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE);
+            Results.Ok(await comments.ThreadAsync(streamerId, bvid, rootRpid, page ?? 1, clock.GetUtcNow().UtcDateTime, ct)));
         snapshots.MapGet("/videos", async (string streamerId, int? page, string? query, string? bvid,
             PlatformArchiveService archives, TimeProvider clock, CancellationToken ct) =>
             Results.Ok(await archives.VideosAsync(streamerId, page ?? 1, clock.GetUtcNow().UtcDateTime, ct, query: query, bvid: bvid)));
+
+        var cleanup = api.MapGroup("/cleanup").RequireAuthorization(UserPermissionNames.VIEW_LIVE_ARCHIVES,
+            UserPermissionNames.PURGE_LIVE_ARCHIVES);
+        cleanup.MapPost("/preview", async (string streamerId, PlatformArchiveCleanupRequest request,
+            PlatformArchiveCleanupService service, CancellationToken ct) => Results.Ok(new
+            {
+                Count = await service.RunAsync(streamerId, request.Kind, request.All, request.BeforeUtc, preview: true, ct)
+            }));
+        cleanup.MapPost("", async (string streamerId, PlatformArchiveCleanupRequest request,
+            PlatformArchiveCleanupService service, CancellationToken ct) => Results.Ok(new
+            {
+                Count = await service.RunAsync(streamerId, request.Kind, request.All, request.BeforeUtc, preview: false, ct, request.ExpectedCount)
+            }));
 
         var management = api.MapGroup("/collection").RequireAuthorization(UserPermissionNames.MANAGE_ARCHIVE_COLLECTION);
         management.MapGet("", ReadAsync);

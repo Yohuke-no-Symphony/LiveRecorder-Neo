@@ -140,7 +140,7 @@ public sealed partial class AudienceMedalCollectionService
         {
             await store.AppendAsync(new()
             {
-                Id = TranscodeWorkerService.SecretHash(job.Id + ":" + clock.Uid + ":" + clock.LeaseTokenHash), Uid = clock.Uid!,
+                Id = TranscodeWorkerService.SecretHash(job.Id + ":" + clock.Uid + ":" + clock.LeaseTokenHash), JobId = job.Id, Uid = clock.Uid!,
                 AccountId = job.AccountId!, ObservedAtUtc = Now, Status = "Failed", Error = result.Status
             }, ct);
         }
@@ -167,7 +167,7 @@ public sealed partial class AudienceMedalCollectionService
                 {
                     await store.AppendAsync(new()
                     {
-                        Id = item.Id, Uid = item.Uid, ObservedAtUtc = Now, AccountId = job.AccountId!,
+                        Id = item.Id, JobId = job.Id, Uid = item.Uid, ObservedAtUtc = Now, AccountId = job.AccountId!,
                         Status = result.Status, Error = result.Status == "Failed" ? result.Error ?? "RequestFailed" : null,
                         Medals = result.Medals.Select(row => new AudienceMedalBadge(row.TargetUid, row.TargetName, row.Name,
                             row.Level, row.Wearing)).ToArray()

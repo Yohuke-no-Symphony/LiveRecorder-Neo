@@ -1,4 +1,4 @@
-export type GuardMembershipStatus = 'Unavailable' | 'NotListed' | 'Observed' | 'Stale'
+export type GuardMembershipStatus = 'Unavailable' | 'NotListed' | 'Observed' | 'Stale' | 'Purged'
 
 export interface GuardMembership
 {

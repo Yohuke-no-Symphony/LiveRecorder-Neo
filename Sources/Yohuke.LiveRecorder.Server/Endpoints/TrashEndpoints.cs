@@ -21,7 +21,7 @@ public static class TrashEndpoints
         Map(endpoints.MapGroup("/api/trash").RequireAuthorization(), management: false);
         var management = endpoints.MapGroup("/api/admin/trash").RequireAuthorization(policy =>
             policy.RequireAuthenticatedUser().RequireAssertion(context =>
-                CanManageClips(context.User) || CanListRecordings(context.User)));
+                CanManageClips(context.User) || CanListRecordings(context.User) || CanManageArchives(context.User)));
         Map(management, management: true);
         return endpoints;
     }
@@ -43,7 +43,7 @@ public static class TrashEndpoints
             return Results.Ok(entries);
         });
         group.MapPost("/{id}/restore", async (string id, HttpContext http, IMongoContext context, StorageService storage,
-            SessionTrashService sessionTrash, SessionSegmentTrashService segmentTrash, CancellationToken ct) =>
+            SessionTrashService sessionTrash, SessionSegmentTrashService segmentTrash, SessionArchiveTrashService archiveTrash, CancellationToken ct) =>
         {
             var entry = await GetEntryAsync(id, context, ct);
             RequireAccess(entry, http.User, management, UserPermissionNames.MANAGE_RECORDINGS);
@@ -51,26 +51,27 @@ public static class TrashEndpoints
             {
                 "Segment" => segmentTrash.RestoreAsync(entry, ct),
                 "Session" => sessionTrash.RestoreAsync(entry, ct),
+                SessionArchiveTrashService.KIND => archiveTrash.RestoreAsync(entry, ct),
                 _ => storage.RestoreAsync(entry, ct)
             });
             return Results.NoContent();
         });
         group.MapDelete("/{id}", async (string id, HttpContext http, IMongoContext context, StorageService storage,
-            SessionTrashService sessionTrash, SessionSegmentTrashService segmentTrash, CancellationToken ct) =>
+            SessionTrashService sessionTrash, SessionSegmentTrashService segmentTrash, SessionArchiveTrashService archiveTrash, CancellationToken ct) =>
         {
             var entry = await GetEntryAsync(id, context, ct);
             RequireAccess(entry, http.User, management, UserPermissionNames.PURGE_RECORDINGS);
-            await PurgeAsync(entry, storage, sessionTrash, segmentTrash, ct);
+            await PurgeAsync(entry, storage, sessionTrash, segmentTrash, archiveTrash, ct);
             return Results.NoContent();
         });
         group.MapPost("/purge", (TrashPurgeRequest request, HttpContext http, IMongoContext context, StorageService storage,
-            SessionTrashService sessionTrash, SessionSegmentTrashService segmentTrash, CancellationToken ct) =>
-            PurgeBatchAsync(request, http.User, management, context, storage, sessionTrash, segmentTrash, ct));
+            SessionTrashService sessionTrash, SessionSegmentTrashService segmentTrash, SessionArchiveTrashService archiveTrash, CancellationToken ct) =>
+            PurgeBatchAsync(request, http.User, management, context, storage, sessionTrash, segmentTrash, archiveTrash, ct));
     }
 
     private static FilterDefinition<TrashEntry> ManagedFilter(ClaimsPrincipal user)
     {
-        var kinds = new List<string>(3);
+        var kinds = new List<string>(4);
         if (CanManageClips(user))
         {
             kinds.Add("Clip");
@@ -79,8 +80,16 @@ public static class TrashEndpoints
         {
             kinds.AddRange(["Session", "Segment"]);
         }
+        if (CanManageArchives(user))
+        {
+            kinds.Add(SessionArchiveTrashService.KIND);
+        }
         return Builders<TrashEntry>.Filter.In(entry => entry.Kind, kinds);
     }
+
+    private static bool CanManageArchives(ClaimsPrincipal user) =>
+        UserPermissionNames.IsGranted(user, UserPermissionNames.VIEW_LIVE_ARCHIVES) &&
+        UserPermissionNames.IsGranted(user, UserPermissionNames.PURGE_LIVE_ARCHIVES);
 
     private static bool CanManageClips(ClaimsPrincipal user) =>
         UserPermissionNames.IsGranted(user, UserPermissionNames.MANAGE_CLIPS);
@@ -100,6 +109,7 @@ public static class TrashEndpoints
         var allowed = management ? entry.Kind switch
         {
             "Clip" => CanManageClips(user),
+            SessionArchiveTrashService.KIND => CanManageArchives(user),
             "Session" or "Segment" => UserPermissionNames.IsGranted(user, recordingPermission),
             _ => false
         } : entry.Kind == "Clip" && entry.OwnerId == Owner(user);
@@ -111,7 +121,7 @@ public static class TrashEndpoints
 
     private static async Task<IResult> PurgeBatchAsync(TrashPurgeRequest request, ClaimsPrincipal user, bool management,
         IMongoContext context, StorageService storage, SessionTrashService sessionTrash,
-        SessionSegmentTrashService segmentTrash, CancellationToken ct)
+        SessionSegmentTrashService segmentTrash, SessionArchiveTrashService archiveTrash, CancellationToken ct)
     {
         if (request.EntryIds is null || request.EntryIds.Count is < 1 or > MAX_PURGE_ENTRIES ||
             request.EntryIds.Any(string.IsNullOrWhiteSpace))
@@ -136,7 +146,7 @@ public static class TrashEndpoints
                 if (entriesById.TryGetValue(id, out var entry))
                 {
                     RequireAccess(entry, user, management, UserPermissionNames.PURGE_RECORDINGS);
-                    await PurgeAsync(entry, storage, sessionTrash, segmentTrash, ct);
+                    await PurgeAsync(entry, storage, sessionTrash, segmentTrash, archiveTrash, ct);
                 }
                 results.Add(new() { EntryId = id, Success = true });
             }
@@ -153,10 +163,11 @@ public static class TrashEndpoints
     }
 
     private static Task PurgeAsync(TrashEntry entry, StorageService storage, SessionTrashService sessionTrash,
-        SessionSegmentTrashService segmentTrash, CancellationToken ct) => entry.Kind switch
+        SessionSegmentTrashService segmentTrash, SessionArchiveTrashService archiveTrash, CancellationToken ct) => entry.Kind switch
     {
         "Segment" => segmentTrash.PurgeAsync(entry, ct),
         "Session" => sessionTrash.PurgeAsync(entry, ct),
+        SessionArchiveTrashService.KIND => archiveTrash.PurgeAsync(entry, ct),
         _ => storage.PurgeAsync(entry, ct)
     };
 }

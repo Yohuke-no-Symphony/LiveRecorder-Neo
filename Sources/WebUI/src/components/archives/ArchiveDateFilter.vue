@@ -6,6 +6,7 @@
                        :start-label="t('archives.dateFrom')" :end-label="t('archives.dateTo')"/>
       <slot name="before-apply"/>
       <v-btn type="submit" variant="tonal" :disabled="invalid">{{ t('archiveData.apply') }}</v-btn>
+      <div v-if="$slots.end" class="archive-date-end"><slot name="end"/></div>
     </div>
     <v-alert v-if="invalid" type="error" variant="tonal" class="mt-3" role="alert">{{ t('archives.dateInvalid') }}</v-alert>
   </form>
@@ -43,5 +44,11 @@ function apply(): void {
   flex: 1 1 10rem;
   min-width: 0;
   max-width: 17rem;
+}
+.archive-date-end {
+  flex: 1 1 10rem;
+  max-width: 17rem;
+  margin-inline-start: auto;
+  min-width: 0;
 }
 </style>

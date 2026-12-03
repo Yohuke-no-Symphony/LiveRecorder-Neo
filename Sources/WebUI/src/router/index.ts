@@ -9,7 +9,7 @@ import StreamerGridLoading from '@/components/library/StreamerGridLoading.vue'
 import ArchiveStreamerView from '@/views/ArchiveStreamerView.vue'
 import ArchiveSessionLoading from '@/components/archives/ArchiveSessionLoading.vue'
 
-const archiveViewing = [PERMISSIONS.viewLiveArchives, PERMISSIONS.viewArchiveSnapshots]
+const archiveViewing = [PERMISSIONS.viewLiveArchives]
 const archivesBreadcrumb = {titleKey: 'archives.title', to: '/archives'} as const
 
 const applicationRoutes: RouteRecordRaw[] = [
@@ -21,14 +21,14 @@ const applicationRoutes: RouteRecordRaw[] = [
   { path: '/oauth/callback/:providerId', component: routePage(() => import('@/views/OAuthCallbackView.vue')), meta: { public: true, titleKey: 'views.oauth.signingIn' } },
   { path: '/access', component: routePage(() => import('@/views/AccessView.vue')), meta: { public: true } },
   { path: '/', component: routePage(() => import('@/views/LibraryView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library' }] } },
-  { path: '/archives', name: 'archives', component: routePage(() => import('@/views/ArchiveLibraryView.vue'), StreamerGridLoading), meta: { anyPermission: archiveViewing, breadcrumbs: [archivesBreadcrumb] } },
+  { path: '/archives', name: 'archives', component: routePage(() => import('@/views/ArchiveLibraryView.vue'), StreamerGridLoading), meta: { permissions: archiveViewing, breadcrumbs: [archivesBreadcrumb] } },
   {
     path: '/archives/streamers/:streamerId', name: 'archive-streamer', component: ArchiveStreamerView,
-    meta: {anyPermission: archiveViewing, breadcrumbs: [archivesBreadcrumb]},
+    meta: {permissions: archiveViewing, breadcrumbs: [archivesBreadcrumb]},
     redirect: to => ({name: 'archive-streamer-overview', params: to.params, query: to.query, hash: to.hash}),
     children: [
       {path: 'overview', name: 'archive-streamer-overview', component: routePage(() => import('@/components/archives/ArchiveOverview.vue')),
-        props: true, meta: {anyPermission: archiveViewing, breadcrumbs: [archivesBreadcrumb, {titleKey: 'archives.overviewTitle'}]}},
+        props: true, meta: {permissions: archiveViewing, breadcrumbs: [archivesBreadcrumb, {titleKey: 'archives.overviewTitle'}]}},
       {path: 'live', name: 'archive-streamer-live', component: routePage(() => import('@/components/archives/ArchiveLiveSessions.vue')),
         props: true, meta: {permissions: [PERMISSIONS.viewLiveArchives], breadcrumbs: [archivesBreadcrumb, {titleKey: 'archives.live'}]}},
       ...archiveSnapshotRoutes,
@@ -51,7 +51,7 @@ const applicationRoutes: RouteRecordRaw[] = [
   { path: '/admin/accounts', component: routePage(() => import('@/views/AccountsView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.accounts' }] } },
   { path: '/admin/users', component: routePage(() => import('@/views/UsersView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.users' }] } },
   { path: '/admin/clips', component: routePage(() => import('@/views/ClipManagementView.vue')), meta: { permissions: [PERMISSIONS.manageClips], breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.clipManagement' }] } },
-  { path: '/admin/trash', component: routePage(() => import('@/views/TrashView.vue')), props: { management: true }, meta: { anyPermission: [PERMISSIONS.manageClips, PERMISSIONS.manageRecordings, PERMISSIONS.purgeRecordings], breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.trashManagement' }] } },
+  { path: '/admin/trash', component: routePage(() => import('@/views/TrashView.vue')), props: { management: true }, meta: { anyPermissionGroup: [[PERMISSIONS.manageClips], [PERMISSIONS.manageRecordings], [PERMISSIONS.purgeRecordings], [PERMISSIONS.viewLiveArchives, PERMISSIONS.purgeLiveArchives]], breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.trashManagement' }] } },
   { path: '/admin/storage', component: routePage(() => import('@/views/StorageView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.storage' }] } },
   { path: '/admin/workers', component: routePage(() => import('@/views/WorkersView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.workers' }] } },
   { path: '/admin/worker-tasks', component: routePage(() => import('@/views/WorkerTasksView.vue')), meta: { admin: true, breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.workerTasks' }] } },

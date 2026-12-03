@@ -111,8 +111,8 @@ public sealed class StorageUsageService(IAppPaths paths, TimeProvider timeProvid
             IsPartial = state.IsPartial,
             Volumes =
             [
-                ReadVolume("recordings", records, state.RecordingBytes, state.ClipBytes, state.DerivedBytes, state.TrashBytes, 0),
-                ReadVolume("data", data, 0, 0, 0, 0, state.CacheBytes)
+                ReadVolume("recordings", records, state.RecordingBytes, state.ArchiveBytes, state.ClipBytes, state.DerivedBytes, state.TrashBytes, 0),
+                ReadVolume("data", data, 0, 0, 0, 0, 0, state.CacheBytes)
             ],
             Rooms = state.Rooms.Values.OrderByDescending(row => row.TotalBytes).ThenBy(row => row.Id).ToArray(),
             Users = state.Users.Values.OrderByDescending(row => row.TotalBytes).ThenBy(row => row.Id).ToArray(),
@@ -251,12 +251,24 @@ public sealed class StorageUsageService(IAppPaths paths, TimeProvider timeProvid
             return;
         }
 
+        var directoryUsage = GetDirectory(state, "recordings", root, room is null ? "" : parts[0], "recordings");
+        if (parts is [_, .., "弹幕", "事件.jsonl" or "事件.index.jsonl"] or [_, .., "分析", "summary.json" or "timeline.json"])
+        {
+            state.ArchiveBytes += bytes;
+            directoryUsage.ArchiveBytes += bytes;
+            if (room is not null)
+            {
+                room.ArchiveBytes += bytes;
+            }
+            return;
+        }
+
         state.RecordingBytes += bytes;
         if (room is not null)
         {
             room.RecordingBytes += bytes;
         }
-        GetDirectory(state, "recordings", root, room is null ? "" : parts[0], "recordings").RecordingBytes += bytes;
+        directoryUsage.RecordingBytes += bytes;
     }
 
     private static void AddDataFile(StorageUsageScanState state, string root, string relative, long bytes)
@@ -288,7 +300,7 @@ public sealed class StorageUsageService(IAppPaths paths, TimeProvider timeProvid
         return directory;
     }
 
-    private static StorageVolume ReadVolume(string id, string root, long recordingBytes, long clipBytes, long derivedBytes,
+    private static StorageVolume ReadVolume(string id, string root, long recordingBytes, long archiveBytes, long clipBytes, long derivedBytes,
         long trashBytes, long cacheBytes)
     {
         var drive = new DriveInfo(root);
@@ -305,9 +317,10 @@ public sealed class StorageUsageService(IAppPaths paths, TimeProvider timeProvid
             FreeBytes = freeBytes,
             CacheBytes = cacheBytes,
             RecordingBytes = recordingBytes,
+            ArchiveBytes = archiveBytes,
             ClipBytes = clipBytes,
             DerivedBytes = derivedBytes,
-            OtherBytes = Math.Max(0, usedBytes - recordingBytes - clipBytes - derivedBytes)
+            OtherBytes = Math.Max(0, usedBytes - recordingBytes - archiveBytes - clipBytes - derivedBytes)
         };
     }
 

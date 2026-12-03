@@ -47,7 +47,7 @@ import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 const {t} = useI18n()
 const props = defineProps<{ volume: StorageVolume | undefined; detailed?: boolean; title?: string }>()
 const segments = computed(() => props.volume ? storageSegments(props.volume) : [])
-const placeholderLegend = ['recordings', 'derived', 'clips', 'trash', 'other', 'free'].map(id => ({id, bytes: undefined}))
+const placeholderLegend = ['recordings', 'archives', 'derived', 'clips', 'trash', 'other', 'free'].map(id => ({id, bytes: undefined}))
 const usedPercent = computed(() => props.volume && props.volume.totalBytes > 0 ? Math.round(100 - (segments.value.find(segment => segment.id === 'free')?.percent ?? 100)) : 0)
 const segmentLabel = (segment: StorageSegment) => t(`components.storage.${segment.id}`, {bytes: formatBytes(segment.bytes)})
 </script>
@@ -68,6 +68,10 @@ const segmentLabel = (segment: StorageSegment) => t(`components.storage.${segmen
 
 .storage-recordings {
   background: rgb(var(--v-theme-primary));
+}
+
+.storage-archives {
+  background: rgb(var(--v-theme-error));
 }
 
 .storage-derived {

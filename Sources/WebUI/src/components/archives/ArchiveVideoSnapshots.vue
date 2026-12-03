@@ -1,14 +1,15 @@
 <template>
-  <div class="form-stack">
+  <div v-if="canReadArchives" class="form-stack">
     <ContentCard :title="t('archiveData.videos')">
-      <template v-if="page?.observedAtUtc" #header-actions>
-        <div class="directory-scope text-caption text-medium-emphasis">
+      <template #header-actions>
+        <div v-if="page?.observedAtUtc" class="directory-scope text-caption text-medium-emphasis">
           <span>{{ t('archiveData.observed') }} <time :datetime="page.observedAtUtc">{{ time(page.observedAtUtc) }}</time></span>
           <span v-if="page.fromUtc !== undefined">{{ t('archiveData.directoryScope') }}
             <time v-if="page.fromUtc" :datetime="page.fromUtc">{{ time(page.fromUtc) }}</time>
             <template v-else>{{ t('archiveData.allVideos') }}</template>
           </span>
         </div>
+        <ArchiveCleanupDialog v-if="auth.canPurgeLiveArchives" kind="videos" :streamer-id="streamerId" :streamer-name="streamerName" @cleaned="afterCleanup"/>
       </template>
       <form ref="searchForm" class="filter-bar" @submit.prevent="submitSearch">
         <v-text-field :model-value="searchText" :label="t('archiveData.searchVideo')" prepend-inner-icon="mdi-magnify"
@@ -42,7 +43,7 @@
         <CardHeader :title="videoTitle || bvid" :title-id="titleId" class="video-detail-header">
           <template v-if="videoTitle" #suffix><span :id="bvidId" class="text-body-2 text-medium-emphasis">{{ bvid }}</span></template>
           <template #actions>
-            <v-tabs v-if="canReadComments" v-model="detailTab" class="video-detail-tabs" density="compact">
+            <v-tabs v-if="canReadArchives" v-model="detailTab" class="video-detail-tabs" density="compact">
               <v-tab value="metrics">{{ t('archiveData.metric') }}</v-tab>
               <v-tab value="comments">{{ t('archiveData.comments.tab') }}</v-tab>
             </v-tabs>
@@ -65,6 +66,7 @@
 import { computed, onScopeDispose, ref, shallowRef, useId, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { PERMISSIONS } from '@/models/auth'
+import ArchiveCleanupDialog from './ArchiveCleanupDialog.vue'
 import ArchiveVideoComments from './ArchiveVideoComments.vue'
 import { useI18n } from 'vue-i18n'
 import { ArchiveSnapshotsAPI } from '@/apis/ArchiveSnapshotsAPI'
@@ -78,13 +80,12 @@ import ArchiveVideoCard from './ArchiveVideoCard.vue'
 import ArchiveVideoGridLoading from './ArchiveVideoGridLoading.vue'
 import { archiveStatusLabel } from './archiveSnapshotPresentation'
 
-const props = defineProps<{ streamerId: string }>()
+const props = defineProps<{ streamerId: string; streamerName?: string }>()
 const { t } = useI18n()
 const auth = useAuthStore()
-const canReadComments = computed(() => auth.hasPermission(PERMISSIONS.viewArchiveSnapshots) && auth.hasPermission(PERMISSIONS.viewArchiveSnapshotAudience))
+const canReadArchives = computed(() => auth.hasPermission(PERMISSIONS.viewLiveArchives))
 const detailTab = ref<'metrics' | 'comments'>('metrics')
-const showComments = computed(() => canReadComments.value && detailTab.value === 'comments')
-watch(canReadComments, allowed => { if (!allowed) { detailTab.value = 'metrics' } })
+const showComments = computed(() => canReadArchives.value && detailTab.value === 'comments')
 const detailOpen = ref(false)
 const titleId = useId()
 const bvidId = useId()
@@ -131,6 +132,11 @@ async function loadVideoTitle(id: string): Promise<void>
   const result = await ArchiveSnapshotsAPI.video(props.streamerId, id, signal).catch(() => undefined)
   if (!signal.aborted && result) { videoTitle.value = result.title }
 }
+function afterCleanup(): void {
+  closeVideo()
+  page.value = undefined
+  void load(1)
+}
 function closeVideo(): void
 {
   titleController?.abort()
@@ -159,11 +165,12 @@ async function load(number: number): Promise<void>
   catch (cause) { if (!signal.aborted) { error.value = cause instanceof Error ? cause.message : t('components.common.operationFailed') } }
   finally { if (!signal.aborted) { loading.value = false } }
 }
-watch(() => props.streamerId, () => {
+watch([() => props.streamerId, canReadArchives], () => {
+  controller?.abort()
   closeVideo()
   page.value = undefined
   searchText.value = titleQuery.value = ''
-  void load(1)
+  if (canReadArchives.value) { void load(1) }
 }, { immediate: true })
 onScopeDispose(() => {
   controller?.abort()

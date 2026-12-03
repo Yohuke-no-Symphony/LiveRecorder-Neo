@@ -191,6 +191,8 @@
   <data name="LIBRARY_DELETE_COUNT_INVALID" xml:space="preserve"><value>请选择 1 至 200 场录播。</value></data>
   <data name="LIBRARY_CLIP_TRASH_COUNT_INVALID" xml:space="preserve"><value>请选择 1 至 200 条切片。</value></data>
   <data name="LIBRARY_DELETE_RECORDING_ACTIVE" xml:space="preserve"><value>录播仍在录制，请在录制结束后删除。</value></data>
+  <data name="ARCHIVE_CLEANUP_PREVIEW_CHANGED" xml:space="preserve"><value>待清理的数据数量已变化，请重新预览后确认。</value></data>
+  <data name="ARCHIVE_CLEANUP_COLLECTION_ACTIVE" xml:space="preserve"><value>当前主播正在采集投稿数据。请在本轮采集结束后重试。</value></data>
   <data name="LIBRARY_DELETE_JOB_ACTIVE" xml:space="preserve"><value>录播仍有进行中的媒体任务，请等待任务结束。</value></data>
   <data name="LIBRARY_DELETE_FILES_FAILED" xml:space="preserve"><value>录播文件暂时无法移入回收站，请稍后重试。</value></data>
   <data name="LIBRARY_PURGE_COUNT_INVALID" xml:space="preserve"><value>请选择 1 至 200 个回收站项目。</value></data>

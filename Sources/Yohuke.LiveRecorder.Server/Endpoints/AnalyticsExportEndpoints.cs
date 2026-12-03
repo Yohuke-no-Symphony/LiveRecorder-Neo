@@ -22,7 +22,7 @@ public static class AnalyticsExportEndpoints
         foreach (var route in new[] { "/api/sessions/{id}/analytics/export", "/api/live-archives/{id}/analytics/export" })
         {
             endpoints.MapGet(route, ExportAsync).RequireAuthorization(UserPermissionNames.VIEW_LIVE_ARCHIVES,
-                UserPermissionNames.VIEW_ANALYTICS, UserPermissionNames.DOWNLOAD_LIVE_ARCHIVES);
+                UserPermissionNames.VIEW_ANALYTICS);
         }
         return endpoints;
     }

@@ -42,7 +42,7 @@ const props = defineProps<{
 }>()
 const { t } = useI18n()
 const auth = useAuthStore()
-const canViewAudience = computed(() => auth.hasPermission(PERMISSIONS.viewArchiveSnapshots) && auth.hasPermission(PERMISSIONS.viewArchiveSnapshotAudience))
+const canViewAudience = computed(() => auth.hasPermission(PERMISSIONS.viewLiveArchives))
 const { axes, palette } = useReportChartStyle()
 const roomTitle = computed(() => t('operationsAnalytics.roomOverview'))
 const summary = computed(() => [

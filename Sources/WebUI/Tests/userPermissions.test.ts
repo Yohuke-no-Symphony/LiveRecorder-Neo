@@ -186,16 +186,15 @@ describe('独立权限与管理入口', () =>
     expect(auth.isAdmin).toBe(false)
   })
 
-  it('直播场次、主播快照和录像分别用对应权限打开，清理和下载还需直播档案查看权', () =>
-  {
+  it('统一档案查看权独立于录像授权，档案删除同时要求查看权', () => {
     const auth = useAuthStore()
-    auth.user = user(['recordings.view', 'recordings.download', 'recordings.purge'])
-    expect(auth.canViewArchives).toBe(false)
-    auth.user = user(['archives.snapshots.view', 'archives.live.download', 'archives.live.purge'])
+    auth.user = user(['recordings.view', 'recordings.download', 'recordings.purge', 'archives.live.purge'])
+    expect([auth.canViewLiveArchives, auth.canPurgeLiveArchives]).toEqual([false, false])
+    auth.user = user(['archives.live.view'])
     expect(auth.homePath).toBe('/archives')
-    expect([auth.canViewArchiveSnapshots, auth.canViewLiveArchives, auth.canDownloadLiveArchives, auth.canPurgeLiveArchives]).toEqual([true, false, false, false])
-    auth.user = user(['archives.live.view', 'archives.live.download', 'archives.live.purge'])
-    expect([auth.canViewArchiveSnapshots, auth.canViewRecordings, auth.canDownloadLiveArchives, auth.canPurgeLiveArchives]).toEqual([false, false, true, true])
+    expect([auth.canViewLiveArchives, auth.canViewRecordings, auth.canPurgeLiveArchives]).toEqual([true, false, false])
+    auth.user = user(['archives.live.view', 'archives.live.purge'])
+    expect(auth.canPurgeLiveArchives).toBe(true)
   })
 
   it('管理员始终全权，账号失效或登出后权限全部失效', () =>

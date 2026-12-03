@@ -19,7 +19,7 @@ const actions = computed(() => [
   ...(auth.canViewAnalytics ? ['analytics'] : []),
   ...(auth.canConfigureRecordings ? ['configure'] : []),
   ...(auth.canManageRecordings ? ['retention'] : []),
-  ...(auth.canDownloadRecordings || (props.hasArchive || props.loading) && auth.canDownloadLiveArchives ? ['download'] : []),
+  ...(auth.canDownloadRecordings || (props.hasArchive || props.loading) && auth.canViewLiveArchives ? ['download'] : []),
   ...(auth.canCreateClips ? ['clip'] : []),
   ...(auth.canManageRecordings && (props.finished || props.loading) ? ['more'] : []),
 ])

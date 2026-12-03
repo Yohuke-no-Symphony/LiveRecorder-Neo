@@ -113,6 +113,12 @@ public sealed partial class AgentConversationStore
             {
                 var path = ReceiptPath(id, callId);
                 var value = File.Exists(path) ? JsonNode.Parse(await File.ReadAllTextAsync(path, ct)) : JsonValue.Create(activity.Output);
+                if (!local && value is JsonObject receipt && receipt["sourceSessionIds"] is JsonArray sources)
+                {
+                    var ids = sources.Select(source => source!.GetValue<string>()).ToArray();
+                    await data.RecheckSourcesAsync(chat.OwnerId, AgentDataTools.PermissionsFor(name, args), ids, ct,
+                        AgentDataTools.ToolArchiveDependencies(name, args, ids));
+                }
                 return new
                 {
                     state = activity.State,
@@ -186,11 +192,16 @@ public sealed partial class AgentConversationStore
             var permissions = AgentDataTools.PermissionsFor(name, args);
             var sources = (result as JsonObject)?["sourceSessionIds"] as JsonArray;
             var ids = sources?.Select(s => s!.ToString()).Distinct().ToArray() ?? [];
-            await data.RecheckSourcesAsync(initial.OwnerId, permissions, ids, ct);
+            var rawIds = AgentDataTools.ToolArchiveDependencies(name, args, ids);
+            await data.RecheckSourcesAsync(initial.OwnerId, permissions, ids, ct, rawIds);
+            current.RawArchiveSessionIds = AgentDataTools.ArchiveDependencies(current.RawArchiveSessionIds, current.RequiredPermissions,
+                current.SourceSessionIds).Union(rawIds).ToArray();
             current.RequiredPermissions = current.RequiredPermissions.Union(permissions).ToArray();
             current.SourceSessionIds = current.SourceSessionIds.Union(ids).ToArray();
             var update = Builders<AgentConversation>.Update.AddToSetEach(c => c.RequiredPermissions, permissions)
-                .AddToSetEach(c => c.SourceSessionIds, ids);
+                .AddToSetEach(c => c.SourceSessionIds, ids)
+                .Set(c => c.RawArchiveSessionIds, AgentDataTools.ArchiveDependencies(conversation.RawArchiveSessionIds,
+                    conversation.RequiredPermissions, conversation.SourceSessionIds).Union(rawIds).ToArray());
             await Conversations.UpdateOneAsync(c => c.Id == conversation.Id, update, cancellationToken: ct);
         }
         await JsonFiles.WriteAsync(ReceiptPath(id, callId), result, ct);
@@ -355,6 +366,6 @@ public sealed partial class AgentConversationStore
         }
         await Conversations.UpdateOneAsync(c => c.Id == id, Builders<AgentConversation>.Update
             .Set(c => c.CatalogCleaned, true).Set(c => c.Title, "").Set(c => c.SourceSessionIds, [])
-            .Set(c => c.RequiredPermissions, []).Set(c => c.SourceWorkspaceIds, []).Set(c => c.ForkKey, null), cancellationToken: ct);
+            .Set(c => c.RequiredPermissions, []).Set(c => c.RawArchiveSessionIds, []).Set(c => c.SourceWorkspaceIds, []).Set(c => c.ForkKey, null), cancellationToken: ct);
     }
 }

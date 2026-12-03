@@ -14,7 +14,6 @@ public sealed class PermissionSet : IReadOnlyCollection<string>, IEquatable<Perm
         PermissionIds.VIEW_RECORDINGS,
         PermissionIds.DOWNLOAD_RECORDINGS,
         PermissionIds.VIEW_LIVE_ARCHIVES,
-        PermissionIds.DOWNLOAD_LIVE_ARCHIVES,
         PermissionIds.CREATE_CLIPS,
         PermissionIds.UPLOAD_LIVE_MARKERS
     ]);

@@ -25,6 +25,7 @@ public sealed class AgentConversation : Entity
     [JsonIgnore] public string? JoinedShareId { get; set; }
     [JsonIgnore] public string[] RequiredPermissions { get; set; } = [];
     [JsonIgnore] public string[] SourceSessionIds { get; set; } = [];
+    [JsonIgnore] public string[]? RawArchiveSessionIds { get; set; }
     [JsonIgnore] public string[] SourceWorkspaceIds { get; set; } = [];
     [JsonIgnore] public bool CatalogCleaned { get; set; }
     [JsonIgnore] public bool WorkspaceCleaned { get; set; }

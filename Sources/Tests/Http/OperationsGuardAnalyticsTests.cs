@@ -103,12 +103,27 @@ public sealed class OperationsGuardAnalyticsTests
 
         var outsider = await fixture.CreateUserAsync("other-guard-reader@example.test");
         using var grant = await fixture.Admin.SendAsync(HttpMethod.Put, $"/api/admin/users/{outsider.Id}/permissions",
-            new[] { PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS, PermissionIds.VIEW_ARCHIVE_SNAPSHOTS });
+            new[] { PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_OPERATIONS_ANALYTICS, PermissionIds.VIEW_LIVE_ARCHIVES });
         grant.EnsureSuccessStatusCode();
         using var browser = fixture.NewBrowser();
         await browser.LoginAsync(outsider.Email, HttpServerFixture.USER_PASSWORD);
         using var denied = await browser.Client.GetAsync(groupsPath);
         Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+
+        var streamer = new Streamer { RoomId = 123, Uid = 100 };
+        await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(streamer);
+        using var cleaned = await fixture.Admin.SendAsync(HttpMethod.Post, $"/api/archives/streamers/{streamer.Id}/cleanup",
+            new { kind = "guards", beforeUtc = End.AddHours(-1) });
+        cleaned.EnsureSuccessStatusCode();
+        var cleared = Assert.Single((await fixture.Admin.Client.GetFromJsonAsync<OperationsGuardPage>(groupsPath))!.Items);
+        Assert.Equal("Purged", cleared.Status);
+        Assert.Empty(cleared.Groups);
+        Assert.Equal(historical.FinishedAtUtc, cleared.ObservedAtUtc);
+        Assert.False(await members.Find(row => row.SnapshotId == historical.Id).AnyAsync());
+        var lookup = await service.ReadMembershipsAsync(job, report, new() { Uid = "42" }, default);
+        Assert.Equal("Purged", Assert.Single(lookup.GuardMemberships).Status);
+        Assert.Empty(await service.FreezeAsync(job.ReportRooms, created, End, default));
+
     }
 
     private static AudienceGuardSnapshot Snapshot(DateTime finished, DateTime published, string state, string streamerUid = "100") =>

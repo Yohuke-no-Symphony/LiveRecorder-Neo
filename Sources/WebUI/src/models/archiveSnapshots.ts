@@ -37,6 +37,14 @@ export interface ArchiveSnapshotAudience
   medalLevel?: number | null
 }
 
+export interface ArchiveAudienceQuery
+{
+  kind: 'guards' | 'medals'
+  page: number
+  sortBy?: string
+  sortOrder?: 'asc' | 'desc'
+}
+
 export interface ArchiveVideo
 {
   bvid: string
@@ -73,6 +81,7 @@ export interface ArchiveSnapshotQuery
 
 export interface ArchivedVideoComment
 {
+  isClearedParent?: boolean
   rpid: string
   rootRpid: string | null
   parentRpid: string | null
@@ -91,4 +100,13 @@ export interface ArchiveVideoCommentPage extends ArchivePage<ArchivedVideoCommen
   archivedCount: number
   coverage: 'NotCollected' | 'Partial' | 'Unavailable' | 'Complete'
   archivedReplies: Record<string, number>
+}
+
+export type ArchiveCleanupKind = 'medals' | 'guards' | 'videos'
+
+export interface ArchiveCleanupRequest {
+  kind: ArchiveCleanupKind
+  all: boolean
+  expectedCount?: number
+  beforeUtc?: string
 }

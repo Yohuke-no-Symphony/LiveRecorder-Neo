@@ -16,6 +16,7 @@ public static class MongoSerialization
         BsonClassMap.RegisterClassMap<AudienceMedalSnapshot>(mapping =>
         {
             mapping.AutoMap();
+            mapping.MapMember(row => row.JobId).SetIgnoreIfNull(true);
             mapping.MapMember(row => row.SameStateAsId).SetIgnoreIfNull(true);
             mapping.MapMember(row => row.Medals).SetShouldSerializeMethod(row => ((AudienceMedalSnapshot)row).SameStateAsId is null);
             mapping.MapMember(row => row.Changes).SetShouldSerializeMethod(row => ((AudienceMedalSnapshot)row).SameStateAsId is null);

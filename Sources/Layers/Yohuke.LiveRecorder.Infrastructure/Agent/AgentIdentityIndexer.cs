@@ -74,6 +74,10 @@ internal sealed class AgentIdentityIndexer(AgentIdentityIndex index, IMongoConte
             await index.Rows.DeleteManyAsync(r => r.Kind == "user" && r.SourceId == sessionId, ct);
             return null;
         }
+        if (session.ArchiveState == SessionArchiveState.InTrash)
+        {
+            return null;
+        }
         var projection = AgentIdentityIndex.Projection(session);
         var projected = SessionGroupingService.Sources(session);
         var files = projected.Select(source => new FileInfo(Path.Combine(MediaPaths.Resolve(paths.RecordsDirectory, source.DirectoryPath), "弹幕", "事件.jsonl"))).ToArray();

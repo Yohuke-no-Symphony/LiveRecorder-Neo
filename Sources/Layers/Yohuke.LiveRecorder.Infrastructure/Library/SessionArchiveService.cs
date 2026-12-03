@@ -16,7 +16,8 @@ public sealed class SessionArchiveService(IMongoContext context, TimeProvider ti
     private IMongoCollection<BroadcastSession> Sessions => context.Collection<BroadcastSession>("sessions");
 
     internal static FilterDefinition<BroadcastSession> Visible => Filters.Where(session =>
-        !session.IsTrashed && !session.IsHidden && session.ProjectionReady && session.ArchiveState != SessionArchiveState.Purged);
+        !session.IsTrashed && !session.IsHidden && session.ProjectionReady && session.ArchiveState != SessionArchiveState.Purged &&
+        session.ArchiveState != SessionArchiveState.InTrash);
 
     internal static FilterDefinition<BroadcastSession> Captured => Visible &
         (Filters.In(session => session.ArchiveState, new[] { SessionArchiveState.Available, SessionArchiveState.Missing }) |

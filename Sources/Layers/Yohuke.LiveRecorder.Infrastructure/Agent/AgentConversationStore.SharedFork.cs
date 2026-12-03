@@ -21,7 +21,7 @@ public sealed partial class AgentConversationStore
             {
                 OwnerId = recipient, Title = share.Title, JoinedShareId = share.Id, Initializing = true,
                 PresetId = (await ReadPreferencesAsync(recipient, ct)).LastPresetId,
-                SourceSessionIds = share.SourceSessionIds, RequiredPermissions = share.RequiredPermissions
+                RawArchiveSessionIds = share.RawArchiveSessionIds, SourceSessionIds = share.SourceSessionIds, RequiredPermissions = share.RequiredPermissions
             };
             await Conversations.InsertOneAsync(target, cancellationToken: ct);
         }
@@ -37,7 +37,7 @@ public sealed partial class AgentConversationStore
                     {
                         Id = targetId + "-" + row.Id, OwnerId = recipient, ConversationId = targetId, CreatedAtUtc = row.CreatedAtUtc,
                         Question = row.Question, ModelQuestion = row.Question, Draft = row.Draft, Guidance = row.Guidance,
-                        ScopeTracked = true, RequiredPermissions = share.RequiredPermissions, SourceSessionIds = share.SourceSessionIds,
+                        ScopeTracked = true, RawArchiveSessionIds = share.RawArchiveSessionIds, RequiredPermissions = share.RequiredPermissions, SourceSessionIds = share.SourceSessionIds,
                         GuidanceActivityCounts = row.GuidanceActivityCounts, GuidanceMentions = row.GuidanceMentions, GuidanceOffsets = row.GuidanceOffsets, Mentions = row.Mentions, Model = row.Model, State = row.State, SharedCopy = true,
                         Activities = row.Activities.Select((a, i) => new AgentActivity
                         {

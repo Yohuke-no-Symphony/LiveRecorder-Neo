@@ -52,7 +52,7 @@ public sealed class AgentVideoCommentsHttpTests
     }
 
     [MongoHttpFact]
-    public async Task CommentOnlyReaderCanFindMentionAndTraceRepliesAtTheTurnTime()
+    public async Task ArchiveViewerCanFindMentionAndTraceRepliesAtTheTurnTime()
     {
         await using var site = await HttpServerFixture.CreateAsync();
         await site.InstallAsync();
@@ -67,7 +67,7 @@ public sealed class AgentVideoCommentsHttpTests
         var users = site.Context.Collection<UserAccount>("users");
         Task GrantAsync(params string[] rights) => users.UpdateOneAsync(u => u.Id == reader.Id,
             Builders<UserAccount>.Update.Set(u => u.Permissions, new PermissionSet([PermissionIds.AGENT_USE, ..rights])));
-        await GrantAsync(PermissionIds.VIEW_ARCHIVE_SNAPSHOTS, PermissionIds.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE);
+        await GrantAsync(PermissionIds.VIEW_LIVE_ARCHIVES);
         using var member = site.NewBrowser();
         await member.LoginAsync(reader.Email, HttpServerFixture.USER_PASSWORD);
 
@@ -93,11 +93,11 @@ public sealed class AgentVideoCommentsHttpTests
         var exact = await tools.ReadAsync(reader.Id, "search_audience", new() { ["source"] = "videoComments", ["uid"] = UID },
             DateTime.UtcNow, default);
         Assert.Equal(UID, Assert.Single(exact["items"]!.AsArray())!["uid"]!.ToString());
-        Assert.Equal(403, (await Assert.ThrowsAsync<InfrastructureException>(() =>
-            tools.ReadAsync(reader.Id, "search_audience", new() { ["query"] = NAME }, DateTime.UtcNow, default))).StatusCode);
+        var liveSearch = await tools.ReadAsync(reader.Id, "search_audience", new() { ["query"] = NAME }, DateTime.UtcNow, default);
+        Assert.Empty(liveSearch["items"]!.AsArray());
         var mention = await tools.BindAsync(reader.Id, "@同名", [new("user", UID, 0, 3)], default);
         Assert.Empty(mention.SessionIds);
-        Assert.Equal(new[] { PermissionIds.VIEW_ARCHIVE_SNAPSHOTS, PermissionIds.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE }.Order(),
+        Assert.Equal(new[] { PermissionIds.VIEW_LIVE_ARCHIVES }.Order(),
             mention.Permissions.Order());
         Assert.Equal(400, (await Assert.ThrowsAsync<InfrastructureException>(() =>
             tools.BindAsync(reader.Id, "@伪造", [new("user", UID, 0, 3)], default))).StatusCode);
@@ -117,8 +117,8 @@ public sealed class AgentVideoCommentsHttpTests
         var functions = input["tools"]!.AsArray().ToDictionary(t => t!["function"]!["name"]!.ToString(), t => t!["function"]!);
         Assert.Contains("read_video_comments", functions.Keys);
         var schema = functions["search_audience"]["parameters"]!;
-        Assert.Equal("videoComments", Assert.Single(schema["properties"]!["source"]!["enum"]!.AsArray())!.ToString());
-        Assert.Contains(schema["required"]!.AsArray(), node => node!.ToString() == "source");
+        Assert.Equal(new[] { "live", "videoComments" }, schema["properties"]!["source"]!["enum"]!.AsArray().Select(node => node!.ToString()));
+        Assert.DoesNotContain(schema["required"]!.AsArray(), node => node!.ToString() == "source");
 
         var updated = reply with { Text = "下一次采集已编辑" };
         await archive.WritePageAsync(new() { StreamerId = "a", Bvid = BV, VideoTitle = job.VideoTitle },
@@ -134,9 +134,9 @@ public sealed class AgentVideoCommentsHttpTests
         var current = await tools.ReadAsync(reader.Id, "read_video_comments", new() { ["rpid"] = REPLY, ["bvid"] = BV }, DateTime.UtcNow, default);
         Assert.Equal(updated.Text, Assert.Single(current["items"]!.AsArray())!["text"]!.ToString());
 
-        await GrantAsync(PermissionIds.VIEW_LIVE_ARCHIVES, PermissionIds.VIEW_OPERATIONS_ANALYTICS, PermissionIds.VIEW_ARCHIVE_SNAPSHOTS);
-        var liveOnlyCandidates = await member.Client.GetFromJsonAsync<JsonObject>("/api/agent/mentions?kind=user&q=" + UID);
-        Assert.Empty(liveOnlyCandidates!["items"]!.AsArray());
+        await GrantAsync(PermissionIds.VIEW_OPERATIONS_ANALYTICS);
+        using var deniedMentions = await member.Client.GetAsync("/api/agent/mentions?kind=user&q=" + UID);
+        Assert.Equal(HttpStatusCode.Forbidden, deniedMentions.StatusCode);
         Assert.Equal(403, (await Assert.ThrowsAsync<InfrastructureException>(ReadReceiptAsync)).StatusCode);
         using var hidden = await member.Client.GetAsync(url);
         Assert.Equal(HttpStatusCode.Forbidden, hidden.StatusCode);

@@ -40,7 +40,9 @@ public sealed partial class AgentConversationStore
                     turn.GuidanceMentions.Add([]);
                 }
                 turn.GuidanceMentions.Add(guidance!.Mentions);
-                turn.RequiredPermissions = turn.RequiredPermissions.Union(guidance!.Permissions).ToArray();
+                turn.RawArchiveSessionIds = AgentDataTools.ArchiveDependencies(turn.RawArchiveSessionIds,
+                    turn.RequiredPermissions, turn.SourceSessionIds).Union(guidance!.RawArchiveSessionIds).ToArray();
+                turn.RequiredPermissions = turn.RequiredPermissions.Union(guidance.Permissions).ToArray();
                 turn.SourceSessionIds = turn.SourceSessionIds.Union(guidance.SessionIds).ToArray();
                 turn.Guidance.Add(text);
                 turn.ModelGuidance.Add(guidance!.Text);

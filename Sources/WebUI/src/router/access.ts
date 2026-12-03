@@ -5,6 +5,7 @@ export function canAccessRoute(meta: RouteMeta, auth: ReturnType<typeof useAuthS
 {
   return (!meta.admin || auth.isAdmin)
     && (!meta.permissions || meta.permissions.every(auth.hasPermission))
+    && (!meta.anyPermissionGroup || meta.anyPermissionGroup.some(group => group.every(auth.hasPermission)))
     && (!meta.anyPermission || meta.anyPermission.some(auth.hasPermission))
 }
 

@@ -5,7 +5,14 @@ export const viewsZh = {
     title: '磁盘', rooms: '直播间', users: '用户', directories: '目录', name: '名称与目录', total: '合计',
     search: '搜索名称、ID 或目录', empty: '暂无空间占用明细', scannedAt: '统计时间：{date}',
     retainedInPlace: '原位保留', partial: '部分目录无法读取或位于其他磁盘，当前明细未包含这些文件。',
-    columns: { recordingBytes: '录播文件', derivedBytes: '转码成品', clipBytes: '个人切片', trashBytes: '回收站', otherBytes: '其他文件' },
+    metadataUnavailable: '无法从数据库读取直播间、用户及文件归属。当前显示目录扫描结果。',
+    database: {
+      title: 'MongoDB 档案空间', note: '按整个集合统计数据库分配的空间。共享集合包含其他功能的数据。删除文档后的空间可由数据库复用。',
+      category: '数据类别', storage: '已分配数据', indexes: '索引', dedicated: '档案专用集合', shared: '共享集合',
+      categories: { followers: '粉丝数', videos: '投稿与评论', medals: '粉丝牌', guards: '大航海', sessions: '直播场次', collectionJobs: '采集任务与调度' },
+      reasons: { permission: '缺少数据库统计权限', statistics: '数据库未提供此统计', connection: '数据库连接不可用' },
+    },
+    columns: { recordingBytes: '录播文件', archiveBytes: '场次档案', derivedBytes: '转码成品', clipBytes: '个人切片', trashBytes: '回收站', otherBytes: '其他文件' },
     kinds: { recordings: '录播文件', derived: '转码成品', clips: '个人切片', trash: '回收站', cache: '缓存', work: '工作目录', data: '数据文件', other: '其他文件' },
     cleanup: {
       title: '清理缓存', categories: '清理类别', minimumUnusedMinutes: '未使用时间', submit: '清理所选缓存',
@@ -116,7 +123,7 @@ export const viewsZh = {
     purgeSelected: '彻底删除所选（{count}）', clearConfirm: '清空回收站？', purgeCountConfirm: '彻底删除这 {count} 项后无法恢复。',
     clearKindConfirm: '清空「{type}」？', purgeKindsConfirm: '彻底删除 {count} 项（{types}）后无法恢复。',
     selectionChanged: '可删除项目已更新，请重新确认。', purgeFailure: '{title}：{message}',
-    segment: '录像分段', sourceRecording: '查看所属录像', restoreRecordingFirst: '请先恢复整场录像，再恢复此分段。',
+    sessionArchive: '场次档案', segment: '录像分段', sourceRecording: '查看所属录像', restoreRecordingFirst: '请先恢复整场录像，再恢复此分段。',
     sharedSegment: '共享文件会保留到不再被其他录像或任务引用。',
   },
 }
@@ -126,7 +133,14 @@ export const viewsEn: MessageSchema<typeof viewsZh> = {
     title: 'Disk', rooms: 'Live rooms', users: 'Users', directories: 'Directories', name: 'Name and directory', total: 'Total',
     search: 'Search name, ID or directory', empty: 'No storage details available', scannedAt: 'Scanned: {date}',
     retainedInPlace: 'Retained in place', partial: 'Some directories are inaccessible or on another disk. Their files are not included in these details.',
-    columns: { recordingBytes: 'Recordings', derivedBytes: 'Transcoded media', clipBytes: 'Personal clips', trashBytes: 'Trash', otherBytes: 'Other files' },
+    metadataUnavailable: 'Room, user and file ownership details could not be read from the database. Directory scan results are shown.',
+    database: {
+      title: 'MongoDB archive storage', note: 'Sizes show space allocated to whole collections. Shared collections include data used by other features. MongoDB can reuse space after documents are deleted.',
+      category: 'Data category', storage: 'Allocated data', indexes: 'Indexes', dedicated: 'Archive collections', shared: 'Shared collections',
+      categories: { followers: 'Follower counts', videos: 'Videos and comments', medals: 'Fan medals', guards: 'Fleet memberships', sessions: 'Live sessions', collectionJobs: 'Collection jobs and scheduling' },
+      reasons: { permission: 'Database statistics permission required', statistics: 'Statistics unavailable from the database', connection: 'Database connection unavailable' },
+    },
+    columns: { recordingBytes: 'Recordings', archiveBytes: 'Session archives', derivedBytes: 'Transcoded media', clipBytes: 'Personal clips', trashBytes: 'Trash', otherBytes: 'Other files' },
     kinds: { recordings: 'Recordings', derived: 'Transcoded media', clips: 'Personal clips', trash: 'Trash', cache: 'Cache', work: 'Work directory', data: 'Data files', other: 'Other files' },
     cleanup: {
       title: 'Clear cache', categories: 'Cache categories', minimumUnusedMinutes: 'Unused for', submit: 'Clear selected caches',
@@ -237,7 +251,7 @@ export const viewsEn: MessageSchema<typeof viewsZh> = {
     purgeSelected: 'Permanently delete selected ({count})', clearConfirm: 'Empty trash?', purgeCountConfirm: 'Permanently deleting these {count} items cannot be undone.',
     clearKindConfirm: 'Empty {type}?', purgeKindsConfirm: 'Permanently deleting {count} items ({types}) cannot be undone.',
     selectionChanged: 'The items available for deletion have changed. Review the selection and confirm again.', purgeFailure: '{title}: {message}',
-    segment: 'Recording segment', sourceRecording: 'View recording', restoreRecordingFirst: 'Restore the entire recording before restoring this segment.',
+    sessionArchive: 'Session archive', segment: 'Recording segment', sourceRecording: 'View recording', restoreRecordingFirst: 'Restore the entire recording before restoring this segment.',
     sharedSegment: 'Shared files are kept while other recordings or jobs still reference them.',
   },
 }
@@ -247,7 +261,14 @@ export const viewsJa: MessageSchema<typeof viewsZh> = {
     title: 'ディスク', rooms: '配信ルーム', users: 'ユーザー', directories: 'ディレクトリ', name: '名前とディレクトリ', total: '合計',
     search: '名前・ID・ディレクトリを検索', empty: 'ストレージ使用量の詳細はありません', scannedAt: '集計日時：{date}',
     retainedInPlace: '元の場所で保持', partial: 'アクセスできない、または別のディスクにあるディレクトリのファイルは集計に含まれていません。',
-    columns: { recordingBytes: '録画ファイル', derivedBytes: '変換済み動画', clipBytes: '個人クリップ', trashBytes: 'ゴミ箱', otherBytes: 'その他のファイル' },
+    metadataUnavailable: 'データベースから配信ルーム、ユーザー、ファイルの所有情報を読み込めません。ディレクトリの集計結果を表示しています。',
+    database: {
+      title: 'MongoDB のアーカイブ容量', note: 'コレクション全体に割り当てられた容量です。共有コレクションには他の機能のデータも含まれます。文書の削除後はデータベースが空き領域を再利用できます。',
+      category: 'データの種類', storage: 'データ割り当て容量', indexes: 'インデックス', dedicated: 'アーカイブ専用コレクション', shared: '共有コレクション',
+      categories: { followers: 'フォロワー数', videos: '投稿とコメント', medals: 'ファンメダル', guards: '大航海', sessions: '配信セッション', collectionJobs: '収集ジョブとスケジュール' },
+      reasons: { permission: 'データベースの統計権限が必要です', statistics: 'データベースが統計を提供していません', connection: 'データベースに接続できません' },
+    },
+    columns: { recordingBytes: '録画ファイル', archiveBytes: '配信アーカイブ', derivedBytes: '変換済み動画', clipBytes: '個人クリップ', trashBytes: 'ゴミ箱', otherBytes: 'その他のファイル' },
     kinds: { recordings: '録画ファイル', derived: '変換済み動画', clips: '個人クリップ', trash: 'ゴミ箱', cache: 'キャッシュ', work: '作業ディレクトリ', data: 'データファイル', other: 'その他のファイル' },
     cleanup: {
       title: 'キャッシュを削除', categories: 'キャッシュの種類', minimumUnusedMinutes: '未使用の期間', submit: '選択したキャッシュを削除',
@@ -358,7 +379,7 @@ export const viewsJa: MessageSchema<typeof viewsZh> = {
     purgeSelected: '選択した項目を完全に削除（{count} 件）', clearConfirm: 'ゴミ箱を空にしますか？', purgeCountConfirm: 'この {count} 件の項目を完全に削除すると復元できません。',
     clearKindConfirm: '「{type}」を空にしますか？', purgeKindsConfirm: '{count} 件の項目（{types}）を完全に削除すると復元できません。',
     selectionChanged: '削除できる項目が変更されました。選択内容を確認し、もう一度確定してください。', purgeFailure: '{title}：{message}',
-    segment: '録画セグメント', sourceRecording: '元の録画を表示', restoreRecordingFirst: 'このセグメントを復元する前に、録画全体を復元してください。',
+    sessionArchive: '配信アーカイブ', segment: '録画セグメント', sourceRecording: '元の録画を表示', restoreRecordingFirst: 'このセグメントを復元する前に、録画全体を復元してください。',
     sharedSegment: 'ほかの録画やタスクが参照している共有ファイルは保持されます。',
   },
 }

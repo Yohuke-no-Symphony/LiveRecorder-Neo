@@ -6,10 +6,10 @@
     </v-btn>
     <v-btn v-if="session && auth.canViewAnalytics && hasArchive" variant="outlined" prepend-icon="mdi-chart-timeline-variant"
            :to="{path: '/analytics', query: {sessionId: session.id}}">{{ t('shell.nav.analytics') }}</v-btn>
-    <v-btn v-if="session && auth.canDownloadLiveArchives && hasArchive" variant="outlined" prepend-icon="mdi-download-outline"
+    <v-btn v-if="session && auth.canViewLiveArchives && hasArchive" variant="outlined" prepend-icon="mdi-download-outline"
            :loading="downloading" @click="download">{{ t('archives.download') }}</v-btn>
-    <v-btn v-if="auth.canPurgeLiveArchives && canPurge" variant="text" color="error" prepend-icon="mdi-delete-forever-outline"
-           @click="confirmOpen = true">{{ t('archives.purge') }}</v-btn>
+    <v-btn v-if="auth.canPurgeLiveArchives && canPurge" variant="text" color="error" prepend-icon="mdi-trash-can-outline"
+           @click="confirmOpen = true">{{ t('components.library.moveToTrash') }}</v-btn>
   </PageHeader>
   <ContentLoadError v-if="detailError" :message="detailError" @retry="loadSession"/>
   <ArchiveSessionLoading v-else-if="!session"/>
@@ -19,8 +19,8 @@
     <v-alert v-if="session.archiveState === 'Missing'" type="warning" variant="tonal">{{ t('archives.eventsMissing') }}</v-alert>
     <ArchiveEventList v-else :key="session.id" :session="session" :can-play="canPlay" :playable-ranges="playbackRanges"/>
   </template>
-  <ConfirmDialog v-model="confirmOpen" :title="t('archives.purge')" :message="t('archives.purgeConfirm')"
-                 :action-label="t('archives.purge')" :busy="purging" :error="purgeError" danger @confirm="purge"/>
+  <ConfirmDialog v-model="confirmOpen" :title="t('components.library.moveToTrash')" :message="t('archives.trashConfirm', {count: 1})"
+                 :action-label="t('components.library.moveToTrash')" :busy="purging" :error="purgeError" danger @confirm="purge"/>
 </template>
 
 <script setup lang="ts">
@@ -36,9 +36,9 @@ import {formatDate} from '@/utilities/format'
 import type {LiveArchiveSession} from '@/models/liveArchive'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
-import ArchiveSessionLoading from '@/components/archives/ArchiveSessionLoading.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ArchiveEventList from '@/components/archives/ArchiveEventList.vue'
+import ArchiveSessionLoading from '@/components/archives/ArchiveSessionLoading.vue'
 
 const {t} = useI18n()
 const auth = useAuthStore()
@@ -95,7 +95,7 @@ async function purge(): Promise<void> {
   const current = session.value
   if (!current) { return }
   await runPurge(async () => {
-    await LiveArchiveAPI.purge(current.id)
+    await LiveArchiveAPI.trash(current.id)
     if (session.value?.id === current.id) {
       confirmOpen.value = false
       await router.replace(streamerRoute.value)

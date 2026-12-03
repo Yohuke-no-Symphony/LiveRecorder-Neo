@@ -3,6 +3,7 @@ namespace Yohuke.LiveRecorder.Infrastructure.Storage;
 internal sealed class StorageUsageScanState
 {
     public bool IsPartial { get; set; }
+    public long ArchiveBytes { get; set; }
     public long RecordingBytes { get; set; }
     public long ClipBytes { get; set; }
     public long DerivedBytes { get; set; }

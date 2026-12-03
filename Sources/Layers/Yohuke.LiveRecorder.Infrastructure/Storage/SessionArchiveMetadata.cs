@@ -73,7 +73,13 @@ internal static class SessionArchiveMetadata
         }
     }
 
-    internal static IEnumerable<string> SourceDirectories(BroadcastSession session) =>
-        SessionGroupingService.Sources(session).Select(source => source.DirectoryPath)
-            .Where(directory => !string.IsNullOrWhiteSpace(directory));
+    internal static IEnumerable<string> SourceDirectories(BroadcastSession session)
+    {
+        if (session.ArchiveState == SessionArchiveState.Purged)
+        {
+            return [];
+        }
+        return session.EventSources.Count == 0 ? [session.DirectoryPath]
+            : session.EventSources.Select(source => source.DirectoryPath).Where(directory => !string.IsNullOrWhiteSpace(directory));
+    }
 }

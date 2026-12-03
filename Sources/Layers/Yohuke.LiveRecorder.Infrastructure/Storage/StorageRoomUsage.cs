@@ -8,10 +8,11 @@ public sealed record StorageRoomUsage
     public string Path { get; set; } = "";
     public long RoomId { get; set; }
     public bool RetainedInPlace { get; set; }
+    public long ArchiveBytes { get; set; }
     public long RecordingBytes { get; set; }
     public long DerivedBytes { get; set; }
     public long ClipBytes { get; set; }
     public long TrashBytes { get; set; }
     public long OtherBytes { get; set; }
-    public long TotalBytes => RecordingBytes + DerivedBytes + ClipBytes + TrashBytes + OtherBytes;
+    public long TotalBytes => ArchiveBytes + RecordingBytes + DerivedBytes + ClipBytes + TrashBytes + OtherBytes;
 }

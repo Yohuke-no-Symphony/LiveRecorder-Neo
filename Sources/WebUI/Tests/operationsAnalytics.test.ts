@@ -150,7 +150,6 @@ beforeEach(() =>
   setActivePinia(createPinia())
   useAuthStore().user = { id: 'report-owner', email: '', displayName: '运营', role: 'User', status: 'Active', permissions: [
     PERMISSIONS.viewRecordings, PERMISSIONS.viewLiveArchives, PERMISSIONS.viewAnalytics, PERMISSIONS.viewOperationsAnalytics,
-    PERMISSIONS.viewArchiveSnapshots, PERMISSIONS.viewArchiveSnapshotAudience,
   ] }
   i18n.global.locale.value = 'zh-CN'
   api.history.mockResolvedValue(noHistory)

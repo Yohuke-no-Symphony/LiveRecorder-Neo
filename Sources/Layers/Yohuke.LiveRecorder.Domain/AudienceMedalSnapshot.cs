@@ -6,6 +6,7 @@ public sealed record AudienceMedalSnapshot
     public const string COLLECTION = "audience_medal_snapshots";
 
     public string Id { get; init; } = "";
+    public string? JobId { get; init; }
     public string Uid { get; init; } = "";
     public DateTime ObservedAtUtc { get; init; }
     public string Status { get; init; } = "Failed";

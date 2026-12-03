@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text.RegularExpressions;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Auth;
@@ -33,9 +34,7 @@ public static class SessionArchiveEndpoints
             {
                 streamer.Id, streamer.RoomId, streamer.Uid, streamer.Name, streamer.AvatarUrl, streamer.IsLive
             })))
-            .RequireAuthorization(policy => policy.RequireAssertion(context =>
-                UserPermissionNames.IsGranted(context.User, UserPermissionNames.VIEW_LIVE_ARCHIVES) ||
-                UserPermissionNames.IsGranted(context.User, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS)));
+            .RequireAuthorization(UserPermissionNames.VIEW_LIVE_ARCHIVES);
         var viewing = api.MapGroup("").RequireAuthorization(UserPermissionNames.VIEW_LIVE_ARCHIVES);
         viewing.MapGet("", async (string? streamerId, long? roomId, DateTimeOffset? fromUtc, DateTimeOffset? toUtc, string? before,
             int? take, string? search, SessionArchiveService archives, CancellationToken ct) =>
@@ -81,17 +80,48 @@ public static class SessionArchiveEndpoints
                 throw new InfrastructureException(MessageCode.TRANSLATION_DANMU_PATTERN_TIMEOUT);
             }
         });
-        viewing.MapGet("/{id}/events/download", DownloadEventsAsync).RequireAuthorization(UserPermissionNames.DOWNLOAD_LIVE_ARCHIVES);
+        viewing.MapGet("/{id}/events/download", DownloadEventsAsync);
         viewing.MapGet("/{id}/timeline", ReadTimelineAsync);
         var analysis = viewing.MapGroup("/{id}/analytics").RequireAuthorization(UserPermissionNames.VIEW_ANALYTICS);
         analysis.MapGet("", ReadAnalyticsAsync);
         analysis.MapGet("/contributions", ReadContributionsAsync);
-        viewing.MapDelete("/{id}", async (string id, SessionArchivePurgeService purge, CancellationToken ct) =>
+        var managing = viewing.MapGroup("").RequireAuthorization(UserPermissionNames.PURGE_LIVE_ARCHIVES);
+        managing.MapDelete("/{id}", async (string id, HttpContext http, SessionArchiveTrashService trash, CancellationToken ct) =>
         {
-            await purge.PurgeAsync(id, ct);
+            await trash.TrashAsync(id, http.User.FindFirstValue(ClaimTypes.NameIdentifier)!, ct);
             return Results.NoContent();
-        }).RequireAuthorization(UserPermissionNames.PURGE_LIVE_ARCHIVES);
+        });
+        managing.MapPost("/trash", TrashBatchAsync);
         return endpoints;
+    }
+
+    private static async Task<IResult> TrashBatchAsync(SessionTrashRequest request, HttpContext http, SessionArchiveTrashService trash,
+        CancellationToken ct)
+    {
+        if (request.SessionIds is null || request.SessionIds.Count is < 1 or > 200 || request.SessionIds.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new InfrastructureException(MessageCode.LIBRARY_DELETE_COUNT_INVALID);
+        }
+        var ownerId = http.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
+        var results = new List<SessionTrashResult>();
+        foreach (var id in request.SessionIds.Distinct(StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                await trash.TrashAsync(id, ownerId, ct);
+                results.Add(new() { SessionId = id, Success = true });
+            }
+            catch (InfrastructureException error)
+            {
+                results.Add(new() { SessionId = id, Error = LocalizedText.Format(error.Code, error.Message, error.Arguments) });
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                results.Add(new() { SessionId = id, Error = LocalizedText.Get(MessageCode.LIBRARY_DELETE_FILES_FAILED) });
+            }
+        }
+        return Results.Ok(results);
     }
 
     internal static async Task<IResult> DownloadEventsAsync(string id, bool? translationsOnly, HttpContext http,

@@ -25,7 +25,7 @@ const cleanupDialog = {
 }
 const stubs = {
   StorageCacheCleanupDialog: cleanupDialog,
-  VCard: container, VChip: container, VTabs: { name: 'VTabs', props: ['modelValue'], emits: ['update:modelValue'], template: '<div><slot /></div>' },
+  VCard: container, VCardText: container, VChip: container, VTabs: { name: 'VTabs', props: ['modelValue'], emits: ['update:modelValue'], template: '<div><slot /></div>' },
   VTab: { props: ['value'], template: '<button @click="$parent.$emit(\'update:modelValue\', value)"><slot /></button>' },
   VTooltip: {
     props: ['disabled'], data: () => ({ open: false }),
@@ -89,11 +89,11 @@ afterEach(() =>
 
 describe('磁盘分类', () =>
 {
-  it('六类容量与比例一致，零容量和异常数据也不会产生无效宽度', () =>
+  it('各类容量与比例一致，零容量和异常数据也不会产生无效宽度', () =>
   {
     const segments = storageSegments(volume())
     expect(segments.map(item => [item.id, item.bytes, item.percent])).toEqual([
-      ['recordings', 200, 20], ['derived', 0, 0], ['clips', 150, 15], ['trash', 100, 10], ['other', 150, 15], ['free', 400, 40],
+      ['recordings', 200, 20], ['archives', 0, 0], ['derived', 0, 0], ['clips', 150, 15], ['trash', 100, 10], ['other', 150, 15], ['free', 400, 40],
     ])
     for (const input of [
       { ...volume(), totalBytes: 0 },
@@ -110,12 +110,12 @@ describe('磁盘分类', () =>
   {
     const wrapper = render(StorageBar, { volume: volume() })
     expect(wrapper.get('[role="meter"]').attributes('aria-valuenow')).toBe('60')
-    expect(wrapper.findAll('.storage-segment')).toHaveLength(6)
+    expect(wrapper.findAll('.storage-segment')).toHaveLength(7)
     expect(wrapper.find('[data-category="clips"]').attributes('style')).toContain('width: 15%')
     expect(wrapper.text()).toContain('录播空间')
     expect(wrapper.text()).not.toContain('个人切片')
     await wrapper.get('.storage-block').trigger('mouseenter')
-    for (const label of ['录播文件', '转码成品', '个人切片', '回收站', '其他占用']) { expect(wrapper.get('[role="tooltip"]').text()).toContain(label) }
+    for (const label of ['录播文件', '场次档案', '转码成品', '个人切片', '回收站', '其他占用']) { expect(wrapper.get('[role="tooltip"]').text()).toContain(label) }
   })
 
   it('转码成品独立计入容量，兼容缺少新字段的旧响应', () =>
@@ -286,6 +286,25 @@ describe('管理员磁盘明细', () =>
     await refresh.trigger('click')
     await flushPromises()
     expect(storageDetails).toHaveBeenLastCalledWith(true)
+  })
+
+  it('分列 MongoDB 分配与索引空间，统计不可用时仍显示文件占用', async () =>
+  {
+    const current = report()
+    current.archiveDatabase = [
+      {category: 'videos', shared: false, storageBytes: 2048, indexBytes: 1024},
+      {category: 'sessions', shared: true, unavailableReason: 'permission'},
+    ]
+    storageDetails.mockResolvedValue(current)
+    const wrapper = render(StorageView)
+    await flushPromises()
+    const database = wrapper.get('.archive-database')
+    expect(database.text()).toContain('档案专用集合')
+    expect(database.text()).toContain('共享集合')
+    expect(database.text()).toContain('缺少数据库统计权限')
+    expect(database.text()).toContain('2 KB')
+    expect(wrapper.get('[role="meter"]').attributes('aria-valuenow')).toBe('60')
+    expect(wrapper.text()).toContain('测试直播间')
   })
 
   it('用户和目录页复用明细表，目录页显示回收站', async () =>

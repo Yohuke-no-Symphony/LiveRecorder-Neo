@@ -50,6 +50,7 @@ public sealed partial class AgentConversationStore
             .FirstOrDefaultAsync(ct) ?? throw Missing();
         var permissions = new HashSet<string> { PermissionIds.AGENT_USE };
         var sessionIds = new HashSet<string>();
+        var rawArchiveIds = new HashSet<string>();
         var share = new AgentConversationShare
         {
             Id = shareId,
@@ -86,6 +87,9 @@ public sealed partial class AgentConversationStore
                 {
                     permissions.UnionWith(turn.ScopeTracked ? turn.RequiredPermissions : chat.RequiredPermissions);
                     sessionIds.UnionWith(turn.ScopeTracked ? turn.SourceSessionIds : chat.SourceSessionIds);
+                    rawArchiveIds.UnionWith(turn.ScopeTracked
+                        ? AgentDataTools.ArchiveDependencies(turn.RawArchiveSessionIds, turn.RequiredPermissions, turn.SourceSessionIds)
+                        : AgentDataTools.ArchiveDependencies(chat.RawArchiveSessionIds, chat.RequiredPermissions, chat.SourceSessionIds));
                 }
                 var turnIds = page.Select(t => t.Id).ToArray();
                 var artifacts = await Artifacts.Find(a => a.OwnerId == owner && a.ConversationId == id && turnIds.Contains(a.TurnId))
@@ -100,10 +104,10 @@ public sealed partial class AgentConversationStore
                 await SharedTurns.InsertManyAsync(rows, cancellationToken: ct);
             }
             share.RequiredPermissions = permissions.Where(p => p is PermissionIds.AGENT_USE or PermissionIds.VIEW_RECORDINGS or
-                PermissionIds.VIEW_LIVE_ARCHIVES or PermissionIds.VIEW_ANALYTICS or PermissionIds.VIEW_OPERATIONS_ANALYTICS or
-                PermissionIds.VIEW_ARCHIVE_SNAPSHOTS or PermissionIds.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE).ToArray();
+                PermissionIds.VIEW_LIVE_ARCHIVES or PermissionIds.VIEW_ANALYTICS or PermissionIds.VIEW_OPERATIONS_ANALYTICS).ToArray();
             share.SourceSessionIds = sessionIds.ToArray();
-            await data.RecheckSourcesAsync(owner, share.RequiredPermissions, share.SourceSessionIds, ct);
+            share.RawArchiveSessionIds = rawArchiveIds.ToArray();
+            await data.RecheckSourcesAsync(owner, share.RequiredPermissions, share.SourceSessionIds, ct, share.RawArchiveSessionIds);
             await Shares.InsertOneAsync(share, cancellationToken: ct);
         }
         catch
@@ -137,7 +141,7 @@ public sealed partial class AgentConversationStore
         {
             throw Missing();
         }
-        await data.RecheckSourcesAsync(share.OwnerId, share.RequiredPermissions, share.SourceSessionIds, ct);
+        await data.RecheckSourcesAsync(share.OwnerId, share.RequiredPermissions, share.SourceSessionIds, ct, share.RawArchiveSessionIds);
         var canJoin = await data.CanUseAgentAsync(viewer, share.RequiredPermissions, ct);
         if (!canJoin && (joining || !share.AllowUnprivilegedView))
         {

@@ -48,6 +48,6 @@ defineProps<{ report: OperationsAnalyticsReport; roomIdentity: (id: string) => O
 const emit = defineEmits<{ user: [uid: string]; stale: [] }>()
 const { t } = useI18n()
 const auth = useAuthStore()
-const canViewSnapshots = computed(() => auth.hasPermission(PERMISSIONS.viewArchiveSnapshots))
+const canViewSnapshots = computed(() => auth.hasPermission(PERMISSIONS.viewLiveArchives))
 const valueInsights = shallowRef<OperationsAnalyticsValueInsights | null>()
 </script>

@@ -32,6 +32,7 @@ public sealed class StorageUsageHttpTests
         await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(streamer);
         var sessionDirectory = Path.Combine(fixture.StoragePath, streamer.DirectoryName, "session");
         await WriteBytesAsync(Path.Combine(sessionDirectory, "source", "source.flv"), 11);
+        await WriteBytesAsync(Path.Combine(sessionDirectory, "弹幕", "事件.jsonl"), 7);
         await WriteBytesAsync(Path.Combine(sessionDirectory, "切片", owner.Id, "job", "v1", "output.mp4"), 13);
         var trash = new TrashEntry
         {
@@ -54,6 +55,7 @@ public sealed class StorageUsageHttpTests
         Assert.NotNull(summary);
         var recordings = Assert.Single(summary, item => item!["id"]!.GetValue<string>() == "recordings")!.AsObject();
         Assert.Equal(11L, Bytes(recordings, "recordingBytes"));
+        Assert.Equal(7L, Bytes(recordings, "archiveBytes"));
         Assert.Equal(13L, Bytes(recordings, "clipBytes"));
         Assert.Equal(17L, Bytes(recordings, "trashBytes"));
         Assert.Equal(0L, Bytes(recordings, "cacheBytes"));
@@ -61,7 +63,7 @@ public sealed class StorageUsageHttpTests
         Assert.True(Bytes(recordings, "freeBytes") >= 0);
         Assert.True(Bytes(recordings, "otherBytes") >= 0);
         Assert.Equal(Bytes(recordings, "totalBytes"),
-            Bytes(recordings, "recordingBytes") + Bytes(recordings, "clipBytes") + Bytes(recordings, "trashBytes")
+            Bytes(recordings, "recordingBytes") + Bytes(recordings, "archiveBytes") + Bytes(recordings, "clipBytes") + Bytes(recordings, "trashBytes")
             + Bytes(recordings, "otherBytes") + Bytes(recordings, "freeBytes"));
         var data = Assert.Single(summary, item => item!["id"]!.GetValue<string>() == "data")!.AsObject();
         Assert.Equal(19L, Bytes(data, "cacheBytes"));
@@ -83,12 +85,22 @@ public sealed class StorageUsageHttpTests
         Assert.Equal(11L, Bytes(room, "recordingBytes"));
         Assert.Equal(13L, Bytes(room, "clipBytes"));
         Assert.Equal(17L, Bytes(room, "trashBytes"));
-        Assert.Equal(41L, Bytes(room, "totalBytes"));
+        Assert.Equal(48L, Bytes(room, "totalBytes"));
         var user = Assert.Single(details["users"]!.AsArray(), item => item!["ownerId"]!.GetValue<string>() == owner.Id)!.AsObject();
         Assert.Equal(owner.DisplayName, user["name"]!.GetValue<string>());
         Assert.Equal(13L, Bytes(user, "clipBytes"));
         Assert.Equal(17L, Bytes(user, "trashBytes"));
         Assert.Equal(30L, Bytes(user, "totalBytes"));
+        var groups = details["archiveDatabase"]!.AsArray();
+        Assert.Equal(6, groups.Count);
+        foreach (var group in groups)
+        {
+            Assert.Null(group!["unavailableReason"]);
+            Assert.True(group["storageBytes"]!.GetValue<long>() >= 0);
+            Assert.True(group["indexBytes"]!.GetValue<long>() >= 0);
+        }
+        Assert.False(Assert.Single(groups, row => row!["category"]!.GetValue<string>() == "videos")!["shared"]!.GetValue<bool>());
+        Assert.True(Assert.Single(groups, row => row!["category"]!.GetValue<string>() == "sessions")!["shared"]!.GetValue<bool>());
         var allowedUserFields = new HashSet<string>
         {
             "id", "name", "path", "ownerId", "recordingBytes", "clipBytes", "trashBytes", "otherBytes", "totalBytes"
@@ -106,7 +118,7 @@ public sealed class StorageUsageHttpTests
         var refreshed = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>("/api/storage/details?refresh=true");
         var refreshedRoom = Assert.Single(refreshed!["rooms"]!.AsArray(), item => item!["roomId"]!.GetValue<long>() == streamer.RoomId)!.AsObject();
         Assert.Equal(23L, Bytes(refreshedRoom, "recordingBytes"));
-        Assert.Equal(53L, Bytes(refreshedRoom, "totalBytes"));
+        Assert.Equal(60L, Bytes(refreshedRoom, "totalBytes"));
         var refreshedSummary = await member.Client.GetFromJsonAsync<JsonArray>("/api/storage");
         var refreshedRecordings = Assert.Single(refreshedSummary!, item => item!["id"]!.GetValue<string>() == "recordings")!.AsObject();
         Assert.Equal(23L, Bytes(refreshedRecordings, "recordingBytes"));

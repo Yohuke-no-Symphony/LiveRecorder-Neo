@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using MongoDB.Driver;
 using Xunit;
 using Yohuke.LiveRecorder.Application;
@@ -403,6 +404,76 @@ public sealed class SessionTrashTests
         Assert.Empty(restored.EventSources);
         Assert.False(File.Exists(events));
         Assert.True(File.Exists(Path.Combine(fixture.Root, session.DirectoryPath, segments[0].RelativePath)));
+    }
+
+    /// <summary>回收中的档案仍保护共享事件，录播恢复独立于档案恢复。</summary>
+    [Fact]
+    public async Task RecycledArchiveProtectsSharedSourceAndRestoresIndependentlyOfMedia()
+    {
+        await using var fixture = await JobTestContext.CreateAsync();
+        var (session, segments) = await fixture.SeedSessionAsync();
+        var events = await WriteEventArchiveAsync(fixture, session);
+        var projection = await ProjectAsync(fixture, session, segments, "shared-data");
+        var purge = new SessionArchivePurgeService(fixture.Mongo, fixture.Paths);
+        var archives = new SessionArchiveTrashService(fixture.Mongo, fixture.Paths, fixture.Settings, purge);
+        var media = new SessionTrashService(fixture.Mongo, fixture.Settings, fixture.Paths);
+        var entries = fixture.Mongo.Collection<TrashEntry>("trash");
+
+        await archives.TrashAsync(projection.Id, "admin");
+        await media.TrashAsync(projection.Id, "admin");
+        var archived = await entries.Find(row => row.SessionId == projection.Id && row.Kind == SessionArchiveTrashService.KIND).SingleAsync();
+        var recording = await EntryAsync(fixture, projection.Id);
+        Assert.NotEqual(archived.Id, recording.Id);
+        Assert.True(archived.Bytes > 0);
+        await purge.PurgeAsync(session.Id);
+        Assert.True(File.Exists(events));
+        await media.RestoreAsync(recording);
+        Assert.Equal(SessionArchiveState.InTrash, (await SessionAsync(fixture, projection.Id)).ArchiveState);
+        await archives.RestoreAsync(archived);
+        Assert.Equal(projection.ArchiveState, (await SessionAsync(fixture, projection.Id)).ArchiveState);
+
+        await archives.TrashAsync(projection.Id, "admin");
+        await archives.PurgeAsync(archived);
+        await archives.MaintainAsync(CancellationToken.None);
+        Assert.True(File.Exists(events));
+        var remaining = await entries.Find(row => row.SessionId == projection.Id && row.Kind == SessionArchiveTrashService.KIND).SingleAsync();
+        await archives.PurgeAsync(remaining);
+        Assert.False(File.Exists(events));
+        var after = await SessionAsync(fixture, projection.Id);
+        Assert.Equal(SessionArchiveState.Purged, after.ArchiveState);
+        Assert.Equal(SessionMediaState.Available, after.MediaState);
+    }
+
+    /// <summary>重启后从待处理日志补齐回收状态，再按当前设置释放过期档案。</summary>
+    [Fact]
+    public async Task ArchiveTrashResumesIntentAndUsesCurrentRetentionPolicy()
+    {
+        await using var fixture = await JobTestContext.CreateAsync();
+        var (source, segments) = await fixture.SeedSessionAsync();
+        var session = await ProjectAsync(fixture, source, segments, "interrupted-archive");
+        var service = new SessionArchiveTrashService(fixture.Mongo, fixture.Paths, fixture.Settings,
+            new SessionArchivePurgeService(fixture.Mongo, fixture.Paths));
+        fixture.Settings.Settings.TrashRetentionDays = 0;
+        await service.TrashAsync(session.Id, "admin");
+        var entries = fixture.Mongo.Collection<TrashEntry>("trash");
+        var entry = await entries.Find(row => row.SessionId == session.Id).SingleAsync();
+        var path = Path.Combine(fixture.Root, ".work", "archive-trash", session.Id + ".json");
+        var journal = JsonNode.Parse(await File.ReadAllTextAsync(path))!;
+        journal["entry"]!["createdAtUtc"] = DateTime.UtcNow.AddDays(-5);
+        journal["entry"]!["state"] = "Pending";
+        await File.WriteAllTextAsync(path, journal.ToJsonString());
+        await entries.DeleteOneAsync(row => row.Id == entry.Id);
+        await fixture.Mongo.Collection<BroadcastSession>("sessions").UpdateOneAsync(row => row.Id == session.Id,
+            Builders<BroadcastSession>.Update.Set(row => row.ArchiveState, session.ArchiveState));
+
+        await service.MaintainAsync();
+        Assert.Equal(SessionArchiveState.InTrash, (await SessionAsync(fixture, session.Id)).ArchiveState);
+        Assert.Null((await entries.Find(row => row.Id == entry.Id).SingleAsync()).PurgeAtUtc);
+        fixture.Settings.Settings.TrashRetentionDays = 1;
+        await service.MaintainAsync();
+        Assert.False(File.Exists(path));
+        Assert.False(await entries.Find(row => row.Id == entry.Id).AnyAsync());
+        Assert.Equal(SessionArchiveState.Purged, (await SessionAsync(fixture, session.Id)).ArchiveState);
     }
 
     /// <summary>正式目录重建不会导入回收站和未发布的工作目录。</summary>

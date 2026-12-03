@@ -14,14 +14,14 @@
         <div class="guard-room-heading">
           <OperationsRoomBadge :room="roomIdentity(room.roomId)"/>
           <span class="text-body-2">{{ t('operationsAnalytics.guards.status.' + room.status) }}</span>
-          <span class="text-body-2">{{ t('operationsAnalytics.guards.coveredUsers', { count: formatNumber(room.coveredUsers) }) }}</span>
+          <span v-if="room.status !== 'Purged'" class="text-body-2">{{ t('operationsAnalytics.guards.coveredUsers', { count: formatNumber(room.coveredUsers) }) }}</span>
           <span class="text-caption text-medium-emphasis">
             {{ t('operationsAnalytics.guards.observedAt') }} {{ time(room.observedAtUtc) }}
           </span>
         </div>
         <OperationsDataTable v-if="room.groups.length" :label="roomIdentity(room.roomId).name + ' · ' + t('operationsAnalytics.guards.title')"
                              :headers="headers" :rows="rows(room)"/>
-        <p v-else class="text-body-2 text-medium-emphasis">{{ t('operationsAnalytics.guards.noObservation') }}</p>
+        <p v-else-if="room.status !== 'Purged'" class="text-body-2 text-medium-emphasis">{{ t('operationsAnalytics.guards.noObservation') }}</p>
       </div>
       <p v-if="page && !page.items.length && !loading && !error" class="text-body-2 text-medium-emphasis">
         {{ t('operationsAnalytics.guards.noObservation') }}

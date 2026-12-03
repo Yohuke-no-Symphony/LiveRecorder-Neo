@@ -9,6 +9,7 @@ public sealed class PlatformCollectionJob : Entity
     public TaskProvenance? Provenance { get; init; }
     public string StreamerUid { get; set; } = "";
     public string Kind { get; set; } = "";
+    public bool ArchiveDataPurged { get; set; }
     public string State { get; set; } = "Queued";
     public bool IsActive { get; set; } = true;
     public string? Bvid { get; set; }

@@ -12,10 +12,7 @@ public static class OperationsMedalEndpoints
     public static IEndpointRouteBuilder MapOperationsMedalEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var api = endpoints.MapGroup("/api/operations-analytics/reports/{id}/medals")
-            .RequireAuthorization(UserPermissionNames.VIEW_OPERATIONS_ANALYTICS, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS)
-            .RequireAuthorization(policy => policy.RequireAssertion(context =>
-                UserPermissionNames.IsGranted(context.User, UserPermissionNames.VIEW_RECORDINGS) ||
-                UserPermissionNames.IsGranted(context.User, UserPermissionNames.VIEW_LIVE_ARCHIVES)))
+            .RequireAuthorization(UserPermissionNames.VIEW_OPERATIONS_ANALYTICS, UserPermissionNames.VIEW_LIVE_ARCHIVES)
             .AddEndpointFilter(OperationsAnalyticsEndpoints.RequireArchiveForCurrentScope);
         api.AddEndpointFilter(async (invocation, next) =>
         {

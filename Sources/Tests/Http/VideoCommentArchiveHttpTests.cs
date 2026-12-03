@@ -114,7 +114,7 @@ public sealed class VideoCommentArchiveHttpTests
         var job = Job(streamer.Id, false);
         var permissionUrl = $"/api/admin/users/{reader.Id}/permissions";
         using var grant = await fixture.Admin.SendAsync(HttpMethod.Put, permissionUrl,
-            new[] { PermissionIds.VIEW_ARCHIVE_SNAPSHOTS, PermissionIds.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE });
+            new[] { PermissionIds.VIEW_LIVE_ARCHIVES });
         grant.EnsureSuccessStatusCode();
         using var browser = fixture.NewBrowser();
         await browser.LoginAsync(reader.Email, HttpServerFixture.USER_PASSWORD);
@@ -137,7 +137,7 @@ public sealed class VideoCommentArchiveHttpTests
         await threads.UpdateOneAsync(row => row.Id == oldFloor.Id, Builders<PlatformCommentThread>.Update
             .Set(row => row.LastCheckedAtUtc, DateTime.UtcNow).Set(row => row.ScannedReplyCount, 3));
         Assert.Equal("Complete", (await browser.Client.GetFromJsonAsync<ArchiveVideoCommentPage>(url))!.Coverage);
-        using var revoke = await fixture.Admin.SendAsync(HttpMethod.Put, permissionUrl, new[] { PermissionIds.VIEW_ARCHIVE_SNAPSHOTS });
+        using var revoke = await fixture.Admin.SendAsync(HttpMethod.Put, permissionUrl, Array.Empty<string>());
         revoke.EnsureSuccessStatusCode();
         using var direct = await browser.Client.GetAsync(url + "?rootRpid=11");
         Assert.Equal(HttpStatusCode.Forbidden, direct.StatusCode);

@@ -1,4 +1,5 @@
-import {download, query, remove, request} from './APIBase'
+import {download, post, query, remove, request} from './APIBase'
+import type {SessionTrashResult} from '@/models/sessionLibrary'
 import {getServerUrl} from './ServerURL'
 import type {EventKind, EventPage} from '@/models/media'
 import type {ArchiveStreamer, LiveArchiveFilters, LiveArchiveSession} from '@/models/liveArchive'
@@ -23,5 +24,6 @@ export const LiveArchiveAPI = {
   timeline: (id: string, bucketCount: number, signal?: AbortSignal) =>
     request<SessionTimeline>(`${sessionPath(id)}/timeline${query({bucketCount})}`, {signal}),
   download: (id: string, signal?: AbortSignal) => download(`${sessionPath(id)}/events/download`, 'danmu.txt', {signal}),
-  purge: (id: string) => remove(`${sessionPath(id)}`),
+  trashSessions: (sessionIds: string[]) => post<SessionTrashResult[]>('live-archives/trash', {sessionIds}),
+  trash: (id: string) => remove(`${sessionPath(id)}`),
 }

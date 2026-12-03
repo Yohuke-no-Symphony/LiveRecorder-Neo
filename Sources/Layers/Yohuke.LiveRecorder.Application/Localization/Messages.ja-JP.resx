@@ -191,6 +191,8 @@
   <data name="LIBRARY_DELETE_COUNT_INVALID" xml:space="preserve"><value>録画を1件から200件選択してください。</value></data>
   <data name="LIBRARY_CLIP_TRASH_COUNT_INVALID" xml:space="preserve"><value>クリップを1件から200件選択してください。</value></data>
   <data name="LIBRARY_DELETE_RECORDING_ACTIVE" xml:space="preserve"><value>録画中です。録画が終了してから削除してください。</value></data>
+  <data name="ARCHIVE_CLEANUP_PREVIEW_CHANGED" xml:space="preserve"><value>削除対象の件数が変わりました。もう一度プレビューして確認してください。</value></data>
+  <data name="ARCHIVE_CLEANUP_COLLECTION_ACTIVE" xml:space="preserve"><value>この配信者の投稿データを収集中です。今回の収集が完了してから再度お試しください。</value></data>
   <data name="LIBRARY_DELETE_JOB_ACTIVE" xml:space="preserve"><value>この録画のメディアタスクが実行中です。完了するまでお待ちください。</value></data>
   <data name="LIBRARY_DELETE_FILES_FAILED" xml:space="preserve"><value>録画ファイルをゴミ箱に移動できません。しばらくしてから再試行してください。</value></data>
   <data name="LIBRARY_PURGE_COUNT_INVALID" xml:space="preserve"><value>ゴミ箱の項目を1件から200件選択してください。</value></data>

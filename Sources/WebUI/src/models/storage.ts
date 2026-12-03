@@ -5,6 +5,7 @@ export interface StorageUsageRow
   id: string
   name: string
   path: string
+  archiveBytes?: number
   recordingBytes: number
   derivedBytes?: number
   clipBytes: number
@@ -31,10 +32,21 @@ export interface StorageDirectoryUsage extends StorageUsageRow
   kind: StorageDirectoryKind
 }
 
+export interface ArchiveDatabaseUsage
+{
+  category: 'followers' | 'videos' | 'medals' | 'guards' | 'sessions' | 'collectionJobs'
+  shared: boolean
+  storageBytes?: number | null
+  indexBytes?: number | null
+  unavailableReason?: 'permission' | 'statistics' | 'connection' | null
+}
+
 export interface StorageUsageReport
 {
   scannedAtUtc: string
   isPartial?: boolean
+  roomMetadataUnavailable?: boolean
+  archiveDatabase?: ArchiveDatabaseUsage[]
   volumes: StorageVolume[]
   rooms: StorageRoomUsage[]
   users: StorageUserUsage[]

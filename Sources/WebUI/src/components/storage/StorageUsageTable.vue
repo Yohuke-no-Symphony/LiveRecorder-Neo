@@ -55,7 +55,7 @@ const sortBy = ref<readonly { key: string; order?: 'asc' | 'desc' | boolean }[]>
 type TableRow = StorageUsageRow | {id: string; placeholder: true}
 const placeholderRows: TableRow[] = [1, 2, 3].map(index => ({id: `loading-${index}`, placeholder: true}))
 const tableRows = computed<TableRow[]>(() => props.loading ? placeholderRows : props.rows)
-const byteColumns = ['recordingBytes', 'derivedBytes', 'clipBytes', 'trashBytes', 'otherBytes', 'totalBytes'] as const
+const byteColumns = ['recordingBytes', 'archiveBytes', 'derivedBytes', 'clipBytes', 'trashBytes', 'otherBytes', 'totalBytes'] as const
 const headers = computed(() => [
   {
     key: 'name',

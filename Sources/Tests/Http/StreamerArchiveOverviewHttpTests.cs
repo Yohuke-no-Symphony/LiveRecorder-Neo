@@ -40,14 +40,14 @@ public sealed class StreamerArchiveOverviewHttpTests
             Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         }
 
-        await GrantAsync(PermissionIds.VIEW_ARCHIVE_SNAPSHOTS);
+        await GrantAsync(PermissionIds.VIEW_LIVE_ARCHIVES);
         using (var limited = await browser.Client.GetAsync(endpoint + "?timeZone=Asia%2FShanghai"))
         {
             limited.EnsureSuccessStatusCode();
             Assert.True(limited.Headers.CacheControl!.NoStore);
             Assert.False(limited.Headers.CacheControl.Public);
             var payload = (await limited.Content.ReadFromJsonAsync<JsonObject>())!;
-            Assert.False(payload.ContainsKey("live"));
+            Assert.True(payload.ContainsKey("live"));
             Assert.Equal(7, payload["days"]!.GetValue<int>());
             var platform = payload["platform"]!;
             Assert.Null(platform["followers"]);
@@ -60,7 +60,7 @@ public sealed class StreamerArchiveOverviewHttpTests
 
         await GrantAsync(PermissionIds.VIEW_LIVE_ARCHIVES);
         var live = (await browser.Client.GetFromJsonAsync<JsonObject>(endpoint + "?days=30&timeZone=UTC"))!;
-        Assert.False(live.ContainsKey("platform"));
+        Assert.True(live.ContainsKey("platform"));
         Assert.Equal(0, live["live"]!["sessionCount"]!.GetValue<long>());
         Assert.Equal(30, live["live"]!["daily"]!.AsArray().Count);
         var fullWindow = (await browser.Client.GetFromJsonAsync<StreamerArchiveOverview>(endpoint + "?days=90&timeZone=UTC"))!;

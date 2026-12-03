@@ -100,7 +100,7 @@
               </template>
               <template #download>
                 <SessionDownloadMenu :session-id="id" :video="auth.canDownloadRecordings"
-                                     :events="auth.canDownloadLiveArchives && detail.session.hasDanmu" @video="downloadOpen = true"/>
+                                     :events="auth.canViewLiveArchives && detail.session.hasDanmu" @video="downloadOpen = true"/>
               </template>
               <template #clip>
                 <v-tooltip :text="t('views.session.createClip')" location="top">

@@ -199,7 +199,7 @@ public sealed class PlatformArchiveHttpTests
 
         var reader = await fixture.CreateUserAsync("platform-archive-reader@example.test");
         using var grant = await fixture.Admin.SendAsync(HttpMethod.Put, $"/api/admin/users/{reader.Id}/permissions",
-            new[] { PermissionIds.AGENT_USE, PermissionIds.VIEW_ARCHIVE_SNAPSHOTS });
+            new[] { PermissionIds.AGENT_USE, PermissionIds.VIEW_LIVE_ARCHIVES });
         grant.EnsureSuccessStatusCode();
         using var browser = fixture.NewBrowser();
         await browser.LoginAsync(reader.Email, HttpServerFixture.USER_PASSWORD);
@@ -209,8 +209,8 @@ public sealed class PlatformArchiveHttpTests
             path + $"/compare?kind=followers&beforeId={before.Id}&afterId={after.Id}");
         Assert.Equal(-25, compare!.Delta["followers"]);
         var audienceUrl = path + $"/{guard.Id}/audience?kind=guards";
-        using var denied = await browser.Client.GetAsync(audienceUrl);
-        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var allowed = await browser.Client.GetAsync(audienceUrl);
+        allowed.EnsureSuccessStatusCode();
         using var deniedManage = await browser.Client.GetAsync($"/api/archives/streamers/{streamer.Id}/collection");
         Assert.Equal(HttpStatusCode.Forbidden, deniedManage.StatusCode);
 
@@ -220,9 +220,8 @@ public sealed class PlatformArchiveHttpTests
         Assert.Equal(after.Id, aiResult["data"]!["items"]![0]!["id"]!.GetValue<string>());
         args["kind"] = "guards";
         args["snapshotId"] = guard.Id;
-        var forbidden = await Assert.ThrowsAsync<InfrastructureException>(() =>
-            tools.ReadAsync(reader.Id, "read_archive_snapshots", args, DateTime.UtcNow, default));
-        Assert.Equal(403, forbidden.StatusCode);
+        var roster = await tools.ReadAsync(reader.Id, "read_archive_snapshots", args, DateTime.UtcNow, default);
+        Assert.Contains("9007199254740993", roster.ToJsonString());
 
         var audience = await fixture.Admin.Client.GetFromJsonAsync<PlatformArchivePage<PlatformArchiveAudience>>(audienceUrl);
         Assert.Equal(new PlatformArchiveAudience("9007199254740993", 3, 0, UserName: "归档昵称",

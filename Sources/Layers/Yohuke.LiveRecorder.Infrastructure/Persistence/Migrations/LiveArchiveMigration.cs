@@ -21,8 +21,6 @@ internal sealed class LiveArchiveMigration(ISettingsStore settingsStore, EventAr
     private static readonly FilterDefinitionBuilder<BsonDocument> UserFilter = Builders<BsonDocument>.Filter;
     private static readonly FilterDefinition<BsonDocument> ExistingView = UserFilter.Ne("Role", "Admin") &
         UserFilter.Eq("Permissions", PermissionIds.VIEW_RECORDINGS);
-    private static readonly FilterDefinition<BsonDocument> ExistingDownload = ExistingView &
-        UserFilter.Eq("Permissions", PermissionIds.DOWNLOAD_RECORDINGS);
 
     public async Task PrepareAsync(MigrationContext context, CancellationToken ct)
     {
@@ -40,10 +38,6 @@ internal sealed class LiveArchiveMigration(ISettingsStore settingsStore, EventAr
     {
         var users = context.Database.GetCollection<BsonDocument>("users");
         var update = Builders<BsonDocument>.Update;
-        await users.UpdateManyAsync(ExistingDownload & (UserFilter.Ne("Permissions", PermissionIds.VIEW_LIVE_ARCHIVES) |
-            UserFilter.Ne("Permissions", PermissionIds.DOWNLOAD_LIVE_ARCHIVES)), update
-            .AddToSetEach("Permissions", new[] { PermissionIds.VIEW_LIVE_ARCHIVES, PermissionIds.DOWNLOAD_LIVE_ARCHIVES })
-            .Inc("SessionVersion", 1L), cancellationToken: ct);
         await users.UpdateManyAsync(ExistingView & UserFilter.Ne("Permissions", PermissionIds.VIEW_LIVE_ARCHIVES),
             update.AddToSet("Permissions", PermissionIds.VIEW_LIVE_ARCHIVES).Inc("SessionVersion", 1L),
             cancellationToken: ct);
@@ -58,7 +52,7 @@ internal sealed class LiveArchiveMigration(ISettingsStore settingsStore, EventAr
         {
             var filter = Builders<BroadcastSession>.Filter.Ne(x => x.EndedAtUtc, null) &
                 Builders<BroadcastSession>.Filter.Nin(x => x.ArchiveState,
-                    [SessionArchiveState.Available, SessionArchiveState.NotCaptured, SessionArchiveState.Purged, SessionArchiveState.Missing]);
+                    [SessionArchiveState.Available, SessionArchiveState.NotCaptured, SessionArchiveState.Purged, SessionArchiveState.Missing, SessionArchiveState.InTrash]);
             if (context.Checkpoint is { } checkpoint)
             {
                 filter &= Builders<BroadcastSession>.Filter.Gt(x => x.Id, checkpoint);
@@ -136,8 +130,7 @@ internal sealed class LiveArchiveMigration(ISettingsStore settingsStore, EventAr
     public async Task VerifyAsync(MigrationContext context, CancellationToken ct)
     {
         var users = context.Database.GetCollection<BsonDocument>("users");
-        if (await users.Find((ExistingView & UserFilter.Ne("Permissions", PermissionIds.VIEW_LIVE_ARCHIVES)) |
-            (ExistingDownload & UserFilter.Ne("Permissions", PermissionIds.DOWNLOAD_LIVE_ARCHIVES))).AnyAsync(ct))
+        if (await users.Find(ExistingView & UserFilter.Ne("Permissions", PermissionIds.VIEW_LIVE_ARCHIVES)).AnyAsync(ct))
         {
             throw new InvalidDataException("Archive permissions are missing from existing accounts.");
         }
@@ -201,12 +194,7 @@ internal sealed class LiveArchiveMigration(ISettingsStore settingsStore, EventAr
         var permissions = settings.DefaultUserPermissions;
         if (permissions.Contains(PermissionIds.VIEW_RECORDINGS))
         {
-            var updated = permissions.Append(PermissionIds.VIEW_LIVE_ARCHIVES);
-            if (permissions.Contains(PermissionIds.DOWNLOAD_RECORDINGS))
-            {
-                updated = updated.Append(PermissionIds.DOWNLOAD_LIVE_ARCHIVES);
-            }
-            settings.DefaultUserPermissions = new(updated);
+            settings.DefaultUserPermissions = new(permissions.Append(PermissionIds.VIEW_LIVE_ARCHIVES));
         }
         return settings;
     }

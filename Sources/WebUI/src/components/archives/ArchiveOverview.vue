@@ -32,7 +32,6 @@ const props = defineProps<{streamerId: string}>()
 const {t} = useI18n()
 const auth = useAuthStore()
 const liveAllowed = computed(() => auth.hasPermission(PERMISSIONS.viewLiveArchives))
-const platformAllowed = computed(() => auth.hasPermission(PERMISSIONS.viewArchiveSnapshots))
 const periods = [7, 30, 90] as const
 const days = ref<ArchiveOverviewDays>(7)
 const overview = shallowRef<ArchiveOverview>()
@@ -42,7 +41,7 @@ let controller: AbortController | undefined
 
 const cards = computed(() => {
   const live = liveAllowed.value && overview.value?.live
-  const platform = platformAllowed.value && overview.value?.platform
+  const platform = liveAllowed.value && overview.value?.platform
   const liveCards = live ? [
     {key: 'sessions', value: live.sessionCount, bars: true, points: live.daily.map(d => ({date: d.date, value: d.sessionCount}))},
     {key: 'duration', value: live.durationMs, bars: true, duration: true, points: live.daily.map(d => ({date: d.date, value: d.durationMs}))},
@@ -70,7 +69,7 @@ async function load(): Promise<void> {
   controller?.abort()
   overview.value = undefined
   error.value = ''
-  loading.value = liveAllowed.value || platformAllowed.value
+  loading.value = liveAllowed.value
   if (!loading.value) { return }
   controller = new AbortController()
   const {signal} = controller
@@ -84,7 +83,7 @@ async function load(): Promise<void> {
     if (!signal.aborted) { loading.value = false }
   }
 }
-watch([() => props.streamerId, days, liveAllowed, platformAllowed, () => auth.user?.id], load, {immediate: true})
+watch([() => props.streamerId, days, liveAllowed, () => auth.user?.id], load, {immediate: true})
 onScopeDispose(() => controller?.abort())
 </script>
 

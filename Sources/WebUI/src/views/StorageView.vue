@@ -27,6 +27,8 @@
         </div>
       </v-card>
     </div>
+    <StorageArchiveDatabase v-if="report?.archiveDatabase?.length" :groups="report.archiveDatabase" class="mb-4"/>
+    <v-alert v-if="report?.roomMetadataUnavailable" type="warning" class="mb-4">{{ t('views.storage.metadataUnavailable') }}</v-alert>
     <v-tabs v-model="tab" color="primary" class="mb-5">
       <v-tab value="rooms">{{ t('views.storage.rooms') }}</v-tab>
       <v-tab value="users">{{ t('views.storage.users') }}</v-tab>
@@ -54,6 +56,7 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import StorageBar from '@/components/common/StorageBar.vue'
+import StorageArchiveDatabase from '@/components/storage/StorageArchiveDatabase.vue'
 import StorageUsageTable from '@/components/storage/StorageUsageTable.vue'
 import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import StorageCacheCleanupDialog from '@/components/storage/StorageCacheCleanupDialog.vue'

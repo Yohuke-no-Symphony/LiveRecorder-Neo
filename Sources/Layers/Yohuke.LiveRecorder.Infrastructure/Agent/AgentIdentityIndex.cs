@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Library;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Agent;
@@ -184,7 +185,7 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
         var sessionIds = rows.Where(r => r.Kind == "user").Select(r => r.SourceId).Distinct().ToArray();
         var streamerIds = rows.Where(r => r.Kind == "room").Select(r => r.SourceId).Distinct().ToArray();
         var sessions = context.Collection<BroadcastSession>("sessions");
-        var visible = Builders<BroadcastSession>.Filter.Where(s => !s.IsHidden && !s.IsTrashed && s.ProjectionReady);
+        var visible = SessionArchiveService.Visible;
         var active = new Dictionary<string, string>(StringComparer.Ordinal);
         if (sessionIds.Length > 0)
         {

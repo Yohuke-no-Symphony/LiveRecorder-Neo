@@ -9,5 +9,7 @@ public sealed record StorageUsageReport
     public IReadOnlyList<StorageRoomUsage> Rooms { get; init; } = [];
     public IReadOnlyList<StorageUserUsage> Users { get; init; } = [];
     public IReadOnlyList<StorageDirectoryUsage> Directories { get; init; } = [];
+    public bool RoomMetadataUnavailable { get; init; }
+    public IReadOnlyList<ArchiveDatabaseUsage> ArchiveDatabase { get; init; } = [];
     internal IReadOnlyDictionary<string, long> DerivedBytesByAssetId { get; init; } = new Dictionary<string, long>();
 }

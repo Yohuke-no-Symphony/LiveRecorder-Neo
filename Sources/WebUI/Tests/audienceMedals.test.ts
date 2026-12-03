@@ -60,7 +60,7 @@ beforeEach(() =>
   i18n.global.locale.value = 'zh-CN'
   setActivePinia(createPinia())
   useAuthStore().user = { id: 'operator', email: '', displayName: '', role: 'User', status: 'Active', permissions: [
-    PERMISSIONS.viewArchiveSnapshots, PERMISSIONS.manageArchiveCollection,
+    PERMISSIONS.viewLiveArchives, PERMISSIONS.manageArchiveCollection,
   ] }
 })
 afterEach(() => vi.restoreAllMocks())

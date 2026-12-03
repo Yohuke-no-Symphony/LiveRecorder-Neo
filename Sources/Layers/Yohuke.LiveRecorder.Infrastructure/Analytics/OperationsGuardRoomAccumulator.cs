@@ -24,7 +24,7 @@ internal sealed class OperationsGuardRoomAccumulator(string roomId, OperationsGu
 
     internal OperationsGuardRoom Build() => new(roomId, snapshot?.SnapshotId, snapshot?.ObservedAtUtc, status,
         groups.Skip(1).Sum(group => group.InteractionUsers),
-        groups.Skip(1).Append(groups[0]).Select(group => group with
+        status == "Purged" ? [] : groups.Skip(1).Append(groups[0]).Select(group => group with
         {
             PayingRate = group.InteractionUsers > 0 ? (decimal)group.PayingUsers / group.InteractionUsers : null
         }).ToArray());

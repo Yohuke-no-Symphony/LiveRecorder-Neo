@@ -61,7 +61,7 @@ public static class OperationsAnalyticsEndpoints
         report.MapGet("/guards", async (string id, int? page, bool? snapshot, HttpContext http,
             OperationsAnalyticsReportService reports, CancellationToken ct) =>
             Results.Ok(await reports.GuardsAsync(id, UserId(http), page ?? 1, ct, snapshot ?? false)))
-            .RequireAuthorization(UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS);
+            .RequireAuthorization(UserPermissionNames.VIEW_LIVE_ARCHIVES);
         report.MapGet("/users", async (string id, string? rankBy, int? page, int? maxRank, decimal? minRevenue,
             decimal? minRevenueShare, long? minInteractions, string? roomId, bool? snapshot, HttpContext http,
             OperationsAnalyticsRankingService rankings, CancellationToken ct) =>
@@ -79,8 +79,7 @@ public static class OperationsAnalyticsEndpoints
             OperationsAnalyticsReportService reports, CancellationToken ct) =>
         {
             var user = await reports.LookupAsync(id, UserId(http), lookup.Uid, ct, snapshot ?? false);
-            if (user is not null && (!UserPermissionNames.IsGranted(http.User, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOTS) ||
-                !UserPermissionNames.IsGranted(http.User, UserPermissionNames.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE)))
+            if (user is not null && !UserPermissionNames.IsGranted(http.User, UserPermissionNames.VIEW_LIVE_ARCHIVES))
             {
                 user = user with { GuardMemberships = [] };
             }

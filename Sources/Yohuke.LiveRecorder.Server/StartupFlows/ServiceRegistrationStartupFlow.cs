@@ -64,6 +64,7 @@ internal sealed class ServiceRegistrationStartupFlow : IBuilderStartupFlow
         builder.Services.AddSingleton<CacheCleanupService>();
         builder.Services.AddSingleton<SessionTrashService>();
         builder.Services.AddSingleton<SessionArchivePurgeService>();
+        builder.Services.AddSingleton<SessionArchiveTrashService>();
         builder.Services.AddSingleton<SessionSegmentTrashService>();
         builder.Services.AddOptions<ContinuousPlaybackOptions>()
             .Bind(builder.Configuration.GetSection("ContinuousPlayback"))

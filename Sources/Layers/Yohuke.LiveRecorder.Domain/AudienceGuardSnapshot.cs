@@ -8,6 +8,8 @@ public sealed class AudienceGuardSnapshot : Entity
     public TaskProvenance? Provenance { get; init; }
     public long RoomId { get; set; }
     public string StreamerUid { get; set; } = "";
+    public bool ArchiveCleanupPending { get; set; }
+    public bool ArchiveDataPurged { get; set; }
     public string State { get; set; } = "Queued";
     public DateTime ObservedAtUtc { get; set; }
     public DateTime? CollectionStartedAtUtc { get; set; }

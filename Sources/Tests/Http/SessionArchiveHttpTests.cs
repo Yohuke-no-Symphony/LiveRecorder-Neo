@@ -1,10 +1,14 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using Xunit;
+using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Agent;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Files;
 using Yohuke.LiveRecorder.Infrastructure.Storage;
@@ -174,7 +178,7 @@ public sealed class SessionArchiveHttpTests
         }
         using (var exported = await browser.Client.GetAsync(archivePath + "/analytics/export"))
         {
-            Assert.Equal(HttpStatusCode.Forbidden, exported.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, exported.StatusCode);
         }
         using (var list = await browser.Client.GetAsync("/api/operations-analytics/reports"))
         {
@@ -187,19 +191,19 @@ public sealed class SessionArchiveHttpTests
             Assert.Equal(HttpStatusCode.Accepted, generate.StatusCode);
         }
 
-        await GrantAsync(PermissionIds.VIEW_ARCHIVE_SNAPSHOTS);
+        await GrantAsync(PermissionIds.VIEW_LIVE_ARCHIVES);
         using (var streamers = await browser.Client.GetAsync(ARCHIVES + "/streamers"))
         {
             Assert.Equal(HttpStatusCode.OK, streamers.StatusCode);
         }
         using (var events = await browser.Client.GetAsync(archivePath + "/events"))
         {
-            Assert.Equal(HttpStatusCode.Forbidden, events.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, events.StatusCode);
         }
     }
 
     [MongoHttpFact]
-    public async Task PurgingArchiveBlocksOldConditionalEventReadsWhileVideoStillDownloads()
+    public async Task TrashingArchiveBlocksConditionalEventsAndRestoresWithoutChangingVideo()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
         await fixture.InstallAsync();
@@ -233,6 +237,161 @@ public sealed class SessionArchiveHttpTests
         Assert.Equal(HttpStatusCode.NotFound, events.StatusCode);
         using var media = await fixture.Admin.Client.GetAsync($"{recording}/segments/{segment.Id}/download");
         Assert.Equal(HttpStatusCode.OK, media.StatusCode);
+
+        var file = Path.Combine(fixture.StoragePath, session.DirectoryPath, "弹幕", "事件.jsonl");
+        Assert.True(File.Exists(file));
+        var archived = Assert.Single((await fixture.Admin.Client.GetFromJsonAsync<List<TrashEntry>>("/api/admin/trash"))!,
+            row => row.Kind == SessionArchiveTrashService.KIND);
+        Assert.Equal(session.Id, archived.SessionId);
+        using var restore = await fixture.Admin.SendAsync(HttpMethod.Post, $"/api/admin/trash/{archived.Id}/restore");
+        restore.EnsureSuccessStatusCode();
+        using var restored = await fixture.Admin.Client.GetAsync(archive + "/events");
+        restored.EnsureSuccessStatusCode();
+
+        var dataOnly = await SeedAsync(fixture, streamer, SessionMediaState.None, SessionArchiveState.Missing);
+        var active = await SeedAsync(fixture, streamer, SessionMediaState.None, SessionArchiveState.Available);
+        await fixture.Context.Collection<BroadcastSession>("sessions").UpdateOneAsync(s => s.Id == active.Id,
+            Builders<BroadcastSession>.Update.Set(s => s.EndedAtUtc, null).Set(s => s.State, "Recording"));
+        using var batch = await fixture.Admin.SendAsync(HttpMethod.Post, ARCHIVES + "/trash",
+            new { SessionIds = new[] { session.Id, dataOnly.Id, active.Id, dataOnly.Id } });
+        batch.EnsureSuccessStatusCode();
+        var rows = (await batch.Content.ReadFromJsonAsync<JsonArray>())!;
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(2, rows.Count(row => row!["success"]!.GetValue<bool>()));
+        var entries = (await fixture.Admin.Client.GetFromJsonAsync<List<TrashEntry>>("/api/admin/trash"))!;
+        var missingEntry = Assert.Single(entries, row => row.SessionId == dataOnly.Id);
+        using var restoredMissing = await fixture.Admin.SendAsync(HttpMethod.Post, $"/api/admin/trash/{missingEntry.Id}/restore");
+        restoredMissing.EnsureSuccessStatusCode();
+        var missingDetail = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>($"{ARCHIVES}/{dataOnly.Id}");
+        Assert.Equal("Missing", missingDetail!["archiveState"]!.GetValue<string>());
+        var purgeEntry = Assert.Single(entries, row => row.SessionId == session.Id);
+        using var cleaned = await fixture.Admin.SendAsync(HttpMethod.Delete, $"/api/admin/trash/{purgeEntry.Id}");
+        cleaned.EnsureSuccessStatusCode();
+        Assert.False(File.Exists(file));
+        Assert.True(File.Exists(Path.Combine(fixture.StoragePath, session.DirectoryPath, segment.RelativePath)));
+    }
+
+    /// <summary>回收、查看回收条目、恢复和彻底清除均校验档案管理权限。</summary>
+    [MongoHttpFact]
+    public async Task ArchiveTrashIsScopedToArchiveManagers()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        var streamer = new Streamer { RoomId = 21819 };
+        var session = await SeedAsync(fixture, streamer, SessionMediaState.None, SessionArchiveState.Available);
+        using var delete = await fixture.Admin.SendAsync(HttpMethod.Delete, $"{ARCHIVES}/{session.Id}");
+        delete.EnsureSuccessStatusCode();
+        var archiveEntry = Assert.Single((await fixture.Admin.Client.GetFromJsonAsync<List<TrashEntry>>("/api/admin/trash"))!);
+        var member = await fixture.CreateUserAsync("archive-trash-manager@example.test");
+        using var browser = fixture.NewBrowser();
+        await browser.LoginAsync(member.Email, HttpServerFixture.USER_PASSWORD);
+        async Task GrantAsync(params string[] permissions)
+        {
+            using var grant = await fixture.Admin.SendAsync(HttpMethod.Put, $"/api/admin/users/{member.Id}/permissions", permissions);
+            grant.EnsureSuccessStatusCode();
+        }
+        await GrantAsync(PermissionIds.PURGE_LIVE_ARCHIVES);
+        using var listing = await browser.Client.GetAsync("/api/admin/trash");
+        Assert.Equal(HttpStatusCode.Forbidden, listing.StatusCode);
+        await GrantAsync(PermissionIds.VIEW_LIVE_ARCHIVES, PermissionIds.MANAGE_RECORDINGS, PermissionIds.PURGE_RECORDINGS);
+        Assert.Empty((await browser.Client.GetFromJsonAsync<List<TrashEntry>>("/api/admin/trash"))!);
+        using var batch = await browser.SendAsync(HttpMethod.Post, ARCHIVES + "/trash", new { SessionIds = new[] { session.Id } });
+        Assert.Equal(HttpStatusCode.Forbidden, batch.StatusCode);
+        using var denied = await browser.SendAsync(HttpMethod.Post, $"/api/admin/trash/{archiveEntry.Id}/restore");
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var deniedPurge = await browser.SendAsync(HttpMethod.Delete, $"/api/admin/trash/{archiveEntry.Id}");
+        Assert.Equal(HttpStatusCode.Forbidden, deniedPurge.StatusCode);
+        await GrantAsync(PermissionIds.VIEW_LIVE_ARCHIVES, PermissionIds.PURGE_LIVE_ARCHIVES);
+        Assert.Empty((await browser.Client.GetFromJsonAsync<List<TrashEntry>>("/api/trash"))!);
+        Assert.Equal(archiveEntry.Id, Assert.Single((await browser.Client.GetFromJsonAsync<List<TrashEntry>>("/api/admin/trash"))!).Id);
+        using var restored = await browser.SendAsync(HttpMethod.Post, $"/api/admin/trash/{archiveEntry.Id}/restore");
+        restored.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>仅冻结原始档案的 Agent 历史与分享随档案回收、恢复或彻底清理而变化。</summary>
+    [MongoHttpFact]
+    public async Task AgentHistoryAndShareUseEachSourcesArchiveDependency()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        var login = await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        var owner = login["user"]!["id"]!.GetValue<string>();
+        var streamer = new Streamer { RoomId = 21819 };
+        var first = await SeedAsync(fixture, streamer, SessionMediaState.Available, SessionArchiveState.Available);
+        var second = await SeedAsync(fixture, streamer, SessionMediaState.None, SessionArchiveState.Available);
+        var archivePermission = new[] { PermissionIds.AGENT_USE, PermissionIds.VIEW_LIVE_ARCHIVES };
+        var raw = new AgentConversation { OwnerId = owner, SourceSessionIds = [first.Id], RequiredPermissions = archivePermission, RawArchiveSessionIds = [first.Id] };
+        var legacy = new AgentConversation { OwnerId = owner, SourceSessionIds = [first.Id], RequiredPermissions = archivePermission };
+        var media = new AgentConversation { OwnerId = owner, SourceSessionIds = [first.Id], RequiredPermissions = [PermissionIds.VIEW_RECORDINGS] };
+        var mixed = new AgentConversation { OwnerId = owner, SourceSessionIds = [first.Id, second.Id], RequiredPermissions = archivePermission, RawArchiveSessionIds = [second.Id] };
+        var report = new AgentConversation { OwnerId = owner, SourceSessionIds = [first.Id], RequiredPermissions = archivePermission, RawArchiveSessionIds = [] };
+        await fixture.Context.Collection<AgentConversation>("agent_conversations").InsertManyAsync([raw, legacy, media, mixed, report]);
+        var share = new AgentConversationShare { OwnerId = owner, ConversationId = raw.Id, Token = Guid.NewGuid().ToString("N"), Revision = "1",
+            SourceSessionIds = [first.Id], RawArchiveSessionIds = [first.Id], RequiredPermissions = archivePermission };
+        await fixture.Context.Collection<AgentConversationShare>("agent_shares").InsertOneAsync(share);
+        var trash = fixture.App.Services.GetRequiredService<SessionArchiveTrashService>();
+        var entries = fixture.Context.Collection<TrashEntry>("trash");
+
+        async Task CheckAsync(bool readable)
+        {
+            var result = await fixture.Admin.Client.GetFromJsonAsync<JsonObject>("/api/agent/conversations");
+            var items = result!["items"]!.AsArray();
+            var ids = items.Where(item => !item!["accessRestricted"]!.GetValue<bool>()).Select(item => item!["id"]!.GetValue<string>()).ToHashSet();
+            Assert.All(items.Where(item => item!["accessRestricted"]!.GetValue<bool>()), item => Assert.Empty(item!["title"]!.GetValue<string>()));
+            Assert.Equal(readable, ids.Contains(raw.Id));
+            Assert.Equal(readable, ids.Contains(legacy.Id));
+            Assert.True(ids.IsSupersetOf([media.Id, mixed.Id, report.Id]));
+            foreach (var path in new[] { "/api/agent/conversations/" + raw.Id, "/api/agent/share-links/" + share.Token })
+            {
+                using var response = await fixture.Admin.Client.GetAsync(path);
+                Assert.Equal(readable ? HttpStatusCode.OK : HttpStatusCode.NotFound, response.StatusCode);
+            }
+        }
+        await trash.TrashAsync(first.Id, owner);
+        await CheckAsync(false);
+        await trash.RestoreAsync(await entries.Find(e => e.SessionId == first.Id).SingleAsync());
+        await CheckAsync(true);
+        await trash.TrashAsync(first.Id, owner);
+        await trash.PurgeAsync(await entries.Find(e => e.SessionId == first.Id).SingleAsync());
+        await CheckAsync(false);
+    }
+
+    /// <summary>旧会话缺少来源关系时，重放冻结的工具回执仍复核回执自身的原始档案。</summary>
+    [MongoHttpFact]
+    public async Task AgentCachedToolReceiptRechecksRawArchiveSource()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        var login = await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        var owner = login["user"]!["id"]!.GetValue<string>();
+        var session = await SeedAsync(fixture, new Streamer { RoomId = 21819 }, SessionMediaState.None, SessionArchiveState.Available);
+        var conversations = fixture.Context.Collection<AgentConversation>("agent_conversations");
+        var turns = fixture.Context.Collection<AgentTurn>("agent_turns");
+        var chat = new AgentConversation { OwnerId = owner, WorkerId = "fixture-worker" };
+        await conversations.InsertOneAsync(chat);
+        const string TOKEN = "receipt-test-lease";
+        var turn = new AgentTurn
+        {
+            OwnerId = owner, ConversationId = chat.Id, Attempt = 1, State = "Running", ScopeTracked = true,
+            LeaseHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(TOKEN))), LeaseUntilUtc = DateTime.UtcNow.AddMinutes(15)
+        };
+        await turns.InsertOneAsync(turn);
+        var tools = fixture.App.Services.GetRequiredService<AgentConversationStore>();
+        var body = new JsonObject { ["name"] = "read_events", ["arguments"] = new JsonObject { ["sessionId"] = session.Id } };
+        Task<object> ExecuteAsync() => tools.ToolAsync(chat.WorkerId!, turn.Id, 1, TOKEN, "cached", body, CancellationToken.None);
+        await ExecuteAsync();
+        var persisted = await conversations.Find(row => row.Id == chat.Id).SingleAsync();
+        Assert.Equal(session.Id, Assert.Single(persisted.RawArchiveSessionIds!));
+        Assert.Equal(session.Id, Assert.Single((await turns.Find(row => row.Id == turn.Id).SingleAsync()).RawArchiveSessionIds!));
+        await conversations.UpdateOneAsync(row => row.Id == chat.Id, Builders<AgentConversation>.Update
+            .Unset(row => row.RawArchiveSessionIds).Set(row => row.SourceSessionIds, []));
+        var trash = fixture.App.Services.GetRequiredService<SessionArchiveTrashService>();
+        await trash.TrashAsync(session.Id, owner);
+        Assert.Equal(404, (await Assert.ThrowsAsync<InfrastructureException>(ExecuteAsync)).StatusCode);
+        var entry = await fixture.Context.Collection<TrashEntry>("trash").Find(row => row.SessionId == session.Id).SingleAsync();
+        await trash.RestoreAsync(entry);
+        await ExecuteAsync();
     }
 
     private static async Task<BroadcastSession> SeedAsync(HttpServerFixture fixture, Streamer streamer,

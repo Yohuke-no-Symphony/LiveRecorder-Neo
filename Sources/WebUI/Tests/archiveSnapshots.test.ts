@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, watch } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
+import { createVuetify } from 'vuetify'
+import { VDataTableServer } from 'vuetify/components/VDataTable'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import ArchiveSnapshotHistory from '../src/components/archives/ArchiveSnapshotHistory.vue'
 import ArchiveSnapshotAudience from '../src/components/archives/ArchiveSnapshotAudience.vue'
@@ -72,19 +74,28 @@ function authorize(permissions: string[])
   auth.user = { id: 'operator', email: '', displayName: '', role: 'User', status: 'Active', permissions }
   return auth
 }
+function mountAudience(kind: 'guards' | 'medals')
+{
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const wrapper = mount(ArchiveSnapshotAudience, { props: { streamerId: 'streamer', snapshotId: 'snap', kind },
+    global: { plugins: [i18n, createVuetify({ components: { VDataTableServer } })], stubs: { ...stubs, VTable: false, EventAvatar: false } } })
+  mounted.push(wrapper)
+  return wrapper
+}
 beforeEach(() =>
 {
   vi.resetAllMocks()
   setActivePinia(createPinia())
   i18n.global.locale.value = 'zh-CN'
-  authorize([PERMISSIONS.viewArchiveSnapshots, PERMISSIONS.viewArchiveSnapshotAudience, PERMISSIONS.manageArchiveCollection])
+  authorize([PERMISSIONS.viewLiveArchives, PERMISSIONS.manageArchiveCollection])
   api.snapshots.mockResolvedValue({ items: observations, page: 1, pageSize: 20, total: 2, nextPage: null })
   api.audience.mockResolvedValue({ items: [], page: 1, pageSize: 20, total: 0 })
   api.collection.mockResolvedValue({ enabled: false, jobs: [] })
   api.videos.mockResolvedValue({ items: [], page: 1, pageSize: 20, total: 0, status: 'Complete' })
   api.video.mockResolvedValue(undefined)
 })
-afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); i18n.global.locale.value = 'zh-CN' })
+afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); vi.unstubAllGlobals(); i18n.global.locale.value = 'zh-CN' })
 
 describe('主播历史快照', () =>
 {
@@ -121,17 +132,17 @@ describe('主播历史快照', () =>
   })
   it('没有观众权限时不展示入口也不发明细请求，撤销权限后停止读取', async () =>
   {
-    const auth = authorize([PERMISSIONS.viewArchiveSnapshots])
+    const auth = authorize([])
     const wrapper = mount(ArchiveSnapshotHistory, { props: { streamerId: 'streamer', kind: 'guards' }, global: { plugins: [i18n], stubs } })
-    const audience = mount(ArchiveSnapshotAudience, { props: { streamerId: 'streamer', snapshotId: 'snap', kind: 'guards' }, global: { plugins: [i18n], stubs } })
-    mounted.push(wrapper, audience)
+    const audience = mountAudience('guards')
+    mounted.push(wrapper)
     await flushPromises()
     expect(wrapper.text()).not.toContain('观众明细')
     expect(api.audience).not.toHaveBeenCalled()
-    auth.user!.permissions.push(PERMISSIONS.viewArchiveSnapshotAudience)
+    auth.user!.permissions.push(PERMISSIONS.viewLiveArchives)
     await flushPromises()
     expect(api.audience).toHaveBeenCalledTimes(1)
-    const signal = api.audience.mock.calls[0]![4] as AbortSignal
+    const signal = api.audience.mock.calls[0]![3] as AbortSignal
     auth.user!.permissions = []
     await flushPromises()
     expect(signal.aborted).toBe(true)
@@ -145,10 +156,8 @@ describe('主播历史快照', () =>
       { uid, userName: '舰长甲', avatarUrl: avatar, guardLevel: 3, accompanyDays: 0 },
       { uid: '42', userName: '提督乙', guardLevel: 2 },
     ], total: 2, page: 1, pageSize: 30 })
-    const wrapper = mount(ArchiveSnapshotAudience, { props: { streamerId: 'streamer', snapshotId: 'snap', kind: 'guards' },
-      global: { plugins: [i18n], stubs: { ...stubs, EventAvatar: false } } })
-    mounted.push(wrapper)
-    expect(wrapper.get('[aria-busy="true"] tbody').attributes('aria-hidden')).toBe('true')
+    const wrapper = mountAudience('guards')
+    expect(wrapper.findAll('[aria-busy="true"] tbody tr[aria-hidden="true"]')).toHaveLength(5)
     await flushPromises()
     expect(wrapper.get('thead th').text()).toBe('观众')
     expect(wrapper.text()).not.toContain('UID')
@@ -163,6 +172,33 @@ describe('主播历史快照', () =>
     expect(admiral!.get('img').attributes('src')).toMatch(/\/api\/audience\/42\/avatar$/)
     await admiral!.get('img').trigger('error')
     expect(admiral!.get('.avatar-initial').text()).toBe('提')
+  })
+  it.each([
+    ['guards', ['userName', 'guardLevel', 'accompanyDays']],
+    ['medals', ['uid', 'medalLevel']],
+  ] as const)('%s 观众明细翻页保留排序，切换表头从第一页查询', async (kind, keys) =>
+  {
+    api.audience.mockImplementation(async (_id, _snapshot, { page }) => ({
+      items: [{ uid: '42', userName: '观众甲', guardLevel: 3, medalLevel: 8, accompanyDays: 2 }],
+      page, total: 75, pageSize: 30, nextPage: page < 3 ? page + 1 : null,
+    }))
+    const wrapper = mountAudience(kind)
+    await flushPromises()
+    const columns = wrapper.findAll('thead th')
+    expect(columns).toHaveLength(keys.length)
+    for (const [index, key] of keys.entries()) {
+      await columns[index]!.trigger('click')
+      await flushPromises()
+      expect(api.audience.mock.lastCall?.[2]).toMatchObject({ kind, page: 1, sortBy: key, sortOrder: 'asc' })
+      expect(columns[index]!.attributes('aria-sort')).toBe('ascending')
+      await wrapper.get('button[aria-label="下一页"]').trigger('click')
+      await flushPromises()
+      expect(api.audience.mock.lastCall?.[2]).toMatchObject({ page: 2, sortBy: key, sortOrder: 'asc' })
+      await columns[index]!.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      expect(api.audience.mock.lastCall?.[2]).toMatchObject({ page: 1, sortBy: key, sortOrder: 'desc' })
+      expect(columns[index]!.attributes('aria-sort')).toBe('descending')
+    }
   })
   it('投稿详情按需加载楼中楼，撤权后立即隐藏正文并取消明细请求', async () =>
   {
@@ -225,7 +261,7 @@ describe('主播历史快照', () =>
     expect(wrapper.find('.video-comments .skeleton-block').exists()).toBe(false)
     expect(wrapper.text()).toContain('主楼发言')
     const signal = api.comments.mock.lastCall![4] as AbortSignal
-    auth.user!.permissions = [PERMISSIONS.viewArchiveSnapshots]
+    auth.user!.permissions = []
     await flushPromises()
     expect(signal.aborted).toBe(true)
     finishLoad()
@@ -233,7 +269,7 @@ describe('主播历史快照', () =>
     expect(wrapper.text()).not.toContain('楼内发言')
     expect(wrapper.text()).not.toContain('主楼发言')
     expect(wrapper.findComponent({ name: 'VTabs' }).exists()).toBe(false)
-    expect(wrapper.findComponent({ name: 'ArchiveSnapshotHistory' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'ArchiveSnapshotHistory' }).exists()).toBe(false)
   })
   it('按 BV 号打开当前页以外的视频并补齐标题', async () =>
   {

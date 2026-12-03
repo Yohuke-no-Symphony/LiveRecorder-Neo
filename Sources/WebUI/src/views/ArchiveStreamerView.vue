@@ -10,8 +10,8 @@
       </v-tab>
     </v-tabs>
     <ArchiveTabLoading v-if="!streamers"/>
-    <router-view v-else v-slot="{Component}">
-      <component :is="Component" :show-loading-title="false" :loading-component="ArchiveTabLoading"/>
+    <router-view v-else-if="streamer" v-slot="{Component}">
+      <component :is="Component" v-bind="platformTab ? {streamerName: streamer?.name} : {}" :show-loading-title="false" :loading-component="ArchiveTabLoading"/>
     </router-view>
   </template>
 </template>
@@ -37,6 +37,7 @@ const {data: streamers, error, load} = useContentResource(() => LiveArchiveAPI.s
 onMounted(load)
 const streamerId = computed(() => String(route.params.streamerId))
 const streamer = computed(() => streamers.value?.find(item => item.id === streamerId.value))
+const platformTab = computed(() => ['archive-streamer-audience', 'archive-streamer-guards', 'archive-streamer-videos'].includes(String(route.name)))
 const tabs = computed(() => [
   {name: 'archive-streamer-overview', label: 'archives.overviewTitle'},
   {name: 'archive-streamer-live', label: 'archives.live'},

@@ -208,7 +208,7 @@ public sealed class SessionGroupingService(IMongoContext context, LibraryService
     /// <summary>返回原场次或已经投影的事件来源，可按已结束场次的播放终点裁剪尾部。</summary>
     public static IReadOnlyList<EventArchiveSource> Sources(BroadcastSession session, double? playbackEndMs = null)
     {
-        if (session.ArchiveState == SessionArchiveState.Purged)
+        if (session.ArchiveState is SessionArchiveState.Purged or SessionArchiveState.InTrash)
         {
             return [];
         }
@@ -238,7 +238,8 @@ public sealed class SessionGroupingService(IMongoContext context, LibraryService
         await LiveMarkerProjectionGuard.EnsureWritableAsync(paths.RecordsDirectory, id, cancellationToken);
         await LiveMarkerProjectionGuard.EnsureNoTrashIntentAsync(paths.RecordsDirectory, id, cancellationToken);
         var detail = await library.GetAsync(id, cancellationToken);
-        if (detail.Session.EndedAtUtc is null || detail.Session.IsHidden || detail.Segments.Any(x => !x.IsClosed))
+        if (detail.Session.EndedAtUtc is null || detail.Session.IsHidden || detail.Segments.Any(x => !x.IsClosed) ||
+            detail.Session.ArchiveState == SessionArchiveState.InTrash || SessionArchiveTrashService.HasIntent(paths.RecordsDirectory, detail.Session.Id))
         {
             throw new InfrastructureException(MessageCode.GROUPING_SESSION_NOT_EDITABLE, 409);
         }

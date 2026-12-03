@@ -7,7 +7,7 @@ namespace Yohuke.LiveRecorder.Infrastructure.Storage;
 
 /// <summary>周期处理保留期限与可回收播放缓存。</summary>
 public sealed class StorageMaintenanceWorker(IBootstrapStore bootstrap, StorageService storage, SessionTrashService sessionTrash,
-    SessionSegmentTrashService segmentTrash, SessionArchivePurgeService archivePurge, PlaybackService playback,
+    SessionSegmentTrashService segmentTrash, SessionArchivePurgeService archivePurge, SessionArchiveTrashService archiveTrash, PlaybackService playback,
     ILogger<StorageMaintenanceWorker> logger) : BackgroundService
 {
     /// <inheritdoc />
@@ -23,6 +23,7 @@ public sealed class StorageMaintenanceWorker(IBootstrapStore bootstrap, StorageS
                     await segmentTrash.MaintainAsync(stoppingToken);
                     await sessionTrash.MaintainAsync(stoppingToken);
                     await archivePurge.MaintainAsync(stoppingToken);
+                    await archiveTrash.MaintainAsync(stoppingToken);
                     await playback.MaintainAsync(stoppingToken);
                 }
             }

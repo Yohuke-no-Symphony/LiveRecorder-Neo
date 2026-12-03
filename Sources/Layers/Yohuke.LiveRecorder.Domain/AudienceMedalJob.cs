@@ -6,6 +6,7 @@ public sealed class AudienceMedalJob : Entity
     public const string COLLECTION = "audience_medal_jobs";
 
     public string Kind { get; set; } = "";
+    public bool ArchiveDataPurged { get; set; }
     public string State { get; set; } = "Preparing";
     public string? WorkerId { get; set; }
     public bool WaitingForWorker { get; set; }

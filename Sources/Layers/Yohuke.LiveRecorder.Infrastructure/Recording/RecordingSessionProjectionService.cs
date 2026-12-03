@@ -589,7 +589,7 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
     private static void RequireWritable(BroadcastSession session)
     {
         if (session.IsHidden || session.IsTrashed || !session.ProjectionReady || session.MediaRevision != 1
-            || session.MediaState is SessionMediaState.InTrash or SessionMediaState.Purged || session.ArchiveState == SessionArchiveState.Purged)
+            || session.MediaState is SessionMediaState.InTrash or SessionMediaState.Purged || session.ArchiveState is SessionArchiveState.Purged or SessionArchiveState.InTrash)
         {
             throw new InfrastructureException("逻辑场次已被移除或重新投影。", 410);
         }

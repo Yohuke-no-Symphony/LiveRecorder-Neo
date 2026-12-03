@@ -88,7 +88,7 @@ const error = ref('')
 const errorOpen = ref(false)
 const links = computed(() => [
   ...(auth.canViewRecordings ? [{to: '/', title: t('shell.nav.library'), icon: 'mdi-play-box-multiple-outline'}] : []),
-  ...(auth.canViewArchives ? [{to: '/archives', title: t('archives.title'), icon: 'mdi-archive-outline'}] : []),
+  ...(auth.canViewLiveArchives ? [{to: '/archives', title: t('archives.title'), icon: 'mdi-archive-outline'}] : []),
   {to: '/clips', title: t('shell.nav.clips'), icon: 'mdi-content-cut'},
   {to: '/jobs', title: t('shell.nav.jobs'), icon: 'mdi-progress-clock'},
   ...(auth.canViewAnalytics || auth.canViewOperationsAnalytics ? [{

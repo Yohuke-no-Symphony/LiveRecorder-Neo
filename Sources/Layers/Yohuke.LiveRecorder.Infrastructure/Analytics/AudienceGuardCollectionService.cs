@@ -1,5 +1,6 @@
 using System.Globalization;
 using MongoDB.Driver;
+using Yohuke.LiveRecorder.Infrastructure.DataCollection;
 using Microsoft.Extensions.Logging;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Application;
@@ -419,7 +420,7 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
         TranscodeWorkerService.RequireCredential(worker, credentialHash);
     }
 
-    private Task<FileStream> CommandLockAsync(CancellationToken ct) => MediaJobExecutionLock.AcquireAsync(paths, "audience-medal-commands", ct);
+    private Task<FileStream> CommandLockAsync(CancellationToken ct) => PlatformArchiveCleanupService.AcquireCommandLockAsync(context, paths, ct);
 
     private Task SetClockAsync(UpdateDefinition<AudienceMedalClock> update, CancellationToken ct) =>
         Clock.UpdateOneAsync(row => row.Id == "global", update, new UpdateOptions { IsUpsert = true }, ct);

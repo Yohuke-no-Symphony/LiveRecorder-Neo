@@ -11,6 +11,7 @@ public sealed class AgentTurn : Entity
     [JsonIgnore] public bool ScopeTracked { get; set; }
     [JsonIgnore] public string[] RequiredPermissions { get; set; } = [];
     [JsonIgnore] public string[] SourceSessionIds { get; set; } = [];
+    [JsonIgnore] public string[]? RawArchiveSessionIds { get; set; }
     public bool SharedCopy { get; set; }
     public string Question { get; set; } = "";
     public OperationsQuestionMention[] Mentions { get; set; } = [];

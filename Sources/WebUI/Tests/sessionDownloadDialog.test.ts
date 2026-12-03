@@ -139,7 +139,7 @@ describe('录播原始分段下载', () =>
     const pinia = createPinia()
     useAuthStore(pinia).user = {
       id: 'viewer', email: 'viewer@example.test', displayName: 'Viewer', role: 'User',
-      status: 'Active', permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.downloadRecordings, PERMISSIONS.viewLiveArchives, PERMISSIONS.downloadLiveArchives],
+      status: 'Active', permissions: [PERMISSIONS.viewRecordings, PERMISSIONS.downloadRecordings, PERMISSIONS.viewLiveArchives],
     }
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/sessions/:id', component: SessionView }] })
     await router.push('/sessions/session-1')

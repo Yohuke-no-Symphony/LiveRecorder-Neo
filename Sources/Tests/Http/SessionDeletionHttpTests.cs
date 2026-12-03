@@ -52,7 +52,7 @@ public sealed class SessionDeletionHttpTests
         Assert.DoesNotContain(PermissionIds.DOWNLOAD_LIVE_ARCHIVES, (await users.Find(x => x.Id == viewer.Id).SingleAsync()).Permissions);
         var member = await users.Find(x => x.Id == downloader.Id).SingleAsync();
         Assert.Contains(PermissionIds.VIEW_LIVE_ARCHIVES, member.Permissions);
-        Assert.Contains(PermissionIds.DOWNLOAD_LIVE_ARCHIVES, member.Permissions);
+        Assert.DoesNotContain(PermissionIds.DOWNLOAD_LIVE_ARCHIVES, member.Permissions);
         Assert.DoesNotContain(PermissionIds.PURGE_LIVE_ARCHIVES, member.Permissions);
         Assert.DoesNotContain(PermissionIds.DOWNLOAD_LIVE_ARCHIVES,
             (await users.Find(x => x.Id == downloadOnly.Id).SingleAsync()).Permissions);
@@ -62,7 +62,7 @@ public sealed class SessionDeletionHttpTests
         Assert.True(await fixture.Context.Collection<BroadcastSession>("sessions").Find(x => x.Id == diskOnly.Session.Id).AnyAsync());
         Assert.True(await fixture.Context.Collection<RecordingSegment>("segments").Find(x => x.SessionId == diskOnly.Session.Id).AnyAsync());
         var saved = JsonNode.Parse(await File.ReadAllTextAsync(fixture.ConfigFile))!["defaultUserPermissions"]!.AsArray();
-        Assert.Contains(PermissionIds.DOWNLOAD_LIVE_ARCHIVES, saved.Select(value => value!.GetValue<string>()));
+        Assert.Contains(PermissionIds.VIEW_LIVE_ARCHIVES, saved.Select(value => value!.GetValue<string>()));
 
         await fixture.Context.Collection<BsonDocument>("schema_migrations").UpdateOneAsync(scope,
             Builders<BsonDocument>.Update.Set("Version", "0.6"));

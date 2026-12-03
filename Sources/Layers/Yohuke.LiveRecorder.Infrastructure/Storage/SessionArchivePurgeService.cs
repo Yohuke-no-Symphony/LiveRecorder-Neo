@@ -13,7 +13,7 @@ using Yohuke.LiveRecorder.Infrastructure.Recording;
 namespace Yohuke.LiveRecorder.Infrastructure.Storage;
 
 /// <summary>独立彻底删除直播场次数据，保留当前录像和其他场次仍在使用的归档。</summary>
-public sealed class SessionArchivePurgeService(IMongoContext context, IAppPaths paths)
+public sealed class SessionArchivePurgeService(IMongoContext context, IAppPaths paths, StorageUsageService? usage = null)
 {
     private IMongoCollection<BroadcastSession> Sessions => context.Collection<BroadcastSession>("sessions");
     private string Root => MediaPaths.Resolve(paths.RecordsDirectory, Path.Combine(".work", "archive-purges"));
@@ -22,6 +22,11 @@ public sealed class SessionArchivePurgeService(IMongoContext context, IAppPaths 
     public async Task PurgeAsync(string id, CancellationToken cancellationToken = default)
     {
         await using var libraryLock = await SessionLibraryLock.AcquireAsync(paths.RecordsDirectory, cancellationToken);
+        await PurgeUnderLibraryLockAsync(id, cancellationToken);
+    }
+
+    internal async Task PurgeUnderLibraryLockAsync(string id, CancellationToken cancellationToken)
+    {
         var session = await Sessions.Find(x => x.Id == id && !x.IsHidden && !x.IsTrashed && x.ProjectionReady)
             .FirstOrDefaultAsync(cancellationToken)
             ?? throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
@@ -67,36 +72,53 @@ public sealed class SessionArchivePurgeService(IMongoContext context, IAppPaths 
 
     private async Task CompleteAsync(string journalPath, SessionArchivePurgeJournal journal, CancellationToken ct)
     {
-        var path = MediaPaths.Resolve(paths.RecordsDirectory, Path.Combine(journal.SessionDirectory, "场次.json"));
-        var manifest = File.Exists(path) ? await ReadAsync<SessionManifest>(path, ct) : null;
-        var session = await Sessions.Find(x => x.Id == journal.SessionId).FirstOrDefaultAsync(ct) ?? manifest?.Session;
-        if (session is not null)
-        {
-            if (session.Id != journal.SessionId)
-            {
-                throw new InvalidDataException("Archive deletion session identity does not match its manifest.");
-            }
-            if (manifest is null)
-            {
-                var segments = await context.Collection<RecordingSegment>("segments").Find(x => x.SessionId == session.Id)
-                    .ToListAsync(ct);
-                manifest = new() { Session = session, Segments = segments };
-            }
-            manifest.Session = session;
-            session.ArchiveState = SessionArchiveState.Purged;
-            session.HasDanmu = false;
-            session.EventSources = [];
-            await SessionManifestFiles.WriteAsync(path, manifest, ct);
-            await RecordingSessionDocuments.ReplaceAsync(context, session, ct);
-        }
-
+        await SetArchiveStateAsync(journal.SessionId, journal.SessionDirectory, SessionArchiveState.Purged, ct);
         foreach (var directory in await UnreferencedDirectoriesAsync(journal, ct))
         {
             DeleteSource(directory);
         }
 
         DeleteFile(Path.Combine(journal.SessionDirectory, "分析", "summary.json"));
+        DeleteFile(Path.Combine(journal.SessionDirectory, "分析", "timeline.json"));
         File.Delete(journalPath);
+        usage?.Invalidate();
+    }
+
+    internal async Task SetArchiveStateAsync(string id, string sessionDirectory, SessionArchiveState state, CancellationToken ct)
+    {
+        var path = MediaPaths.Resolve(paths.RecordsDirectory, Path.Combine(sessionDirectory, "场次.json"));
+        var manifest = File.Exists(path) ? await ReadAsync<SessionManifest>(path, ct) : null;
+        var session = await Sessions.Find(x => x.Id == id).FirstOrDefaultAsync(ct) ?? manifest?.Session;
+        if (session is null)
+        {
+            if (state != SessionArchiveState.Purged)
+            {
+                throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
+            }
+            return;
+        }
+        if (session.Id != id || manifest is not null && manifest.Session.Id != id)
+        {
+            throw new InvalidDataException("Archive session identity does not match its manifest.");
+        }
+        if (manifest is null)
+        {
+            var segments = await context.Collection<RecordingSegment>("segments").Find(x => x.SessionId == id).ToListAsync(ct);
+            manifest = new() { Session = session, Segments = segments };
+        }
+        manifest.Session = session;
+        if (state == SessionArchiveState.Purged && session.ArchiveState == SessionArchiveState.InTrash)
+        {
+            session.ArchivePurgedFromTrashAtUtc ??= DateTime.UtcNow;
+        }
+        session.ArchiveState = state;
+        if (state == SessionArchiveState.Purged)
+        {
+            session.HasDanmu = false;
+            session.EventSources = [];
+        }
+        await SessionManifestFiles.WriteAsync(path, manifest, ct);
+        await RecordingSessionDocuments.ReplaceAsync(context, session, ct);
     }
 
     private void DeleteFile(string relativePath)

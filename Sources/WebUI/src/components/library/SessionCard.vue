@@ -1,10 +1,11 @@
 <template>
   <v-card class="session-card" :class="{ 'is-selected': selected }" @contextmenu="openContextMenu"
           @keydown="onMenuKeydown">
-    <router-link v-slot="{ href, navigate }" :to="`/sessions/${session.id}`" custom>
-      <component :is="pickMode ? 'button' : 'a'" :href="pickMode ? undefined : href"
-                 :type="pickMode ? 'button' : undefined" :disabled="pickMode ? disabled : undefined"
+    <router-link v-slot="{ href, navigate }" :to="destination" custom>
+      <component :is="buttonAction ? 'button' : 'a'" :href="buttonAction ? undefined : href"
+                 :type="buttonAction ? 'button' : undefined" :disabled="buttonAction ? disabled : undefined"
                  class="session-link" :role="!pickMode && selectionMode ? 'button' : undefined"
+                 :aria-haspopup="openInDialog && !selectionMode ? 'dialog' : undefined"
                  :aria-pressed="pickMode || selectionMode ? selected : undefined"
                  :aria-disabled="!pickMode && selectionMode && !canSelect ? true : undefined"
                  @click="onClick($event, navigate)" @keydown.space="onSelectionKeydown">
@@ -29,7 +30,7 @@
           </v-chip>
           <span class="duration mono">{{ duration }}</span>
           <div class="cover-play">
-            <v-icon :icon="pickMode ? 'mdi-check' : 'mdi-play'" size="34"/>
+            <v-icon :icon="pickMode ? 'mdi-check' : openInDialog ? 'mdi-chart-timeline-variant' : 'mdi-play'" size="34"/>
           </div>
         </div>
         <div class="session-info">
@@ -41,7 +42,7 @@
           </div>
           <div v-if="streamerName" class="text-caption muted">{{ formatDate(session.startedAtUtc) }}</div>
           <SessionExpiry v-if="recordingSession" :session="recordingSession"/>
-          <div v-else-if="'mediaState' in session && session.mediaState !== 'Available'" class="text-caption muted">
+          <div v-else-if="'mediaState' in session && (archiveLink || session.mediaState !== 'Available')" class="text-caption muted">
             {{ t(`archives.media.${session.mediaState}`) }}
           </div>
         </div>
@@ -77,13 +78,17 @@ const props = defineProps<{
   allowActions?: boolean;
   selectionMode?: boolean;
   pickMode?: boolean;
+  openInDialog?: boolean;
+  archiveLink?: boolean;
   selected?: boolean;
   canSelect?: boolean;
   disabled?: boolean
 }>()
 const {imageSource, retry, loaded} = useRetryableImage(() => 'archiveState' in props.session
   ? LiveArchiveAPI.cover(props.session.id) : MediaAPI.cover(props.session.id))
-const emit = defineEmits<{ actions: [event: MouseEvent | KeyboardEvent]; toggle: []; pick: [] }>()
+const emit = defineEmits<{ actions: [event: MouseEvent | KeyboardEvent]; toggle: []; pick: []; open: [button: HTMLElement] }>()
+const buttonAction = computed(() => props.pickMode || props.openInDialog)
+const destination = computed(() => props.archiveLink ? {name: 'archive-live-session', params: {id: props.session.id}} : `/sessions/${props.session.id}`)
 const recordingSession = computed(() => 'lastMediaAtUtc' in props.session ? props.session : undefined)
 const isRecording = computed(() => recordingSession.value ? recordingSession.value.state.toLowerCase() === 'recording' : !props.session.endedAtUtc)
 const duration = computed(() => {
@@ -103,6 +108,11 @@ function onClick(event: MouseEvent, navigate: (event?: MouseEvent) => unknown): 
     return
   }
   if (!props.selectionMode) {
+    if (props.openInDialog) {
+      event.preventDefault()
+      emit('open', event.currentTarget as HTMLElement)
+      return
+    }
     navigate(event);
     return
   }

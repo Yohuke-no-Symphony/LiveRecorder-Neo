@@ -14,6 +14,7 @@ public sealed class AudienceMedalStore(IMongoContext context)
     {
         var keys = Builders<AudienceMedalSnapshot>.IndexKeys;
         return Snapshots.Indexes.CreateManyAsync([
+            new(keys.Ascending(item => item.JobId), new CreateIndexOptions { Sparse = true }),
             new(keys.Ascending(item => item.Uid).Descending(item => item.ObservedAtUtc).Descending(item => item.Id)),
             new(keys.Ascending(item => item.Uid).Ascending(item => item.SameStateAsId)
                 .Descending(item => item.ObservedAtUtc).Descending(item => item.Id)),
@@ -64,15 +65,41 @@ public sealed class AudienceMedalStore(IMongoContext context)
         }
         var states = (await Snapshots.Find(row => ids.Contains(row.Id) && row.SameStateAsId == null).ToListAsync(ct))
             .ToDictionary(row => row.Id, StringComparer.Ordinal);
-        for (var i = 0; i < rows.Count; i++)
+        var missing = rows.Where(row => row.SameStateAsId is { } id && !states.ContainsKey(id)).Select(row => row.Id).ToArray();
+        Dictionary<string, AudienceMedalSnapshot>? refreshed = null;
+        if (missing.Length > 0)
+        {
+            var current = await Snapshots.Find(row => missing.Contains(row.Id)).ToListAsync(ct);
+            foreach (var row in current)
+            {
+                if (row.SameStateAsId is { } id && ids.Contains(id) && !states.ContainsKey(id))
+                {
+                    throw new InvalidDataException("The confirmed medal observation references a missing state.");
+                }
+            }
+            await ResolveStatesAsync(current, ct);
+            refreshed = current.ToDictionary(row => row.Id, StringComparer.Ordinal);
+        }
+        for (var i = rows.Count - 1; i >= 0; i--)
         {
             var row = rows[i];
             if (row.SameStateAsId is not { } id)
             {
                 continue;
             }
-            if (!states.TryGetValue(id, out var state) || state.Uid != row.Uid || state.Status != row.Status
-                || state.ObservedAtUtc > row.ObservedAtUtc)
+            if (!states.TryGetValue(id, out var state))
+            {
+                if (refreshed!.TryGetValue(row.Id, out var replacement))
+                {
+                    rows[i] = replacement;
+                }
+                else
+                {
+                    rows.RemoveAt(i);
+                }
+                continue;
+            }
+            if (state.Uid != row.Uid || state.Status != row.Status || state.ObservedAtUtc > row.ObservedAtUtc)
             {
                 throw new InvalidDataException("The confirmed medal observation references an invalid state.");
             }

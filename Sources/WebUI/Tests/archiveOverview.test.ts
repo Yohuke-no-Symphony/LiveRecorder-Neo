@@ -40,22 +40,19 @@ it('按浏览器时区请求近期数据，权限或周期变化时抛弃旧结�
   try {
     await flushPromises()
     expect(overview).toHaveBeenCalledWith('s1', 7, Intl.DateTimeFormat().resolvedOptions().timeZone, expect.any(AbortSignal))
-    expect(wrapper.findAll('article').map(item => item.text())).toEqual(['开播场次 1', '直播时长 20000'])
+    expect(wrapper.text()).toContain('直播时长 20000')
+    expect(wrapper.text()).toContain('粉丝数 —')
+    expect(wrapper.text()).toContain('期间投稿 0')
     let resolveOld!: (data: Overview) => void
     overview.mockImplementationOnce(() => new Promise<Overview>(resolve => { resolveOld = resolve }))
     wrapper.getComponent(stubs.VBtnToggle).vm.$emit('update:modelValue', 30)
     await flushPromises()
     const [, interval, , oldSignal] = overview.mock.lastCall!
     expect(interval).toBe(30)
-    useAuthStore().user!.permissions = [PERMISSIONS.viewArchiveSnapshots]
+    useAuthStore().user!.permissions = []
     await flushPromises()
     expect(oldSignal.aborted).toBe(true)
     resolveOld(snapshot)
-    await flushPromises()
-    expect(wrapper.text()).not.toContain('直播时长')
-    expect(wrapper.text()).toContain('粉丝数 —')
-    expect(wrapper.text()).toContain('期间投稿 0')
-    useAuthStore().user!.permissions = []
     await flushPromises()
     expect(wrapper.findAll('article')).toHaveLength(0)
   } finally { wrapper.unmount() }

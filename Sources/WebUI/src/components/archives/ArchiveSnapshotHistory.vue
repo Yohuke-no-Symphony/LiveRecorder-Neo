@@ -1,9 +1,12 @@
 <template>
-  <div class="form-stack">
+  <div v-if="canReadArchives" class="form-stack">
     <ContentCard :title="embedded ? undefined : title" :class="{ 'embedded-history': embedded }">
       <template v-if="bvid && !embedded" #suffix>{{ bvid }}</template>
+      <template v-if="audienceKind && auth.canPurgeLiveArchives" #header-actions>
+        <ArchiveCleanupDialog :kind="audienceKind" :streamer-id="streamerId" :streamer-name="streamerName" @cleaned="afterCleanup"/>
+      </template>
       <ArchiveDateFilter :key="streamerId + kind + (bvid ?? '')" @apply="applyRange">
-        <template #before-apply>
+        <template #[metricSlot]>
           <v-select v-if="page?.items.length" v-model="metric" :items="metricOptions" :label="t('archiveData.metric')" density="compact" hide-details/>
           <SkeletonBlock v-else-if="loading && !page" class="metric-placeholder" height="40px"/>
         </template>
@@ -17,13 +20,13 @@
           <thead><tr><th scope="col">{{ t('archiveData.observed') }}</th><th scope="col">{{ t('archiveData.status') }}</th>
             <th v-for="key in metricKeys" :key="key" scope="col" class="text-end">{{ archiveMetricLabel(key) }}</th>
             <th scope="col" class="text-end">{{ t('archiveData.coverage') }}</th>
-            <th v-if="audienceKind && canReadAudience" scope="col">{{ t('archiveData.audience') }}</th>
+            <th v-if="audienceKind && canReadArchives" scope="col">{{ t('archiveData.audience') }}</th>
           </tr></thead>
           <tbody><tr v-for="item in page.items" :key="item.id">
             <th scope="row">{{ time(item.observedAtUtc) }}</th><td>{{ archiveStatusLabel(item.status) }}</td>
             <td v-for="key in metricKeys" :key="key" class="text-end">{{ archiveMetricValue(item.metrics[key]) }}</td>
             <td class="text-end">{{ item.coverage == null ? '—' : percent(item.coverage) }}</td>
-            <td v-if="audienceKind && canReadAudience"><v-btn variant="text" size="small" @click="audienceId = item.id">{{ t('archiveData.audience') }}</v-btn></td>
+            <td v-if="audienceKind && canReadArchives"><v-btn variant="text" size="small" @click="audienceId = item.id">{{ t('archiveData.audience') }}</v-btn></td>
           </tr></tbody>
         </AnalyticsTable>
       </template>
@@ -48,7 +51,7 @@
         <OperationsDataTable v-if="comparison" :label="t('archiveData.comparison')" :headers="comparisonHeaders" :rows="comparisonRows"/>
       </form>
     </ContentCard>
-    <ArchiveSnapshotAudience v-if="audienceId && audienceKind && canReadAudience" :key="audienceId" :streamer-id="streamerId"
+    <ArchiveSnapshotAudience v-if="audienceId && audienceKind && canReadArchives" :key="audienceId" :streamer-id="streamerId"
                              :snapshot-id="audienceId" :kind="audienceKind"/>
   </div>
 </template>
@@ -71,11 +74,12 @@ import type { ArchivePage, ArchiveSnapshot, ArchiveSnapshotComparison, ArchiveSn
 import { PERMISSIONS } from '@/models/auth'
 import { useAuthStore } from '@/stores/auth'
 import { formatDate as time, formatNumber } from '@/utilities/format'
+import ArchiveCleanupDialog from './ArchiveCleanupDialog.vue'
 import ArchiveDateFilter from './ArchiveDateFilter.vue'
 import ArchiveSnapshotAudience from './ArchiveSnapshotAudience.vue'
 import { archiveMetricLabel, archiveMetricValue, archiveStatusLabel } from './archiveSnapshotPresentation'
 
-const props = defineProps<{ streamerId: string; kind: ArchiveSnapshotKind; bvid?: string; embedded?: boolean }>()
+const props = defineProps<{ streamerId: string; streamerName?: string; kind: ArchiveSnapshotKind; bvid?: string; embedded?: boolean }>()
 const { t, locale } = useI18n()
 const auth = useAuthStore()
 const page = shallowRef<ArchivePage<ArchiveSnapshot>>()
@@ -93,8 +97,9 @@ const comparisonError = ref('')
 const audienceId = ref('')
 let controller: AbortController | undefined
 let comparisonController: AbortController | undefined
+const metricSlot = computed(() => props.kind === 'videos' ? 'before-apply' : 'end')
 const title = computed(() => t('archiveData.kinds.' + props.kind))
-const canReadAudience = computed(() => auth.hasPermission(PERMISSIONS.viewArchiveSnapshots) && auth.hasPermission(PERMISSIONS.viewArchiveSnapshotAudience))
+const canReadArchives = computed(() => auth.hasPermission(PERMISSIONS.viewLiveArchives))
 const audienceKind = computed(() => props.kind === 'guards' || props.kind === 'medals' ? props.kind : undefined)
 const metricKeys = computed(() => [...new Set((page.value?.items ?? []).flatMap(item => Object.keys(item.metrics)))])
 const metricOptions = computed(() => metricKeys.value.map(key => ({ title: archiveMetricLabel(key), value: key })))
@@ -147,6 +152,11 @@ async function load(number: number): Promise<void>
   finally { if (!signal.aborted) { loading.value = false } }
 }
 
+function afterCleanup(): void {
+  page.value = undefined
+  applyRange(applied.value)
+}
+
 function applyRange(range: {fromUtc?: string; toUtc?: string}): void
 {
   comparisonController?.abort()
@@ -175,15 +185,16 @@ async function compare(): Promise<void>
 }
 
 watch([beforeId, afterId], () => { comparisonController?.abort(); comparing.value = false; comparison.value = undefined; comparisonError.value = '' })
-watch([() => props.streamerId, () => props.kind, () => props.bvid], () =>
+watch([() => props.streamerId, () => props.kind, () => props.bvid, canReadArchives], () =>
 {
+  controller?.abort()
   comparisonController?.abort()
   comparing.value = false
   page.value = comparison.value = undefined
   observations.value = new Map()
   beforeId.value = afterId.value = audienceId.value = ''
   applied.value = {}
-  void load(1)
+  if (canReadArchives.value) { void load(1) }
 }, { immediate: true })
 onScopeDispose(() => { controller?.abort(); comparisonController?.abort() })
 </script>

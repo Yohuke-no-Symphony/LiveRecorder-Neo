@@ -260,7 +260,7 @@ describe('回收站批量彻底删除', () =>
     const segment = entry('segment', { kind: 'Segment', title: '片段甲' })
     const wrapper = await renderTrash([entry('other', { ownerId: 'other' }), recording, segment], 'Admin', true)
     expect(wrapper.get('h1').text()).toBe('回收站管理')
-    expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['全部', '切片', '录播', '录像分段'])
+    expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['全部', '切片', '录播', '录像分段', '场次档案'])
     await checkbox(wrapper, '全选可删除项目').setValue(true)
     expect(wrapper.get('.page-actions').text()).toContain('彻底删除所选（3）')
     wrapper.getComponent({ name: 'VTabs' }).vm.$emit('update:modelValue', 'Clip')
@@ -275,6 +275,20 @@ describe('回收站批量彻底删除', () =>
     await confirmPurge(wrapper)
     expect(purgeTrashEntries).toHaveBeenCalledExactlyOnceWith(['other'], true)
     expect(serverEntries.map(item => item.id)).toEqual([recording.id, segment.id])
+  })
+
+  it('档案管理员仅看到场次档案，可独立恢复或彻底清理', async () =>
+  {
+    const archive = entry('archive', { kind: 'SessionArchive', title: '测试档案' })
+    const wrapper = await renderTrash([archive, entry('media', { kind: 'Session' })], 'User', true,
+      [PERMISSIONS.viewLiveArchives, PERMISSIONS.purgeLiveArchives])
+    expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['全部', '场次档案'])
+    expect(wrapper.get('tbody').text()).toContain(archive.title)
+    expect(wrapper.get('tbody').text()).not.toContain('切片 media')
+    expect(button(wrapper, '恢复').exists()).toBe(true)
+    await button(wrapper, '清空').trigger('click')
+    await confirmPurge(wrapper)
+    expect(purgeTrashEntries).toHaveBeenCalledExactlyOnceWith(['archive'], true)
   })
 
   it('切片与录播清理权限各自决定可见的类型和操作', async () =>

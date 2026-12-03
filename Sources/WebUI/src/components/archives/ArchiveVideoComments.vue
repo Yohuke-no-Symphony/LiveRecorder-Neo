@@ -23,11 +23,12 @@
       </div>
       <ul v-if="page.items.length" class="comment-list">
         <li v-for="item in page.items" :key="item.rpid">
-          <div class="comment-meta">
+          <p v-if="item.isClearedParent" class="text-body-2 text-medium-emphasis">{{ t('archiveData.comments.clearedParent') }}</p>
+          <div v-else class="comment-meta">
             <AnalyticsUserIdentity :user-id="item.uid" :user-name="item.name ?? ''" hide-uid-copy/>
             <time class="text-caption text-medium-emphasis" :datetime="item.publishedAtUtc">{{ formatDate(item.publishedAtUtc) }}</time>
           </div>
-          <p class="comment-text">
+          <p v-if="!item.isClearedParent" class="comment-text">
             <InlineEmoticons :content="item.text" :emoticons="item.emoticons" :resolve-source="commentEmoticonSource"/>
           </p>
           <div class="comment-meta">

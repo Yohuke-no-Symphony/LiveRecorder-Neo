@@ -261,7 +261,7 @@ public sealed class OperationsAnalyticsHistoryHttpTests
         var outsider = await fixture.CreateUserAsync("agent-other@example.test");
         var accounts = fixture.Context.Collection<UserAccount>("users");
         var rights = new PermissionSet([PermissionIds.AGENT_USE, PermissionIds.VIEW_RECORDINGS, PermissionIds.VIEW_LIVE_ARCHIVES,
-            PermissionIds.VIEW_OPERATIONS_ANALYTICS, PermissionIds.VIEW_ARCHIVE_SNAPSHOTS, PermissionIds.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE]);
+            PermissionIds.VIEW_OPERATIONS_ANALYTICS]);
         await accounts.UpdateManyAsync(u => u.Id == user.Id || u.Id == outsider.Id, Builders<UserAccount>.Update.Set(u => u.Permissions, rights));
         var streamer = new Streamer { RoomId = 123, Name = "月光电台", IsMonitored = true };
         await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(streamer);

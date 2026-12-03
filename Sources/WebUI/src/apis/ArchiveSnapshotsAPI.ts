@@ -1,10 +1,12 @@
-import { query, request } from './APIBase'
-import type { ArchiveCollectionStatus, ArchivePage, ArchiveSnapshot, ArchiveSnapshotAudience,
+import { post, query, request } from './APIBase'
+import type { ArchiveAudienceQuery, ArchiveCleanupRequest, ArchiveCollectionStatus, ArchivePage, ArchiveSnapshot, ArchiveSnapshotAudience,
   ArchiveRefreshKind, ArchiveSnapshotComparison, ArchiveSnapshotKind, ArchiveSnapshotQuery, ArchiveVideoCommentPage, ArchiveVideoDirectory } from '@/models/archiveSnapshots'
 
 const streamerPath = (id: string) => 'archives/streamers/' + encodeURIComponent(id)
 
 export const ArchiveSnapshotsAPI = {
+  cleanup: (id: string, scope: ArchiveCleanupRequest, preview: boolean) =>
+    post<{count: number}>(streamerPath(id) + (preview ? '/cleanup/preview' : '/cleanup'), scope),
   collection: (id: string, signal?: AbortSignal) => request<ArchiveCollectionStatus>(streamerPath(id) + '/collection', { signal }),
   setCollection: (id: string, enabled: boolean, signal?: AbortSignal) =>
     request<ArchiveCollectionStatus>(streamerPath(id) + '/collection', { method: 'PUT', body: JSON.stringify({ enabled }), signal }),
@@ -25,7 +27,7 @@ export const ArchiveSnapshotsAPI = {
   comments: (id: string, bvid: string, page: number, rootRpid?: string, signal?: AbortSignal) =>
     request<ArchiveVideoCommentPage>(streamerPath(id) + '/videos/' + encodeURIComponent(bvid) + '/comments'
       + query({ page, rootRpid }), { signal }),
-  audience: (id: string, snapshotId: string, kind: 'guards' | 'medals', page: number, signal?: AbortSignal) =>
+  audience: (id: string, snapshotId: string, filters: ArchiveAudienceQuery, signal?: AbortSignal) =>
     request<ArchivePage<ArchiveSnapshotAudience>>(streamerPath(id) + '/snapshots/' + encodeURIComponent(snapshotId)
-      + '/audience' + query({ kind, page }), { signal }),
+      + '/audience' + query({ ...filters }), { signal }),
 }

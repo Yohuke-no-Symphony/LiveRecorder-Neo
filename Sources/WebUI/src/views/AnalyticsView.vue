@@ -1,15 +1,15 @@
 <template>
   <PageHeader>
-    <template #heading><DataAnalysisNavigation/></template>
-    <AnalyticsExportButton v-if="selectedId && auth.canDownloadLiveArchives" :session-id="selectedId" :range="appliedRange"
+    <template #heading><DataAnalysisNavigation v-if="!previewSessionId"/></template>
+    <AnalyticsExportButton v-if="selectedId && auth.canViewLiveArchives" :session-id="selectedId" :range="appliedRange"
                            :duration-ms="durationMs" :disabled="busy || rangeBusy || !analytics || !selectedSession"/>
-    <v-btn v-if="sessionEnded && auth.canViewOperationsAnalytics" variant="tonal" prepend-icon="mdi-chart-box-outline"
+    <v-btn v-if="!previewSessionId && sessionEnded && auth.canViewOperationsAnalytics" variant="tonal" prepend-icon="mdi-chart-box-outline"
            :to="{path: '/operations-analytics', query: {sessionId: selectedId}}">
       {{ t('archiveData.analysis.toOperations') }}
     </v-btn>
     <v-btn v-if="selectedId" variant="text" icon="mdi-refresh" :aria-label="t('replay.refresh')" :loading="busy || detailLoading"
            @click="refreshSession"/>
-    <v-btn variant="outlined" prepend-icon="mdi-folder-play-outline" append-icon="mdi-chevron-down"
+    <v-btn v-if="!previewSessionId" variant="outlined" prepend-icon="mdi-folder-play-outline" append-icon="mdi-chevron-down"
            class="session-selector" :loading="sessionLoading" :title="selectedSessionLabel"
            :aria-label="t('archives.live')" aria-haspopup="dialog" @click="sessionPickerOpen = true">
       <span class="session-selector-label">{{ selectedSessionLabel || t('archives.live') }}</span>
@@ -18,7 +18,7 @@
       {{ t('archiveData.analysis.returnReport') }}
     </v-btn>
   </PageHeader>
-  <SessionPickerDialog v-model="sessionPickerOpen" :selected-id="selectedId" @select="selectSession"/>
+  <SessionPickerDialog v-if="!previewSessionId" v-model="sessionPickerOpen" :selected-id="selectedId" @select="selectSession"/>
   <ContentLoadError v-if="sessionError" :message="sessionError" @retry="loadLatestSession"/>
   <ContentLoadError v-if="reportError" :message="reportError" @retry="loadReport"/>
   <ContentLoadError v-if="detailError" :message="detailError" @retry="loadDetails"/>
@@ -27,9 +27,9 @@
   <v-snackbar :model-value="Boolean(pinSaveError)" color="error"
               @update:model-value="pinSaveError = $event ? pinSaveError : ''">{{ pinSaveError }}
   </v-snackbar>
-  <div v-if="selectedId || sessionLoading" class="analytics-layout" :class="{ 'analytics-loading': waitingForReport }"
+  <div v-if="selectedId || sessionLoading" class="analytics-layout" :class="{ 'analytics-loading': waitingForReport, 'analytics-preview': previewSessionId }"
        :style="{ '--analytics-controls-height': `${rangePinned ? controlsHeight : 0}px`, '--analytics-navigation-height': `${navigationHeight}px` }">
-    <div ref="navigationElement" class="analytics-navigation">
+    <div v-if="!previewSessionId" ref="navigationElement" class="analytics-navigation">
       <AnalyticsContents :key="`${selectedId}:contents`" :sections="sections" :inert="!selectedId || undefined"
                          :scroll-offset="(rangePinned ? controlsHeight : 0) + navigationHeight"/>
     </div>
@@ -140,6 +140,7 @@ import { isOperationsReportId } from '@/utilities/operationsReportLink'
 import {useSessionPlayableRanges} from '@/composables/useSessionPlayableRanges'
 import SessionPickerDialog from '@/components/library/SessionPickerDialog.vue'
 
+const props = defineProps<{previewSessionId?: string}>()
 const {t} = useI18n()
 const auth = useAuthStore()
 const route = useRoute()
@@ -150,7 +151,7 @@ const latestSession = ref<LiveArchiveSession>()
 const sessionPickerOpen = ref(false)
 const {data: streamers, error: streamerError, load: loadStreamers} = useContentResource(() => LiveArchiveAPI.streamers())
 const selectedId = ref('')
-const sourceReportId = computed(() => typeof route.query.sourceReport === 'string' && isOperationsReportId(route.query.sourceReport) ? route.query.sourceReport : undefined)
+const sourceReportId = computed(() => !props.previewSessionId && typeof route.query.sourceReport === 'string' && isOperationsReportId(route.query.sourceReport) ? route.query.sourceReport : undefined)
 let appliedRouteRangeKey = ''
 const selectedSession = ref<LiveArchiveSession>()
 const canPlay = computed(() => auth.canViewRecordings && selectedSession.value?.id === selectedId.value && selectedSession.value?.mediaState === 'Available')
@@ -175,6 +176,7 @@ const detailLoading = ref(false)
 const detailError = ref('')
 const rangeError = ref('')
 const failedRange = ref<AnalyticsRange>()
+let sessionController: AbortController | undefined
 let generation = 0
 let disposed = false
 let rangeGeneration = 0
@@ -290,7 +292,7 @@ function selectSession(id: string): void {
   }
 }
 
-watch(() => route.query.sessionId, id => {
+watch(() => props.previewSessionId || route.query.sessionId, id => {
   selectedId.value = typeof id === 'string' && id ? id : latestSession.value?.id ?? ''
   if (selectedId.value) {
     sessionError.value = ''
@@ -334,7 +336,7 @@ async function loadReport(): Promise<void> {
   busy.value = true
   reportError.value = ''
   try {
-    const result = await MediaAPI.analytics(selectedId.value)
+    const result = await MediaAPI.analytics(selectedId.value, undefined, sessionController?.signal)
     if (operation === generation) {
       fullAnalytics.value = result
       if (!appliedRange.value) {
@@ -362,7 +364,7 @@ async function loadDetails(): Promise<void> {
   detailLoading.value = true
   detailError.value = ''
   try {
-    const detail = await LiveArchiveAPI.session(selectedId.value)
+    const detail = await LiveArchiveAPI.session(selectedId.value, sessionController?.signal)
     if (operation === generation) {
       durationMs.value = detail.analysisDurationMs ?? detail.durationMs
       selectedSession.value = detail
@@ -384,6 +386,8 @@ function refreshSession(): void {
 }
 
 watch(selectedId, id => {
+  sessionController?.abort()
+  sessionController = id ? new AbortController() : undefined
   generation++
   rangeGeneration++
   rangeController?.abort()
@@ -401,7 +405,7 @@ watch(selectedId, id => {
 }, {immediate: true})
 watch([() => route.query.fromMs, () => route.query.toMs, () => selectedSession.value?.id, fullAnalytics], () =>
 {
-  if (!selectedSession.value || !fullAnalytics.value || selectedSession.value.id !== selectedId.value) { return }
+  if (props.previewSessionId || !selectedSession.value || !fullAnalytics.value || selectedSession.value.id !== selectedId.value) { return }
   const key = [selectedId.value, route.query.fromMs, route.query.toMs].join(':')
   if (key === appliedRouteRangeKey) { return }
   appliedRouteRangeKey = key
@@ -412,11 +416,12 @@ watch([() => route.query.fromMs, () => route.query.toMs, () => selectedSession.v
     selectRange({fromMs: from, toMs: to})
   }
 })
-onMounted(loadStreamers)
+onMounted(() => { if (!props.previewSessionId) { void loadStreamers() } })
 onScopeDispose(() => {
   generation++;
   rangeGeneration++;
   disposed = true;
+  sessionController?.abort()
   clearTimeout(rangeTimer);
   rangeController?.abort();
   controlsObserver?.disconnect()
@@ -544,5 +549,11 @@ onScopeDispose(() => {
     width: 100%;
   }
 
+}
+.analytics-layout.analytics-preview {
+  margin-left: 0;
+}
+.analytics-preview .analytics-controls.is-pinned {
+  top: 0;
 }
 </style>

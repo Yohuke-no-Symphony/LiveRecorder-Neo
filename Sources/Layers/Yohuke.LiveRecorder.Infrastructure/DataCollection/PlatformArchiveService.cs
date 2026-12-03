@@ -12,7 +12,7 @@ using Yohuke.LiveRecorder.Infrastructure.Persistence;
 namespace Yohuke.LiveRecorder.Infrastructure.DataCollection;
 
 /// <summary>读取并比较主播范围内已经发布的平台观测。</summary>
-public sealed class PlatformArchiveService(IMongoContext context, AudienceMedalStore medalStore, PlatformCollectionService collection)
+public sealed partial class PlatformArchiveService(IMongoContext context, AudienceMedalStore medalStore, PlatformCollectionService collection)
 {
     private const int PAGE_SIZE = 30;
 
@@ -127,45 +127,6 @@ public sealed class PlatformArchiveService(IMongoContext context, AudienceMedalS
         return rows.ToDictionary(row => row["_id"].AsString, row => (long?)row["Views"].ToInt64(), StringComparer.Ordinal);
     }
 
-    /// <summary>读取一份已发布的观众观测，调用端先校验观众明细权限。</summary>
-    public async Task<PlatformArchivePage<PlatformArchiveAudience>> AudienceAsync(string streamerId, string kind, string snapshotId,
-        int page, DateTime asOfUtc, CancellationToken ct)
-    {
-        EnsurePage(page);
-        if (kind is not ("medals" or "guards") || !IsId(snapshotId))
-        {
-            throw Invalid();
-        }
-        var streamer = await StreamerAsync(streamerId, ct);
-        if (kind == "guards")
-        {
-            var exists = await Guards.Find(GuardScope(streamer) & Builders<AudienceGuardSnapshot>.Filter.Where(item =>
-                item.Id == snapshotId && item.PublishedAtUtc <= asOfUtc && item.FinishedAtUtc <= asOfUtc)).AnyAsync(ct);
-            if (!exists)
-            {
-                throw Missing();
-            }
-            var rows = await ReadPageAsync(Members, Builders<AudienceGuardMember>.Filter.Eq(item => item.SnapshotId, snapshotId),
-                Builders<AudienceGuardMember>.Sort.Ascending(item => item.Rank).Ascending(item => item.Uid), page, ct);
-            return Map(rows, item => new PlatformArchiveAudience(item.Uid, item.GuardLevel, item.AccompanyDays,
-                UserName: item.UserName, AvatarUrl: item.AvatarUrl));
-        }
-
-        var jobs = await MedalJobsAsync(streamerId, null, null, asOfUtc, 1, [snapshotId], ct);
-        if (jobs.Total != 1)
-        {
-            throw Missing();
-        }
-        var medals = await ReadPageAsync(Medals, MedalScope(snapshotId, asOfUtc), Builders<AudienceMedalSnapshot>.Sort
-            .Ascending(item => item.Id), page, ct);
-        var observations = medals.Items.ToList();
-        await medalStore.ResolveStatesAsync(observations, ct);
-        var uid = streamer.Uid.ToString(CultureInfo.InvariantCulture);
-        return new(observations.Select(item => new PlatformArchiveAudience(item.Uid,
-            MedalLevel: item.Medals.FirstOrDefault(medal => medal.TargetUid == uid)?.Level)).ToArray(), page,
-            PAGE_SIZE, medals.Total, medals.NextPage);
-    }
-
     internal static IReadOnlyDictionary<string, decimal?> Difference(IReadOnlyDictionary<string, decimal?> before,
         IReadOnlyDictionary<string, decimal?> after) => before.Keys.Union(after.Keys, StringComparer.Ordinal)
         .ToDictionary(key => key, key => before.GetValueOrDefault(key) is { } earlier && after.GetValueOrDefault(key) is { } later
@@ -245,7 +206,8 @@ public sealed class PlatformArchiveService(IMongoContext context, AudienceMedalS
     internal static FilterDefinition<AudienceGuardSnapshot> GuardScope(Streamer streamer)
     {
         var uid = streamer.Uid.ToString(CultureInfo.InvariantCulture);
-        return Builders<AudienceGuardSnapshot>.Filter.Where(item => item.RoomId == streamer.RoomId &&
+        return Builders<AudienceGuardSnapshot>.Filter.Ne(item => item.ArchiveDataPurged, true) &
+               Builders<AudienceGuardSnapshot>.Filter.Where(item => item.RoomId == streamer.RoomId &&
             item.StreamerUid == uid && item.State == "Published" && item.PublishedAtUtc != null && item.FinishedAtUtc != null);
     }
 
@@ -321,7 +283,7 @@ public sealed class PlatformArchiveService(IMongoContext context, AudienceMedalS
         var sessionIds = await context.Collection<BroadcastSession>("sessions").Find(item => item.StreamerId == streamerId)
             .Project(item => item.Id).ToListAsync(ct);
         var filter = Builders<AudienceMedalJob>.Filter;
-        return filter.Where(item => item.Kind == "Session" && item.State == "Completed" && item.FinishedAtUtc != null) &
+        return filter.Ne(item => item.ArchiveDataPurged, true) & filter.Where(item => item.Kind == "Session" && item.State == "Completed" && item.FinishedAtUtc != null) &
                filter.In(item => item.SessionId, sessionIds);
     }
 

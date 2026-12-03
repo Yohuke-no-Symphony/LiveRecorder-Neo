@@ -1046,7 +1046,7 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                 {
                     continue;
                 }
-                if (stored is { ArchiveState: SessionArchiveState.Purged } && manifest.Session.ArchiveState != SessionArchiveState.Purged)
+                if (stored is { ArchiveState: SessionArchiveState.Purged or SessionArchiveState.InTrash } && manifest.Session.ArchiveState != stored.ArchiveState)
                 {
                     manifest.Session = stored;
                     manifest.Segments.RemoveAll(segment => segment.Revision != stored.MediaRevision || !File.Exists(MediaPaths.Resolve(paths.RecordsDirectory,

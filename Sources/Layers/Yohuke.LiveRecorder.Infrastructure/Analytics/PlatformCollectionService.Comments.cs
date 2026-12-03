@@ -60,7 +60,7 @@ public sealed partial class PlatformCollectionService
                 (JobFilter.Gte(row => row.FirstCommentPageReceivedAtUtc, archivedAt) |
                     (JobFilter.Eq(row => row.FirstCommentPageReceivedAtUtc, null) & JobFilter.Gte(row => row.FinishedAtUtc, archivedAt)));
         });
-        var completed = JobFilter.Where(row => row.StreamerId == streamerId && row.Kind == VIDEO_COMMENTS && row.State == "Completed");
+        var completed = JobFilter.Ne(row => row.ArchiveDataPurged, true) & JobFilter.Where(row => row.StreamerId == streamerId && row.Kind == VIDEO_COMMENTS && row.State == "Completed");
         var checkpoints = await Jobs.Aggregate().Match(completed & JobFilter.Or(scopes))
             .Group(row => row.Bvid, group => new
             {

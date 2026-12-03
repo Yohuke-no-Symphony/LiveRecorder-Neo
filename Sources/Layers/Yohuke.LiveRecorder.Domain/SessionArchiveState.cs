@@ -7,5 +7,6 @@ public enum SessionArchiveState
     Available,
     NotCaptured,
     Purged,
-    Missing
+    Missing,
+    InTrash
 }

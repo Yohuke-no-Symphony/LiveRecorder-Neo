@@ -229,7 +229,7 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
             .SortByDescending(row => row.ObservedAtUtc).ThenByDescending(row => row.Id).FirstOrDefaultAsync(ct)!;
 
     internal static FilterDefinition<PlatformCollectionJob> PublishedDirectories(string streamerId, DateTime? asOfUtc) =>
-        Builders<PlatformCollectionJob>.Filter.Where(row => row.StreamerId == streamerId && row.Kind == VIDEO_DIRECTORY &&
+        JobFilter.Ne(row => row.ArchiveDataPurged, true) & JobFilter.Where(row => row.StreamerId == streamerId && row.Kind == VIDEO_DIRECTORY &&
             row.State == "Completed" && row.DirectoryComplete && (asOfUtc == null || row.FinishedAtUtc <= asOfUtc));
 
     internal async Task TickAsync(CancellationToken ct)
@@ -371,7 +371,7 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
 
     private async Task<PlatformCollectionSettings> PolicyAsync(CancellationToken ct) => (await settings.GetAsync(ct)).EffectiveDataCollection();
 
-    private Task<FileStream> CommandLockAsync(CancellationToken ct) => MediaJobExecutionLock.AcquireAsync(paths, "audience-medal-commands", ct);
+    private Task<FileStream> CommandLockAsync(CancellationToken ct) => PlatformArchiveCleanupService.AcquireCommandLockAsync(context, paths, ct);
 
     private static string NormalizeKind(string kind) => kind?.Trim().ToUpperInvariant() switch
     {

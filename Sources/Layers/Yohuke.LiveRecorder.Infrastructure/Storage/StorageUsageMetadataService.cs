@@ -7,10 +7,53 @@ using Yohuke.LiveRecorder.Infrastructure.Persistence;
 namespace Yohuke.LiveRecorder.Infrastructure.Storage;
 
 /// <summary>为管理员扫描快照补充身份及文件归属，不修改缓存快照。</summary>
-public sealed class StorageUsageMetadataService(IMongoContext context, IAppPaths paths)
+public sealed class StorageUsageMetadataService(IMongoContext context, IAppPaths paths) : IDisposable
 {
+    private readonly SemaphoreSlim scanGate = new(1, 1);
+    private StorageUsageReport? source;
+    private StorageUsageReport? enriched;
+
     /// <summary>补充直播间、用户名称及实际转码和回收文件归属，不读取凭据字段。</summary>
     public async Task<StorageUsageReport> EnrichAsync(StorageUsageReport report, CancellationToken cancellationToken = default)
+    {
+        await scanGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (ReferenceEquals(source, report))
+            {
+                return enriched!;
+            }
+
+            var database = await ArchiveDatabaseStorage.ReadAsync(context.Database, cancellationToken);
+            StorageUsageReport result;
+            try
+            {
+                result = await EnrichRoomsAsync(report, cancellationToken);
+            }
+            catch (Exception error) when (error is MongoException or TimeoutException)
+            {
+                result = report with { RoomMetadataUnavailable = true };
+            }
+
+            result = result with { ArchiveDatabase = database };
+            cancellationToken.ThrowIfCancellationRequested();
+            source = report;
+            enriched = result;
+            return result;
+        }
+        finally
+        {
+            scanGate.Release();
+        }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        scanGate.Dispose();
+    }
+
+    private async Task<StorageUsageReport> EnrichRoomsAsync(StorageUsageReport report, CancellationToken cancellationToken)
     {
         var roomsTask = context.Collection<Streamer>("streamers").Find(FilterDefinition<Streamer>.Empty)
             .Project(streamer => new StorageRoomUsage
@@ -50,7 +93,7 @@ public sealed class StorageUsageMetadataService(IMongoContext context, IAppPaths
         {
             cancellationToken.ThrowIfCancellationRequested();
             var trashBytes = trashDirectories.GetValueOrDefault("recordings:.trash/" + entry.Id);
-            if (entry.Kind is "Session" or "Segment")
+            if (entry.Kind is "Session" or "Segment" or SessionArchiveTrashService.KIND)
             {
                 var directory = entry.OriginalRelativePath.Split('/', '\\')[0];
                 if (string.IsNullOrEmpty(directory) || directory.StartsWith('.'))

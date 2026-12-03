@@ -118,7 +118,7 @@ const route = useRoute()
 const router = useRouter()
 const props = defineProps<{previewReportId?: string}>()
 const auth = useAuthStore()
-const canViewSnapshots = computed(() => auth.hasPermission(PERMISSIONS.viewArchiveSnapshots))
+const canViewSnapshots = computed(() => auth.hasPermission(PERMISSIONS.viewLiveArchives))
 const prefillError = ref('')
 const prefilled = ref(false)
 let prefillController: AbortController | undefined

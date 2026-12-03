@@ -43,9 +43,10 @@ internal sealed class OperationsGuardAnalyticsService(IMongoContext context, Ope
             {
                 continue;
             }
-            var snapshot = await Snapshots.Find(row => row.RoomId == roomId && row.StreamerUid == room.StreamerId &&
+            var snapshot = await Snapshots.Find(Builders<AudienceGuardSnapshot>.Filter.Ne(row => row.ArchiveDataPurged, true) &
+                Builders<AudienceGuardSnapshot>.Filter.Where(row => row.RoomId == roomId && row.StreamerUid == room.StreamerId &&
                     row.State == "Published" && row.PublishedAtUtc != null && row.PublishedAtUtc <= createdAtUtc &&
-                    row.FinishedAtUtc != null && row.FinishedAtUtc < toUtc && row.FinishedAtUtc <= createdAtUtc)
+                    row.FinishedAtUtc != null && row.FinishedAtUtc < toUtc && row.FinishedAtUtc <= createdAtUtc))
                 .SortByDescending(row => row.FinishedAtUtc).ThenByDescending(row => row.Id)
                 .Project(row => new { row.Id, row.FinishedAtUtc })
                 .FirstOrDefaultAsync(ct);
@@ -65,14 +66,15 @@ internal sealed class OperationsGuardAnalyticsService(IMongoContext context, Ope
         var snapshotIds = references.Values.Select(reference => reference.SnapshotId).ToArray();
         var members = snapshotIds.Length == 0 ? [] :
             await Members.Find(member => member.Uid == user.Uid && snapshotIds.Contains(member.SnapshotId)).ToListAsync(ct);
-        var bySnapshot = members.ToDictionary(member => member.SnapshotId, StringComparer.Ordinal);
+        var cleared = await ClearedAsync(job, ct);
+        var bySnapshot = members.Where(member => !cleared.Contains(member.SnapshotId)).ToDictionary(member => member.SnapshotId, StringComparer.Ordinal);
         var metrics = user.Rooms.ToDictionary(room => room.RoomId, room => room.Metrics, StringComparer.Ordinal);
         var memberships = report.Query.RoomIds.Select(roomId =>
         {
             var snapshot = references.GetValueOrDefault(roomId);
             var totals = metrics.GetValueOrDefault(roomId);
             var member = snapshot is null ? null : bySnapshot.GetValueOrDefault(snapshot.SnapshotId);
-            var observation = ObservationStatus(snapshot, asOf);
+            var observation = ObservationStatus(snapshot, asOf, cleared);
             var status = observation == OBSERVED && member is null ? NOT_LISTED : observation;
             return new OperationsGuardMembership(roomId, snapshot?.SnapshotId, snapshot?.ObservedAtUtc, member?.GuardLevel,
                 member?.AccompanyDays, status, totals?.GuardCount ?? 0, totals?.GuardAmount ?? 0);
@@ -82,7 +84,8 @@ internal sealed class OperationsGuardAnalyticsService(IMongoContext context, Ope
 
     internal async Task<OperationsGuardRoom[]> ReadRoomsAsync(OperationsAnalyticsJob job, OperationsAnalyticsReport report, CancellationToken ct)
     {
-        var key = (job.Id, job.Fingerprint, job.IndexSha256);
+        var cleared = await ClearedAsync(job, ct);
+        var key = (job.Id, job.Fingerprint, job.IndexSha256, string.Join(',', cleared.Order(StringComparer.Ordinal)));
         if (cache.TryGetValue<OperationsGuardRoom[]>(key, out var result) && result is not null)
         {
             return result;
@@ -94,7 +97,7 @@ internal sealed class OperationsGuardAnalyticsService(IMongoContext context, Ope
             {
                 return result;
             }
-            result = await BuildRoomsAsync(job, report, ct);
+            result = await BuildRoomsAsync(job, report, cleared, ct);
             if (result.Length <= CACHE_ROOM_LIMIT)
             {
                 cache.Set(key, result, new MemoryCacheEntryOptions
@@ -116,11 +119,12 @@ internal sealed class OperationsGuardAnalyticsService(IMongoContext context, Ope
         }
     }
 
-    private async Task<OperationsGuardRoom[]> BuildRoomsAsync(OperationsAnalyticsJob job, OperationsAnalyticsReport report, CancellationToken ct)
+    private async Task<OperationsGuardRoom[]> BuildRoomsAsync(OperationsAnalyticsJob job, OperationsAnalyticsReport report,
+        IReadOnlySet<string> cleared, CancellationToken ct)
     {
         var asOf = AsOfUtc(job, report);
         var references = job.GuardSnapshots.ToDictionary(reference => reference.RoomId, StringComparer.Ordinal);
-        var activeSnapshots = references.Values.Where(reference => ObservationStatus(reference, asOf) == OBSERVED)
+        var activeSnapshots = references.Values.Where(reference => ObservationStatus(reference, asOf, cleared) == OBSERVED)
             .ToDictionary(reference => reference.SnapshotId, reference => reference.RoomId, StringComparer.Ordinal);
         var snapshotIds = activeSnapshots.Keys.ToArray();
         var levels = new Dictionary<(string RoomId, string Uid), int>();
@@ -142,7 +146,7 @@ internal sealed class OperationsGuardAnalyticsService(IMongoContext context, Ope
         var accumulators = report.Query.RoomIds.ToDictionary(roomId => roomId, roomId =>
         {
             var snapshot = references.GetValueOrDefault(roomId);
-            return new OperationsGuardRoomAccumulator(roomId, snapshot, ObservationStatus(snapshot, asOf));
+            return new OperationsGuardRoomAccumulator(roomId, snapshot, ObservationStatus(snapshot, asOf, cleared));
         }, StringComparer.Ordinal);
         await foreach (var user in OperationsAnalyticsUserShardReader.ReadAsync(indexes.IndexPath(job), report, ct))
         {
@@ -154,8 +158,30 @@ internal sealed class OperationsGuardAnalyticsService(IMongoContext context, Ope
         return report.Query.RoomIds.Select(roomId => accumulators[roomId].Build()).ToArray();
     }
 
-    private static string ObservationStatus(OperationsGuardSnapshotReference? snapshot, DateTime asOf) =>
-        snapshot is null ? UNAVAILABLE : asOf - snapshot.ObservedAtUtc > Freshness ? STALE : OBSERVED;
+    private async Task<HashSet<string>> ClearedAsync(OperationsAnalyticsJob job, CancellationToken ct)
+    {
+        var ids = job.GuardSnapshots.Select(row => row.SnapshotId).ToArray();
+        if (ids.Length == 0)
+        {
+            return [];
+        }
+        var cleared = await Snapshots.Find(row => ids.Contains(row.Id) && row.ArchiveDataPurged)
+            .Project(row => row.Id).ToListAsync(ct);
+        return cleared.ToHashSet(StringComparer.Ordinal);
+    }
+
+    private static string ObservationStatus(OperationsGuardSnapshotReference? snapshot, DateTime asOf, IReadOnlySet<string> cleared)
+    {
+        if (snapshot is null)
+        {
+            return UNAVAILABLE;
+        }
+        if (cleared.Contains(snapshot.SnapshotId))
+        {
+            return "Purged";
+        }
+        return asOf - snapshot.ObservedAtUtc > Freshness ? STALE : OBSERVED;
+    }
 
     public void Dispose()
     {

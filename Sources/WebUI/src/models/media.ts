@@ -208,6 +208,7 @@ export interface StorageVolume
   trashBytes: number
   freeBytes: number
   cacheBytes: number
+  archiveBytes?: number
   recordingBytes: number
   derivedBytes?: number
   clipBytes: number

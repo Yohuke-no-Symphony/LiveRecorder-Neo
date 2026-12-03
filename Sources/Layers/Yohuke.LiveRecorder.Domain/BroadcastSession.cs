@@ -30,6 +30,7 @@ public sealed class BroadcastSession : Entity
     public bool IsTrashed { get; set; }
     public SessionMediaState MediaState { get; set; }
     public SessionArchiveState ArchiveState { get; set; }
+    public DateTime? ArchivePurgedFromTrashAtUtc { get; set; }
     public double? ArchiveDurationMs { get; set; }
     public double? ArchiveAnalysisDurationMs { get; set; }
     public List<SessionArchiveGap>? ArchiveAnalysisGaps { get; set; }

@@ -468,15 +468,21 @@ public sealed class SessionTrashService(IMongoContext context, ISettingsStore se
         }
         var current = await Sessions.Find(x => x.Id == snapshot.Id).FirstOrDefaultAsync(ct);
         var session = current ?? stored?.Session ?? snapshot;
+        if (stored?.Session.ArchiveState == SessionArchiveState.InTrash)
+        {
+            session.ArchiveState = SessionArchiveState.InTrash;
+        }
         if (stored?.Session.ArchiveState == SessionArchiveState.Purged)
         {
             session.ArchiveState = SessionArchiveState.Purged;
+            session.ArchivePurgedFromTrashAtUtc ??= stored.Session.ArchivePurgedFromTrashAtUtc;
             session.EventSources = [];
             session.HasDanmu = false;
         }
         var restore = state == SessionMediaState.Available;
         var segments = state == SessionMediaState.Purged ? [] : journal.Manifest.Segments;
-        session.ArchiveState = session.ArchiveState == SessionArchiveState.Legacy ? snapshot.ArchiveState : session.ArchiveState;
+        session.ArchiveState = session.ArchiveState == SessionArchiveState.Legacy && snapshot.ArchiveState != SessionArchiveState.InTrash
+            ? snapshot.ArchiveState : session.ArchiveState;
         session.ArchiveDurationMs = snapshot.ArchiveDurationMs ?? session.ArchiveDurationMs;
         session.ArchiveAnalysisDurationMs = snapshot.ArchiveAnalysisDurationMs ?? session.ArchiveAnalysisDurationMs;
         session.ArchiveAnalysisGaps = snapshot.ArchiveAnalysisGaps ?? session.ArchiveAnalysisGaps;

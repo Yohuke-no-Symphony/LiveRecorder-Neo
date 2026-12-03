@@ -27,7 +27,7 @@
   </v-tabs>
   <ContentLoadError v-if="listError" class="mb-4" :message="listError" @retry="loadEntries"/>
   <DataTableLoading v-else-if="!entries" :headers="headers"
-                    :selection="!management || auth.canManageClips || auth.canPurgeRecordings"
+                    :selection="!management || auth.canManageClips || auth.canPurgeRecordings || auth.canPurgeLiveArchives"
                     :label="t(management ? 'shell.nav.trashManagement' : 'shell.nav.trash')"/>
   <v-card v-if="entries">
     <v-data-table
@@ -117,7 +117,7 @@ const props = defineProps<{ management?: boolean }>()
 const {t} = useI18n()
 const auth = useAuthStore()
 const activeKind = ref('All')
-const tabs = computed(() => ['All', 'Clip', 'Session', 'Segment'].filter(kind => kind === 'All' || canSeeManagedKind(kind)))
+const tabs = computed(() => ['All', 'Clip', 'Session', 'Segment', 'SessionArchive'].filter(kind => kind === 'All' || canSeeManagedKind(kind)))
 const {data: entries, loading: listLoading, error: listError, load: loadEntries} = useContentResource(() => MediaAPI.trash(props.management))
 const {data: volumes, loading: storageLoading, error: storageError, load: loadVolumes} = useContentResource(MediaAPI.storage)
 const recordingVolume = computed(() => volumes.value?.find(volume => volume.id === 'recordings'))
@@ -177,6 +177,8 @@ function kindLabel(kind: string): string {
       return t('views.common.clips')
     case 'Session':
       return t('views.common.recording')
+    case 'SessionArchive':
+      return t('views.trash.sessionArchive')
     case 'Segment':
       return t('views.trash.segment')
     default:
@@ -185,6 +187,7 @@ function kindLabel(kind: string): string {
 }
 
 function canSeeManagedKind(kind: string): boolean {
+  if (kind === 'SessionArchive') { return auth.canPurgeLiveArchives }
   return kind === 'Clip' ? auth.canManageClips
     : (kind === 'Session' || kind === 'Segment') && (auth.canManageRecordings || auth.canPurgeRecordings)
 }
@@ -194,11 +197,13 @@ function canManageClip(entry: TrashEntry): boolean {
 }
 
 function canRestore(entry: TrashEntry): boolean {
+  if (entry.kind === 'SessionArchive') { return props.management === true && auth.canPurgeLiveArchives }
   return entry.kind === 'Clip' ? canManageClip(entry)
     : props.management === true && auth.canManageRecordings
 }
 
 function canPurge(entry: TrashEntry): boolean {
+  if (entry.kind === 'SessionArchive') { return props.management === true && auth.canPurgeLiveArchives }
   return entry.kind === 'Clip' ? canManageClip(entry)
     : props.management === true && auth.canPurgeRecordings
 }

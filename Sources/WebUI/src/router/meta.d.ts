@@ -10,6 +10,7 @@ declare module 'vue-router'
     titleKey?: string
     fillViewport?: boolean
     permissions?: readonly string[]
+    anyPermissionGroup?: readonly (readonly string[])[]
     anyPermission?: readonly string[]
     breadcrumbs?: readonly RouteBreadcrumb[]
   }

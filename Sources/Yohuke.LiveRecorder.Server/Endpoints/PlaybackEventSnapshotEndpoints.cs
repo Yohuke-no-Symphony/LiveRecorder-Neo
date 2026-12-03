@@ -52,7 +52,7 @@ public static class PlaybackEventSnapshotEndpoints
             SessionEventSnapshotService snapshots, CancellationToken ct) =>
         {
             var detail = await library.GetAsync(id, ct);
-            if (detail.Session.ArchiveState == SessionArchiveState.Purged)
+            if (detail.Session.ArchiveState is SessionArchiveState.Purged or SessionArchiveState.InTrash)
             {
                 throw new InfrastructureException(MessageCode.LIBRARY_SESSION_NOT_FOUND, 404);
             }

@@ -777,7 +777,7 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
         var session = await context.Collection<BroadcastSession>("sessions").Find(value => value.Id == logicalId).FirstOrDefaultAsync(cancellationToken);
         return session is null ? receipt.LibraryPublished
             : session.IsTrashed || session.IsHidden || !session.ProjectionReady
-              || session.MediaState is SessionMediaState.InTrash or SessionMediaState.Purged || session.ArchiveState == SessionArchiveState.Purged
+              || session.MediaState is SessionMediaState.InTrash or SessionMediaState.Purged || session.ArchiveState is SessionArchiveState.Purged or SessionArchiveState.InTrash
               || receipt.Descriptor.LogicalSessionId is null && session.RecordingAssignmentId != receipt.AssignmentId || session.MediaRevision != 1;
     }
 
