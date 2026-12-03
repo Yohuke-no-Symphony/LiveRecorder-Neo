@@ -17,7 +17,7 @@ import { useAuthStore } from '../src/stores/auth'
 import { formatDate } from '../src/utilities/format'
 import { i18n } from '../src/plugins/i18n'
 
-const api = vi.hoisted(() => ({ snapshots: vi.fn(), compare: vi.fn(), audience: vi.fn(), videos: vi.fn(),
+const api = vi.hoisted(() => ({ snapshots: vi.fn(), compare: vi.fn(), audience: vi.fn(), videos: vi.fn(), comments: vi.fn(),
   collection: vi.fn(), setCollection: vi.fn(), refresh: vi.fn() }))
 const operationsApi = vi.hoisted(() => ({ sources: vi.fn() }))
 vi.mock('../src/apis/ArchiveSnapshotsAPI', () => ({ ArchiveSnapshotsAPI: api }))
@@ -120,12 +120,45 @@ describe('主播历史快照', () =>
     expect(signal.aborted).toBe(true)
     expect(audience.text()).toBe('')
   })
+  it('投稿详情按需加载楼中楼，撤权后立即隐藏正文并取消明细请求', async () =>
+  {
+    const auth = useAuthStore()
+    const bvid = 'BV1xx411c7mD'
+    const base = { uid: '9000000000000001', name: '评论用户', publishedAtUtc: observations[0]!.observedAtUtc, likes: 0 }
+    api.comments.mockImplementation((_streamer: string, _bvid: string, _page: number, root?: string) => Promise.resolve({
+      coverage: 'Complete', archivedCount: 2, archivedReplies: root ? {} : { '100': 1 }, page: 1, pageSize: 30, total: 1,
+      items: [{ ...base, rpid: root ? '101' : '100', text: root ? '楼内发言' : '主楼发言', replyCount: root ? 0 : 1 }],
+    }))
+    const wrapper = mount(ArchiveVideoSnapshots, { props: { streamerId: 'streamer' }, global: {
+      plugins: [i18n], stubs: { ...stubs, VTabs: { name: 'VTabs', emits: ['update:modelValue'], template: '<div><slot/></div>' }, ArchiveSnapshotHistory: true },
+    } })
+    mounted.push(wrapper)
+    await wrapper.get('input[aria-label="搜索标题或输入 BV 号"]').setValue(bvid)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.comments).not.toHaveBeenCalled()
+    wrapper.getComponent({ name: 'VTabs' }).vm.$emit('update:modelValue', 'comments')
+    await flushPromises()
+    expect(wrapper.text()).toContain('已归档 2 条')
+    expect(wrapper.text()).toContain('主楼发言')
+    await wrapper.get('button[aria-expanded="false"]').trigger('click')
+    await flushPromises()
+    expect(api.comments).toHaveBeenLastCalledWith('streamer', bvid, 1, '100', expect.any(AbortSignal))
+    expect(wrapper.text()).toContain('楼内发言')
+    const signal = api.comments.mock.lastCall![4] as AbortSignal
+    auth.user!.permissions = [PERMISSIONS.viewArchiveSnapshots]
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.text()).not.toContain('楼内发言')
+    expect(wrapper.findComponent({ name: 'VTabs' }).exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'ArchiveSnapshotHistory' }).exists()).toBe(true)
+  })
   it('视频目录为空时仍可按BV号查看历史指标', async () =>
   {
     const wrapper = mount(ArchiveVideoSnapshots, { props: { streamerId: 'streamer' }, global: { plugins: [i18n], stubs: { ...stubs, ArchiveSnapshotHistory: true } } })
     mounted.push(wrapper)
     await flushPromises()
-    await wrapper.get('input[aria-label="BV号"]').setValue('BV1xx411c7mD')
+    await wrapper.get('input[aria-label="搜索标题或输入 BV 号"]').setValue('BV1xx411c7mD')
     await wrapper.get('form').trigger('submit')
     expect(wrapper.getComponent({ name: 'ArchiveSnapshotHistory' }).props()).toMatchObject({ bvid: 'BV1xx411c7mD', kind: 'videos', streamerId: 'streamer' })
   })
@@ -136,7 +169,8 @@ describe('主播历史快照', () =>
       coverUrl: 'https://i0.hdslb.com/example.jpg', durationSeconds: 125, latestViews: 0,
     }
     const missing = { bvid: 'BV1xx411c7mE', title: '元数据尚未采集', publishedAtUtc: '2026-12-01T20:30:00Z' }
-    api.videos.mockResolvedValueOnce({ items: [recorded, missing], page: 1, pageSize: 2, total: 3, nextPage: 2, status: 'Completed' })
+    api.videos.mockResolvedValueOnce({ items: [recorded, missing], page: 1, pageSize: 2, total: 3, nextPage: 2, status: 'Completed',
+      observedAtUtc: '2026-12-03T07:21:00Z', fromUtc: '2026-09-04T07:20:00Z', directoryComplete: true })
       .mockResolvedValueOnce({ items: [{ ...recorded, bvid: 'BV1xx411c7mF', title: '下一页的稿件', durationSeconds: 0 }], page: 2,
         pageSize: 2, total: 3, nextPage: null, status: 'Completed' })
     const wrapper = mount(ArchiveVideoSnapshots, { props: { streamerId: 'streamer' }, attachTo: document.body,
@@ -144,6 +178,9 @@ describe('主播历史快照', () =>
     mounted.push(wrapper)
     await flushPromises()
     const [first, second] = wrapper.findAll('button[aria-pressed]')
+    expect(wrapper.get('.card-header').findAll('time').map(element => element.attributes('datetime')))
+      .toEqual(['2026-12-03T07:21:00Z', '2026-09-04T07:20:00Z'])
+    expect(wrapper.text()).not.toContain('已完成')
     expect(first!.attributes('type')).toBe('button')
     expect(first!.get('[id="' + first!.attributes('aria-labelledby') + '"]').text()).toBe(recorded.title)
     expect(first!.get('img').attributes()).toMatchObject({ src: recorded.coverUrl, width: '320', height: '180', alt: '' })
@@ -160,9 +197,19 @@ describe('主播历史快照', () =>
     expect(first!.attributes('aria-pressed')).toBe('true')
     expect(wrapper.getComponent({ name: 'ArchiveSnapshotHistory' }).props()).toMatchObject({ bvid: recorded.bvid, kind: 'videos' })
     expect(document.activeElement).toBe(wrapper.get('section[tabindex="-1"]').element)
+    await wrapper.get('button[aria-label="关闭"]').trigger('click')
+    expect(wrapper.find('.video-detail-dock').exists()).toBe(false)
+    expect(document.activeElement).toBe(first!.element)
+    expect(first!.attributes('aria-pressed')).toBe('false')
+    await first!.trigger('click')
+    await second!.trigger('click')
+    expect(wrapper.getComponent({ name: 'ArchiveSnapshotHistory' }).props('bvid')).toBe(missing.bvid)
+    await wrapper.get('.video-detail-dock').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('.video-detail-dock').exists()).toBe(false)
+    await first!.trigger('click')
     await wrapper.get('button[aria-label="' + i18n.global.t('operationsAnalytics.nextPage') + '"]').trigger('click')
     await flushPromises()
-    expect(api.videos).toHaveBeenLastCalledWith('streamer', 2, expect.any(AbortSignal))
+    expect(api.videos).toHaveBeenLastCalledWith('streamer', 2, '', expect.any(AbortSignal))
     expect(wrapper.get('button[aria-pressed]').text()).toContain('下一页的稿件')
     expect(wrapper.get('.archive-video-duration').text()).toBe('00:00')
     expect(wrapper.getComponent({ name: 'ArchiveSnapshotHistory' }).props('bvid')).toBe(recorded.bvid)
@@ -172,6 +219,41 @@ describe('主播历史快照', () =>
     i18n.global.locale.value = 'ja-JP'
     await flushPromises()
     expect(wrapper.text()).toContain('累計再生数 0')
+  })
+  it('投稿标题查询从首页开始，翻页保留筛选，清空和切换主播会丢弃旧结果', async () =>
+  {
+    const initial = { items: [], page: 1, pageSize: 20, total: 0, status: 'Completed' }
+    api.videos.mockResolvedValue(initial)
+    const wrapper = mount(ArchiveVideoSnapshots, { props: { streamerId: 'first' },
+      global: { plugins: [i18n], stubs: { ...stubs, ArchiveSnapshotHistory: true } } })
+    mounted.push(wrapper)
+    await flushPromises()
+    const field = wrapper.get('input[aria-label="搜索标题或输入 BV 号"]')
+    api.videos.mockResolvedValueOnce({ ...initial, total: 25, nextPage: 2 })
+    await field.setValue('  直播剪辑  ')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.videos).toHaveBeenLastCalledWith('first', 1, '直播剪辑', expect.any(AbortSignal))
+    await wrapper.get('button[aria-label="' + i18n.global.t('operationsAnalytics.nextPage') + '"]').trigger('click')
+    expect(api.videos).toHaveBeenLastCalledWith('first', 2, '直播剪辑', expect.any(AbortSignal))
+    await field.setValue('')
+    expect(api.videos).toHaveBeenLastCalledWith('first', 1, '', expect.any(AbortSignal))
+    let finish!: (page: typeof initial) => void
+    api.videos.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await field.setValue('另一标题')
+    await wrapper.get('form').trigger('submit')
+    const previous = api.videos.mock.lastCall![3] as AbortSignal
+    await wrapper.setProps({ streamerId: 'second' })
+    expect(previous.aborted).toBe(true)
+    expect((field.element as HTMLInputElement).value).toBe('')
+    expect(api.videos).toHaveBeenLastCalledWith('second', 1, '', expect.any(AbortSignal))
+    finish({ ...initial, status: 'Partial' })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(i18n.global.t('archiveData.states.Partial'))
+    await field.setValue('不存在的投稿')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('没有匹配的投稿')
   })
   it('采集任务弹窗从菜单提交可用类型并刷新状态', async () =>
   {

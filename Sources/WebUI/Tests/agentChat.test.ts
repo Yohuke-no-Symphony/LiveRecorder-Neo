@@ -629,6 +629,28 @@ describe('独立 Agent 对话工作台',() =>
     expect(wrapper.get('.agent-mention-badge').attributes('title')).toBe(second)
   })
 
+  it('仅有投稿评论明细权限时可以提及评论作者，撤权后关闭入口', async () =>
+  {
+    mockEditorGeometry()
+    const author = {kind:'user' as const,id:'9007199254740993',name:'评论作者'}
+    const search = vi.spyOn(AgentAPI,'mentions').mockResolvedValue({items:[author]})
+    const wrapper = mount(AgentComposer,{attachTo:document.body,props:{modelValue:'',mentions:[],label:'消息',sendLabel:'发送',
+      canCompose:true,canCancel:false,canMentionRecordings:false,canMentionOperations:false,canMentionUsers:true},
+      global:{plugins:[i18n],stubs:{VIcon:true}}})
+    mounted.push(() => wrapper.unmount())
+    await wrapper.get('.agent-mention-trigger').trigger('click')
+    expect(wrapper.findAll('[role=option]').map(option => option.text())).toEqual(['用户'])
+    await wrapper.get('[role=option]').trigger('click')
+    await flushPromises()
+    expect(search).toHaveBeenCalledWith('',expect.any(AbortSignal),'user')
+    await wrapper.get('[role=option]').trigger('click')
+    expect(wrapper.emitted('update:mentions')!.at(-1)![0]).toEqual([{kind:'user',id:author.id,start:0,length:5}])
+    await wrapper.get('.agent-mention-trigger').trigger('click')
+    await wrapper.setProps({canMentionUsers:false})
+    expect(wrapper.find('[role=listbox]').exists()).toBe(false)
+    expect(wrapper.get('.agent-mention-trigger').attributes('disabled')).toBeDefined()
+  })
+
   it('切换分类中止旧请求，组词期间保留类别，直接输入全角 ＠关键词可搜索所有可见类别', async () =>
   {
     mockEditorGeometry()

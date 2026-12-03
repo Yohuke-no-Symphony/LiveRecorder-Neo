@@ -15,6 +15,7 @@ export interface CollectionWorker
   capabilities: {
     audienceMedalExecutionVersion: number
     guardRosterExecutionVersion: number
+    platformCommentExecutionVersion?: number
     platformCollectionExecutionVersion: number
   }
 }
@@ -42,6 +43,7 @@ export interface DataCollectionSettings
   followersEnabled: boolean
   followerIntervalHours: number
   followerCron?: string | null
+  videoCommentsEnabled?: boolean
   videosEnabled: boolean
   videoIntervalHours: number
   videoCron?: string | null
@@ -54,7 +56,7 @@ export function defaultDataCollectionSettings(): DataCollectionSettings
     workerId: null, accountId: null, requestIntervalSeconds: 10,
     medalsEnabled: true, collectMedalsAfterUpload: true, medalRefreshAfterDays: 7,
     guardsEnabled: true, guardIntervalHours: 24, guardCollectDuringRecording: true, guardRecordingIntervalMinutes: 60,
-    followersEnabled: false, followerIntervalHours: 24, videosEnabled: false, videoIntervalHours: 24, videoLookbackDays: 90,
+    followersEnabled: false, followerIntervalHours: 24, videosEnabled: false, videoCommentsEnabled: false, videoIntervalHours: 24, videoLookbackDays: 90,
   }
 }
 
@@ -63,6 +65,7 @@ export function validDataCollectionSettings(value: DataCollectionSettings): bool
   const integer = (number: number, min: number, max: number) => Number.isInteger(number) && number >= min && number <= max
   return [value.medalsEnabled, value.collectMedalsAfterUpload, value.guardsEnabled, value.guardCollectDuringRecording,
     value.followersEnabled, value.videosEnabled].every(flag => typeof flag === 'boolean')
+    && (value.videoCommentsEnabled === undefined || typeof value.videoCommentsEnabled === 'boolean')
     && (value.accountId === null || typeof value.accountId === 'string')
     && (value.workerId === null || typeof value.workerId === 'string')
     && Number.isFinite(value.requestIntervalSeconds) && value.requestIntervalSeconds >= .1 && value.requestIntervalSeconds <= 86400

@@ -1,6 +1,6 @@
 import { query, request } from './APIBase'
 import type { ArchiveCollectionStatus, ArchivePage, ArchiveSnapshot, ArchiveSnapshotAudience,
-  ArchiveSnapshotComparison, ArchiveSnapshotKind, ArchiveSnapshotQuery, ArchiveVideoDirectory } from '@/models/archiveSnapshots'
+  ArchiveSnapshotComparison, ArchiveSnapshotKind, ArchiveSnapshotQuery, ArchiveVideoCommentPage, ArchiveVideoDirectory } from '@/models/archiveSnapshots'
 
 const streamerPath = (id: string) => 'archives/streamers/' + encodeURIComponent(id)
 
@@ -14,8 +14,11 @@ export const ArchiveSnapshotsAPI = {
     request<ArchivePage<ArchiveSnapshot>>(streamerPath(id) + '/snapshots' + query({ ...filters }), { signal }),
   compare: (id: string, kind: ArchiveSnapshotKind, beforeId: string, afterId: string, bvid?: string, signal?: AbortSignal) =>
     request<ArchiveSnapshotComparison>(streamerPath(id) + '/snapshots/compare' + query({ kind, beforeId, afterId, bvid }), { signal }),
-  videos: (id: string, page: number, signal?: AbortSignal) =>
-    request<ArchiveVideoDirectory>(streamerPath(id) + '/videos' + query({ page }), { signal }),
+  videos: (id: string, page: number, titleQuery: string, signal?: AbortSignal) =>
+    request<ArchiveVideoDirectory>(streamerPath(id) + '/videos' + query({ page, query: titleQuery }), { signal }),
+  comments: (id: string, bvid: string, page: number, rootRpid?: string, signal?: AbortSignal) =>
+    request<ArchiveVideoCommentPage>(streamerPath(id) + '/videos/' + encodeURIComponent(bvid) + '/comments'
+      + query({ page, rootRpid }), { signal }),
   audience: (id: string, snapshotId: string, kind: 'guards' | 'medals', page: number, signal?: AbortSignal) =>
     request<ArchivePage<ArchiveSnapshotAudience>>(streamerPath(id) + '/snapshots/' + encodeURIComponent(snapshotId)
       + '/audience' + query({ kind, page }), { signal }),

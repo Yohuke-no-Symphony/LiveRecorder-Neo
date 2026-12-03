@@ -7,6 +7,7 @@ using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Bilibili;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
+using Yohuke.LiveRecorder.Infrastructure.DataCollection;
 using Yohuke.LiveRecorder.Infrastructure.Jobs;
 using Yohuke.LiveRecorder.Infrastructure.Persistence;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
@@ -16,11 +17,13 @@ namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 /// <summary>管理可恢复的平台资料采集、节点租约与已发布目录。</summary>
 public sealed partial class PlatformCollectionService(IMongoContext context, ISettingsStore settings, IAppPaths paths,
     TimeProvider time, BilibiliService bilibili, AudienceGuardCollectionService guards, AudienceMedalCollectionService medals,
-    ILogger<PlatformCollectionService> logger)
+    VideoCommentArchive commentArchive, ILogger<PlatformCollectionService> logger)
 {
     private const string FOLLOWERS = PlatformCollectionAssignment.FOLLOWERS;
     private const string VIDEO_DIRECTORY = PlatformCollectionAssignment.VIDEO_DIRECTORY;
     private const string VIDEO_STATISTICS = PlatformCollectionAssignment.VIDEO_STATISTICS;
+    private const string VIDEO_COMMENTS = PlatformCollectionAssignment.VIDEO_COMMENTS;
+    private const string VIDEO_REPLIES = PlatformCollectionAssignment.VIDEO_REPLIES;
     private const int PAGE_SIZE = 30;
     private const int MAX_PAGES = 1000;
     private const int MAX_ATTEMPTS = 3;
@@ -53,14 +56,14 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
         }
         if (proposed.WorkerId is { } id && (id != current.WorkerId || proposed.MedalsEnabled != current.MedalsEnabled ||
             proposed.GuardsEnabled != current.GuardsEnabled || proposed.FollowersEnabled != current.FollowersEnabled ||
-            proposed.VideosEnabled != current.VideosEnabled))
+            proposed.VideosEnabled != current.VideosEnabled || proposed.VideoCommentsEnabled != current.VideoCommentsEnabled))
         {
             var worker = await Workers.Find(row => row.Id == id && row.Kind == "Analytics" && row.Enabled).FirstOrDefaultAsync(ct);
             if (worker is null ||
                 proposed.MedalsEnabled && worker.Capabilities.AudienceMedalExecutionVersion < AudienceMedalAssignment.MIN_EXECUTION_VERSION ||
                 proposed.GuardsEnabled && worker.Capabilities.GuardRosterExecutionVersion < GuardRosterAssignment.EXECUTION_VERSION ||
                 proposed.FollowersEnabled && !Supports(worker, FOLLOWERS) ||
-                proposed.VideosEnabled && !Supports(worker, VIDEO_DIRECTORY))
+                proposed.VideosEnabled && (!Supports(worker, VIDEO_DIRECTORY) || proposed.VideoCommentsEnabled && !Supports(worker, VIDEO_COMMENTS)))
             {
                 throw Invalid();
             }
@@ -159,6 +162,10 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
         if (kind == VIDEO_STATISTICS)
         {
             var directory = await ReadPublishedDirectoryAsync(streamerId, ct) ?? throw Invalid(409);
+            if (directory.StreamerUid != streamer.Uid.ToString(CultureInfo.InvariantCulture))
+            {
+                throw Invalid(409);
+            }
             if (directory.ItemCount == 0)
             {
                 return new(kind, "Completed", null, null, null);
@@ -183,11 +190,17 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
     {
         var configuration = await settings.GetAsync(ct);
         var policy = configuration.EffectiveDataCollection();
+        await using var guard = await CommandLockAsync(ct);
+        if (!KindEnabled(policy, VIDEO_COMMENTS))
+        {
+            await Jobs.UpdateManyAsync(row => row.IsActive && (row.Kind == VIDEO_COMMENTS || row.Kind == VIDEO_REPLIES),
+                JobUpdate.Set(row => row.State, "Cancelled").Set(row => row.IsActive, false)
+                    .Set(row => row.FinishedAtUtc, Now).Set(row => row.Error, "SourceUnavailable"), cancellationToken: ct);
+        }
         if (!policy.FollowersEnabled && !policy.VideosEnabled)
         {
             return;
         }
-        await using var guard = await CommandLockAsync(ct);
         await EnsureIndexesAsync(ct);
         var now = Now;
         var zone = TimeZoneInfo.FindSystemTimeZoneById(configuration.TimeZone);
@@ -258,6 +271,7 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
         {
             StreamerId = streamer.Id, StreamerUid = streamer.Uid.ToString(CultureInfo.InvariantCulture),
             Kind = kind, CreatedAtUtc = now, DueAtUtc = now, Provenance = provenance,
+            CollectVideoComments = kind == VIDEO_DIRECTORY && policy.VideoCommentsEnabled,
             VideoFromUtc = kind == VIDEO_DIRECTORY && policy.VideoLookbackDays is { } days ? now.AddDays(-days) : null
         };
         await Jobs.InsertOneAsync(job, cancellationToken: ct);
@@ -273,6 +287,7 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
         var jobKeys = Builders<PlatformCollectionJob>.IndexKeys;
         await Jobs.Indexes.CreateManyAsync([
             new(jobKeys.Ascending(row => row.StreamerId).Ascending(row => row.Kind).Descending(row => row.CreatedAtUtc)),
+            new(jobKeys.Ascending(row => row.StreamerId).Ascending(row => row.Kind).Ascending(row => row.State).Ascending(row => row.Aid)),
             new(jobKeys.Ascending(row => row.DirectoryJobId).Ascending(row => row.Kind).Ascending(row => row.StatisticsBatchId)),
             new(jobKeys.Ascending(row => row.StreamerId).Ascending(row => row.Kind).Ascending(row => row.IsActive).Ascending(row => row.Bvid)),
             new(jobKeys.Ascending(row => row.IsActive).Ascending(row => row.DueAtUtc).Ascending(row => row.CreatedAtUtc))
@@ -283,6 +298,8 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
             .Ascending(row => row.StreamerId).Descending(row => row.ObservedAtUtc)), cancellationToken: ct);
         await Statistics.Indexes.CreateOneAsync(new CreateIndexModel<PlatformVideoStatisticsSnapshot>(Builders<PlatformVideoStatisticsSnapshot>.IndexKeys
             .Ascending(row => row.StreamerId).Ascending(row => row.Bvid).Descending(row => row.ObservedAtUtc)), cancellationToken: ct);
+        await Threads.Indexes.CreateOneAsync(new CreateIndexModel<PlatformCommentThread>(Builders<PlatformCommentThread>.IndexKeys
+            .Ascending(row => row.StreamerId).Ascending(row => row.Aid).Ascending(row => row.LastAttemptedAtUtc).Ascending(row => row.CreatedAtUtc).Ascending(row => row.Id)), cancellationToken: ct);
         indexed = true;
     }
 
@@ -314,6 +331,7 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
         "Guards" => policy.GuardsEnabled,
         FOLLOWERS => policy.FollowersEnabled,
         VIDEO_DIRECTORY or VIDEO_STATISTICS => policy.VideosEnabled,
+        VIDEO_COMMENTS or VIDEO_REPLIES => policy.VideosEnabled && policy.VideoCommentsEnabled,
         _ => false
     };
 

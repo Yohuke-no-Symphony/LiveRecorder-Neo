@@ -1,14 +1,17 @@
 import type { MessageSchema } from '@/localization/types'
 
 export const archiveDataZh = {
-  directoryScope: '目录回溯起点', allVideos: '全量投稿', pageTrend: '趋势展示当前页的观测。',
+  comments: { collect: '采集投稿评论', tab: '评论', count: '已归档 {count} 条', expand: '展开回复', collapse: '收起回复',
+    empty: '没有已归档的回复', coverage: { NotCollected: '尚未采集评论', Partial: '部分采集', Unavailable: '评论区不可用', Complete: '已采完' } },
+  directoryScope: '目录回溯起点', allVideos: '全量投稿',
   title: '主播数据档案', collection: '独立数据采集', enabled: '采集主播数据', refresh: '立即采集',
-  queued: '已提交{kind}采集任务', history: '历史观测', empty: '暂无观测数据', status: '状态', observed: '观测时间',
+  queued: '已提交{kind}采集任务', empty: '暂无观测数据', status: '状态', observed: '观测时间',
   apply: '应用筛选', metric: '指标', value: '数值',
   before: '较早观测', after: '较晚观测', compare: '比较两次观测', delta: '变化', comparison: '两时点比较',
   compareInvalid: '请选择同一数据类型的两个不同观测，较早时间须早于较晚时间。',
   audience: '观众明细', audienceEmpty: '本次观测没有可读取的观众', uid: 'UID', medalLevel: '粉丝牌等级', coverage: '覆盖率',
-  metricLevel: '等级 {level} 人数', videos: '投稿目录', video: '视频', published: '发布时间', bvid: 'BV号',
+  metricLevel: '等级 {level} 人数', videos: '投稿目录', video: '视频', published: '发布时间',
+  searchVideo: '搜索标题或输入 BV 号', search: '搜索', noMatchingVideos: '没有匹配的投稿',
   videoDurationValue: '时长 {value}', videoViewsValue: '累计播放 {value}', videoTrend: '{bvid} 的历史指标',
   selectVideo: '选择视频查看历史指标', kinds: { followers: '粉丝数', medals: '粉丝牌', guards: '大航海', videos: '投稿视频' },
   metrics: { followers: '粉丝数', audience: '观众数', covered: '已覆盖观众', medalHolders: '粉丝牌持有人数',
@@ -41,14 +44,17 @@ export const archiveDataZh = {
 } as const
 
 export const archiveDataEn: MessageSchema<typeof archiveDataZh> = {
-  directoryScope: 'Directory lookback start', allVideos: 'All published videos', pageTrend: 'The trend shows observations on the current page.',
+  comments: { collect: 'Collect video comments', tab: 'Comments', count: '{count} archived', expand: 'Show replies', collapse: 'Hide replies',
+    empty: 'No archived replies', coverage: { NotCollected: 'Comments have not been collected', Partial: 'Partially collected', Unavailable: 'Comments unavailable', Complete: 'Collection complete' } },
+  directoryScope: 'Directory lookback start', allVideos: 'All published videos',
   title: 'Streamer data archives', collection: 'Independent data collection', enabled: 'Collect streamer data', refresh: 'Collect now',
-  queued: 'Collection queued for {kind}', history: 'Historical observations', empty: 'No observations available', status: 'Status', observed: 'Observed at',
+  queued: 'Collection queued for {kind}', empty: 'No observations available', status: 'Status', observed: 'Observed at',
   apply: 'Apply filters', metric: 'Metric', value: 'Value',
   before: 'Earlier observation', after: 'Later observation', compare: 'Compare observations', delta: 'Change', comparison: 'Two-point comparison',
   compareInvalid: 'Choose two different observations of the same data type, with the earlier time before the later time.',
   audience: 'Viewer details', audienceEmpty: 'No readable viewers in this observation', uid: 'UID', medalLevel: 'Fan medal level', coverage: 'Coverage',
-  metricLevel: 'Level {level} viewers', videos: 'Published videos', video: 'Video', published: 'Published at', bvid: 'BV ID',
+  metricLevel: 'Level {level} viewers', videos: 'Published videos', video: 'Video', published: 'Published at',
+  searchVideo: 'Search titles or enter a BV ID', search: 'Search', noMatchingVideos: 'No matching videos',
   videoDurationValue: 'Duration {value}', videoViewsValue: 'Total views {value}', videoTrend: 'Historical metrics for {bvid}',
   selectVideo: 'Select a video to view historical metrics', kinds: { followers: 'Followers', medals: 'Fan medals', guards: 'Guard memberships', videos: 'Published videos' },
   metrics: { followers: 'Followers', audience: 'Viewers', covered: 'Covered viewers', medalHolders: 'Fan medal holders',
@@ -81,14 +87,17 @@ export const archiveDataEn: MessageSchema<typeof archiveDataZh> = {
 }
 
 export const archiveDataJa: MessageSchema<typeof archiveDataZh> = {
-  directoryScope: '投稿一覧の遡及開始', allVideos: 'すべての投稿', pageTrend: 'グラフは現在のページの観測を表示します。',
+  comments: { collect: '投稿コメントを収集', tab: 'コメント', count: '収集済み {count} 件', expand: '返信を表示', collapse: '返信を閉じる',
+    empty: '保存された返信はありません', coverage: { NotCollected: 'コメント未収集', Partial: '一部収集済み', Unavailable: 'コメントを取得できません', Complete: '収集完了' } },
+  directoryScope: '投稿一覧の遡及開始', allVideos: 'すべての投稿',
   title: '配信者データのアーカイブ', collection: '独立したデータ収集', enabled: '配信者データを収集', refresh: '今すぐ収集',
-  queued: '{kind}の収集を予約しました', history: '過去の観測', empty: '観測データがありません', status: '状態', observed: '観測日時',
+  queued: '{kind}の収集を予約しました', empty: '観測データがありません', status: '状態', observed: '観測日時',
   apply: '絞り込みを適用', metric: '指標', value: '値',
   before: '前の観測', after: '後の観測', compare: '2回の観測を比較', delta: '変化', comparison: '2時点の比較',
   compareInvalid: '同じ種類の異なる観測を選び、前の日時が後の日時より早くなるようにしてください。',
   audience: '視聴者の詳細', audienceEmpty: 'この観測には表示できる視聴者がいません', uid: 'UID', medalLevel: 'ファンバッジレベル', coverage: '観測率',
-  metricLevel: 'レベル{level}の人数', videos: '投稿一覧', video: '動画', published: '公開日時', bvid: 'BV番号',
+  metricLevel: 'レベル{level}の人数', videos: '投稿一覧', video: '動画', published: '公開日時',
+  searchVideo: 'タイトルで検索、または BV 番号を入力', search: '検索', noMatchingVideos: '一致する投稿がありません',
   videoDurationValue: '再生時間 {value}', videoViewsValue: '累計再生数 {value}', videoTrend: '{bvid} の過去の指標',
   selectVideo: '動画を選択して過去の指標を表示', kinds: { followers: 'フォロワー数', medals: 'ファンバッジ', guards: '大航海', videos: '投稿動画' },
   metrics: { followers: 'フォロワー数', audience: '視聴者数', covered: '観測済み視聴者', medalHolders: 'ファンバッジ所持者',

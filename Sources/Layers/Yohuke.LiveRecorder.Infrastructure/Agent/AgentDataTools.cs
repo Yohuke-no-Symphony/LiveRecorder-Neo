@@ -21,6 +21,9 @@ public sealed class AgentDataTools
     private readonly AgentRecordingReads recordings;
     private readonly AgentArchiveStore archives;
     private readonly AgentAudienceDirectory audience;
+    private readonly VideoCommentArchive videoComments;
+    private static readonly string[] COMMENT_PERMISSIONS = [PermissionIds.VIEW_ARCHIVE_SNAPSHOTS, PermissionIds.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE];
+    private static readonly string[] LIVE_USER_PERMISSIONS = [PermissionIds.VIEW_LIVE_ARCHIVES, PermissionIds.VIEW_OPERATIONS_ANALYTICS];
     private readonly AgentReportReads reportReads;
     private readonly AgentReportMentions reportMentions;
     private readonly AgentMedalReads medalReads;
@@ -33,11 +36,12 @@ public sealed class AgentDataTools
         OperationsAnalyticsReportService reports, OperationsAnalyticsHistoryService history, AiAnalysisService analysis,
         MediaJobService media, AgentIdentityIndex identities, OperationsAnalyticsRankingService rankings, OperationsAudienceArchiveReader reportArchives,
         ISettingsStore settingsStore, AudienceMedalHistoryService medalHistory, OperationsMedalAnalyticsService medalAnalytics,
-        PlatformArchiveService platformArchives, Library.SessionArchiveService liveArchives)
+        PlatformArchiveService platformArchives, Library.SessionArchiveService liveArchives, VideoCommentArchive videoComments)
     {
         this.context = context;
         this.archives = archives;
         this.audience = audience;
+        this.videoComments = videoComments;
         reportReads = new(context, reports, history, rankings, reportArchives, settingsStore, medalAnalytics);
         medalReads = new(medalHistory);
         platformReads = new(platformArchives, liveArchives);
@@ -51,6 +55,47 @@ public sealed class AgentDataTools
     /// <summary>提供主站原生工具的完整定义。</summary>
     public static JsonArray Describe() => AgentToolDefinitions.Describe();
 
+    internal async Task<JsonArray> AuthorizedToolsAsync(string ownerId, CancellationToken ct)
+    {
+        var user = await UserAsync(ownerId, [], ct);
+        var authorized = new JsonArray();
+        foreach (var tool in Describe())
+        {
+            var definition = tool!["function"]!;
+            var name = definition["name"]!.GetValue<string>();
+            if (name == "search_audience")
+            {
+                var live = CanUseAgent(user, LIVE_USER_PERMISSIONS);
+                var comments = CanUseAgent(user, COMMENT_PERMISSIONS);
+                if (!live && !comments)
+                {
+                    continue;
+                }
+                var parameters = definition["parameters"]!;
+                var sources = new JsonArray();
+                if (live)
+                {
+                    sources.Add("live");
+                }
+                else
+                {
+                    parameters["required"]!.AsArray().Add("source");
+                }
+                if (comments)
+                {
+                    sources.Add("videoComments");
+                }
+                parameters["properties"]!["source"]!["enum"] = sources;
+            }
+            else if (!CanUseAgent(user, PermissionsFor(name)))
+            {
+                continue;
+            }
+            authorized.Add(tool.DeepClone());
+        }
+        return authorized;
+    }
+
     /// <summary>判断工具是否需要用户确认业务写入。</summary>
     public static bool IsWrite(string name) => AgentToolDefinitions.IsWrite(name);
 
@@ -60,6 +105,11 @@ public sealed class AgentDataTools
         if (!AgentToolDefinitions.Tools.TryGetValue(name, out var tool))
         {
             throw AgentToolArguments.Invalid();
+        }
+        if (name == "read_video_comments" || name == "search_audience" &&
+            arguments?["source"] is JsonValue source && source.TryGetValue<string>(out var valueSource) && valueSource.Trim() == "videoComments")
+        {
+            return [PermissionIds.AGENT_USE, ..COMMENT_PERMISSIONS];
         }
         if (name is "list_archive_streamers" or "read_archive_snapshots")
         {
@@ -150,45 +200,106 @@ public sealed class AgentDataTools
             throw AgentToolArguments.Invalid();
         }
         var user = await UserAsync(ownerId, [], ct);
-        var canReadOperations = CanUseAgent(user, [PermissionIds.VIEW_OPERATIONS_ANALYTICS]);
         var canReadArchives = CanUseAgent(user, [PermissionIds.VIEW_LIVE_ARCHIVES]);
-        string[] kinds = kind is not null ? [kind] : !canReadOperations ? ["session", "room"] :
-            canReadArchives ? ["session", "user", "room", "report"] : ["session", "room", "report"];
-        var permissions = DiscoveryPermissions(user, kinds);
-        var pages = await Task.WhenAll(kinds.Select(category => category switch
+        var canReadRooms = canReadArchives || CanUseAgent(user, [PermissionIds.VIEW_RECORDINGS]);
+        var canReadLiveUsers = CanUseAgent(user, LIVE_USER_PERMISSIONS);
+        var canReadComments = CanUseAgent(user, COMMENT_PERMISSIONS);
+        var canReadReports = canReadRooms && CanUseAgent(user, [PermissionIds.VIEW_OPERATIONS_ANALYTICS]);
+        var kinds = new List<string>();
+        if (canReadRooms)
+        {
+            kinds.Add("session");
+        }
+        if (canReadLiveUsers || canReadComments)
+        {
+            kinds.Add("user");
+        }
+        if (canReadRooms)
+        {
+            kinds.Add("room");
+        }
+        if (canReadReports)
+        {
+            kinds.Add("report");
+        }
+        if (kinds.Count == 0 || kind is not null && !kinds.Contains(kind))
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_FORBIDDEN, 403);
+        }
+        var categories = kind is null ? kinds.ToArray() : [kind];
+        var native = categories.Where(category => category != "user" || canReadLiveUsers).ToArray();
+        var permissions = native.Length > 0 ? DiscoveryPermissions(user, native).ToList() : [];
+        var searches = native.Select(category => category switch
         {
             "session" => recordings.FindMentionsAsync(term, ct, mediaOnly: !canReadArchives),
             "report" => reportMentions.SearchAsync(ownerId, term, ct),
             _ => identities.SearchAsync(term, category, ct)
-        }));
+        }).ToList();
+        if (canReadComments && categories.Contains("user"))
+        {
+            permissions.AddRange(COMMENT_PERMISSIONS);
+            searches.Add(CommentMentionsAsync(term, ct));
+        }
+        var pages = await Task.WhenAll(searches);
         var items = pages.SelectMany(page => page.Select((candidate, position) => new { candidate, position }))
             .OrderByDescending(row => row.candidate.Id.Equals(term, StringComparison.OrdinalIgnoreCase))
             .ThenByDescending(row => row.candidate.Name.Equals(term, StringComparison.OrdinalIgnoreCase))
-            .ThenBy(row => row.position).Take(PAGE_SIZE).Select(row => row.candidate);
+            .ThenBy(row => row.position).Select(row => row.candidate).DistinctBy(item => (item.Kind, item.Id)).Take(PAGE_SIZE);
         await RequireAsync(ownerId, permissions, ct);
         return AgentRecordingReads.Json(new { items });
+    }
+
+    private async Task<IReadOnlyList<AgentMentionCandidate>> CommentMentionsAsync(string term, CancellationToken ct)
+    {
+        var authors = await videoComments.SearchAuthorsAsync(null, term, null, DateTime.UtcNow, 1, ct);
+        return authors.Items.Select(author => new AgentMentionCandidate("user", author.Uid, author.Name)).ToArray();
     }
 
     internal async Task<AgentMentionedText> BindAsync(string ownerId, string text, OperationsQuestionMention[] mentions, CancellationToken ct)
     {
         var bindings = mentions.Select(item => new AgentMentionCandidate(item.Kind, item.Id, text.Substring(item.Start + 1, item.Length - 1))).ToArray();
         var user = await UserAsync(ownerId, [], ct);
-        var permissions = DiscoveryPermissions(user, bindings.Select(item => item.Kind));
-        var people = bindings.Where(item => item.Kind is "user" or "room").ToArray();
+        var canReadLiveUsers = CanUseAgent(user, LIVE_USER_PERMISSIONS);
+        var canReadComments = CanUseAgent(user, COMMENT_PERMISSIONS);
+        if (!canReadLiveUsers && !canReadComments && bindings.Any(item => item.Kind == "user"))
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_FORBIDDEN, 403);
+        }
+        var kinds = bindings.Select(item => item.Kind).Where(kind => kind != "user").ToHashSet();
+        if (kinds.Count > 0)
+        {
+            DiscoveryPermissions(user, kinds);
+        }
+        var people = bindings.Where(item => item.Kind == "room" || item.Kind == "user" && canReadLiveUsers).ToArray();
+        var unresolved = bindings.Where(item => item.Kind == "user" && !canReadLiveUsers).ToHashSet();
+        var (origins, streamerUids) = await identities.BindAsync(people, ct, canReadComments ? unresolved : null);
+        if (origins.Length > 0)
+        {
+            kinds.Add("user");
+        }
+        var permissions = kinds.Count > 0 ? DiscoveryPermissions(user, kinds).ToList() : [];
+        if (unresolved.Count > 0)
+        {
+            var now = DateTime.UtcNow;
+            foreach (var candidate in unresolved)
+            {
+                if (!await videoComments.HasAuthorAsync(candidate.Id, candidate.Name, now, ct))
+                {
+                    throw AgentToolArguments.Invalid();
+                }
+            }
+            permissions.AddRange(COMMENT_PERMISSIONS);
+        }
         var selected = bindings.Where(item => item.Kind == "session").ToArray();
-        var (origins, streamerUids) = await identities.BindAsync(people, ct);
         var sessions = selected.Length == 0 ? [] : await recordings.BindMentionsAsync(selected, ct,
             mediaOnly: !permissions.Contains(PermissionIds.VIEW_LIVE_ARCHIVES));
         var reportSources = await reportMentions.BindAsync(ownerId, bindings.Where(item => item.Kind == "report"), ct);
-        if (reportSources.Length > 0)
-        {
-            await RecheckSourcesAsync(ownerId, permissions, reportSources, ct);
-        }
+        await RecheckSourcesAsync(ownerId, permissions, reportSources, ct);
         var verified = mentions.Select(item => item with
         {
             StreamerUid = item.Kind == "room" ? streamerUids.GetValueOrDefault(item.Id) : null
         }).ToArray();
-        return new(System.Text.Json.JsonSerializer.Serialize(new { text, mentions = bindings }, JsonFiles.Options), permissions,
+        return new(System.Text.Json.JsonSerializer.Serialize(new { text, mentions = bindings }, JsonFiles.Options), permissions.Distinct().ToArray(),
             origins.Concat(sessions).Concat(reportSources).Distinct(StringComparer.Ordinal).ToArray(), verified);
     }
 
@@ -241,7 +352,32 @@ public sealed class AgentDataTools
             case "get_session_metrics":
                 result = await recordings.StatsAsync(ownerId, args, asOfUtc, ct, turnId);
                 break;
+            case "read_video_comments":
+                var comments = await videoComments.ReadAsync(args.Text("streamerId"), args.Text("bvid"), AgentRecordingReads.Uid(args),
+                    args.Text("rpid"), asOfUtc, args.Page(), ct, args.Utc("fromUtc"), args.Utc("toUtc"));
+                var entries = comments.Items.Select(comment => new
+                {
+                    comment.StreamerId, comment.Bvid, comment.VideoTitle, comment.Rpid, comment.RootRpid, comment.ParentRpid,
+                    comment.Uid, comment.Name, comment.Text, comment.PublishedAtUtc, comment.ObservedAtUtc, comment.Likes, comment.ReplyCount,
+                    url = $"https://www.bilibili.com/video/{Uri.EscapeDataString(comment.Bvid)}/#reply{Uri.EscapeDataString(comment.Rpid)}"
+                });
+                result = AgentRecordingReads.Json(new { asOfUtc, items = entries, comments.Page, comments.Total, comments.NextPage });
+                break;
+            case "search_audience" when args.Text("source") == "videoComments":
+                if (args.HasAny("roomId", "streamerUid", "fromUtc", "toUtc"))
+                {
+                    throw AgentToolArguments.Invalid();
+                }
+                var authors = await videoComments.SearchAuthorsAsync(AgentRecordingReads.Uid(args), args.Text("query"),
+                    args.Text("streamerId"), asOfUtc, args.Page(), ct);
+                result = AgentRecordingReads.Json(new { items = authors.Items.Select(author => new { kind = "user", id = author.Uid,
+                    author.Uid, author.Name }), authors.Page, authors.Total, authors.NextPage, asOfUtc });
+                break;
             case "search_audience":
+                if (args.Text("source") is not (null or "live") || args.HasAny("streamerId"))
+                {
+                    throw AgentToolArguments.Invalid();
+                }
                 var sessions = await recordings.SessionsAsync(args, asOfUtc, ct);
                 var (users, sessionIds) = await audience.FindAsync(sessions, ownerId, args, asOfUtc, ct, turnId);
                 var offset = (args.Page() - 1) * PAGE_SIZE;

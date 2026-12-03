@@ -7,7 +7,7 @@
       :handle-key="onKeydown" @change="updateInput" @query="detect" @composing="composing = $event"/>
     <div class="agent-input-actions">
       <button type="button" class="agent-mention-trigger" :title="t('agentChat.mentionCandidates')" :aria-label="t('agentChat.mentionCandidates')"
-              :disabled="!canCompose || !canMentionRecordings || !!action" @mousedown.prevent @click="editor?.insertMention()"><v-icon icon="mdi-at" size="19"/></button>
+              :disabled="!canCompose || !categories.length || !!action" @mousedown.prevent @click="editor?.insertMention()"><v-icon icon="mdi-at" size="19"/></button>
       <slot name="preset"/>
       <span class="agent-input-space"/>
       <AgentModelPicker v-model:model="model" v-model:provider-id="providerId" v-model:reasoning-effort="reasoningEffort"
@@ -35,7 +35,7 @@ import AgentModelPicker from './AgentModelPicker.vue'
 
 const props = withDefaults(defineProps<{label: string; sendLabel: string; models?: string[]; defaultModel?: string; providers?: AgentModelProvider[]
   defaultProviderId?: string; defaultReasoningEffort?: string; mentionScope?: string; canCompose: boolean; canCancel: boolean;
-  canMentionRecordings?: boolean; canMentionOperations?: boolean; action?: 'send' | 'cancel'}>(), {canMentionRecordings:true, canMentionOperations:true})
+  canMentionRecordings?: boolean; canMentionOperations?: boolean; canMentionUsers?: boolean; action?: 'send' | 'cancel'}>(), {canMentionRecordings:true, canMentionOperations:true, canMentionUsers:undefined})
 const emit = defineEmits<{submit: []; cancel: []}>()
 const input = defineModel<string>({required:true})
 const mentions = defineModel<AgentMention[]>('mentions', {required:true})
@@ -53,7 +53,14 @@ const items = shallowRef<AgentMentionCandidate[]>([])
 const category = ref<AgentMentionKind>()
 const composing = ref(false)
 const menuOpen = computed(() => !!activeQuery.value && !composing.value)
-const categories = computed<AgentMentionKind[]>(() => props.canMentionOperations ? ['session','user','room','report'] : ['session','room'])
+const categories = computed<AgentMentionKind[]>(() => {
+  const kinds: AgentMentionKind[] = []
+  if (props.canMentionRecordings) { kinds.push('session') }
+  if (props.canMentionUsers ?? (props.canMentionRecordings && props.canMentionOperations)) { kinds.push('user') }
+  if (props.canMentionRecordings) { kinds.push('room') }
+  if (props.canMentionOperations && props.canMentionRecordings) { kinds.push('report') }
+  return kinds
+})
 const showCategories = computed(() => !category.value && activeQuery.value?.query === '')
 const options = computed(() => showCategories.value ? categories.value : items.value)
 const selected = ref(0)
@@ -76,7 +83,7 @@ function updateInput(message: {text: string; mentions: AgentMention[]}): void
 
 function detect(query?: MentionQuery): void
 {
-  if (!props.canMentionRecordings) { query = undefined }
+  if (!categories.value.length) { query = undefined }
   const old = activeQuery.value
   if (!query || query.from !== old?.from) { category.value = undefined }
   if (query?.from !== old?.from || query?.to !== old?.to || query?.query !== old?.query) { activeQuery.value = query }
@@ -91,7 +98,7 @@ function onFocusOut(event: FocusEvent): void
 {
   if (!(event.relatedTarget instanceof Node) || !form.value?.contains(event.relatedTarget)) { resetSearch() }
 }
-watch(() => [props.mentionScope, props.canCompose, props.action, props.canMentionRecordings, props.canMentionOperations], resetSearch)
+watch(() => [props.mentionScope, props.canCompose, props.action, props.canMentionRecordings, props.canMentionOperations, props.canMentionUsers], resetSearch)
 watch([() => activeQuery.value?.query, category, composing], ([query, kind, isComposing], _, onCleanup) => {
   selected.value = 0
   error.value = ''

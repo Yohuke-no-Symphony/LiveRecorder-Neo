@@ -81,7 +81,8 @@ public sealed class PlatformArchiveHttpTests
         {
             StreamerId = streamer.Id, StreamerUid = directory.StreamerUid, DirectoryJobId = directory.Id,
             Bvid = "BV" + index.ToString("D10", System.Globalization.CultureInfo.InvariantCulture),
-            Title = $"投稿 {index}", PublishedAtUtc = now.AddDays(-index - 1), ObservedAtUtc = directory.ObservedAtUtc!.Value,
+            Title = index == 30 ? "投稿 [LIVE.1] 回放" : $"投稿 {index}", PublishedAtUtc = now.AddDays(-index - 1),
+            ObservedAtUtc = directory.ObservedAtUtc!.Value,
             DurationSeconds = index == 0 ? 125 : null, CoverUrl = index == 0 ? "https://i0.hdslb.com/video.jpg" : null
         }).ToArray();
         await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(streamer);
@@ -122,6 +123,15 @@ public sealed class PlatformArchiveHttpTests
         var last = Assert.Single(second.Items);
         Assert.Equal(videos[30].Bvid, last.Bvid);
         Assert.Equal(84, last.LatestViews);
+
+        var byTitle = await fixture.Admin.Client.GetFromJsonAsync<PlatformArchiveVideos>(
+            path + "?query=" + Uri.EscapeDataString("  [live.1]  "));
+        Assert.Equal(1, byTitle!.Total);
+        Assert.Null(byTitle.NextPage);
+        Assert.Equal(last, Assert.Single(byTitle.Items));
+        var empty = await fixture.Admin.Client.GetFromJsonAsync<PlatformArchiveVideos>(path + "?query=.%2A");
+        Assert.Equal(0, empty!.Total);
+        Assert.Empty(empty.Items);
 
         var service = fixture.App.Services.GetRequiredService<PlatformArchiveService>();
         var frozen = await service.VideosAsync(streamer.Id, 1, now.AddHours(-7.5), default, showCurrentState: false);

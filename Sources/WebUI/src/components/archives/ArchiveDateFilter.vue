@@ -4,6 +4,7 @@
       <slot/>
       <DateRangeFields v-model:start-date="from" v-model:end-date="to" class="archive-date-fields" clearable
                        :start-label="t('archives.dateFrom')" :end-label="t('archives.dateTo')"/>
+      <slot name="before-apply"/>
       <v-btn type="submit" variant="tonal" :disabled="invalid">{{ t('archiveData.apply') }}</v-btn>
     </div>
     <v-alert v-if="invalid" type="error" variant="tonal" class="mt-3" role="alert">{{ t('archives.dateInvalid') }}</v-alert>

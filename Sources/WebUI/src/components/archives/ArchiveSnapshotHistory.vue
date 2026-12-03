@@ -1,13 +1,15 @@
 <template>
   <div class="form-stack">
-    <ContentCard :title="title">
-      <template v-if="bvid" #suffix>{{ bvid }}</template>
-      <ArchiveDateFilter :key="streamerId + kind + (bvid ?? '')" @apply="applyRange"/>
+    <ContentCard :title="embedded ? undefined : title" :class="{ 'embedded-history': embedded }">
+      <template v-if="bvid && !embedded" #suffix>{{ bvid }}</template>
+      <ArchiveDateFilter :key="streamerId + kind + (bvid ?? '')" @apply="applyRange">
+        <template v-if="page?.items.length" #before-apply>
+          <v-select v-model="metric" :items="metricOptions" :label="t('archiveData.metric')" density="compact" hide-details/>
+        </template>
+      </ArchiveDateFilter>
       <ContentLoadError v-if="error" class="mt-3" :message="error" @retry="load(requestedPage)"/>
       <v-progress-linear v-if="loading" class="mt-3" indeterminate :aria-label="title"/>
       <template v-if="page?.items.length">
-        <v-select v-model="metric" class="mt-4" :items="metricOptions" :label="t('archiveData.metric')" hide-details/>
-        <p class="text-caption text-medium-emphasis mt-2">{{ t('archiveData.pageTrend') }}</p>
         <EChartSurface v-if="metric && chartData.length" :option="chart" :label="title + ' · ' + archiveMetricLabel(metric)" :height="240"/>
         <AnalyticsTable :label="title" density="compact" max-height="25rem">
           <thead><tr><th scope="col">{{ t('archiveData.observed') }}</th><th scope="col">{{ t('archiveData.status') }}</th>
@@ -69,7 +71,7 @@ import ArchiveDateFilter from './ArchiveDateFilter.vue'
 import ArchiveSnapshotAudience from './ArchiveSnapshotAudience.vue'
 import { archiveMetricLabel, archiveMetricValue, archiveStatusLabel } from './archiveSnapshotPresentation'
 
-const props = defineProps<{ streamerId: string; kind: ArchiveSnapshotKind; bvid?: string }>()
+const props = defineProps<{ streamerId: string; kind: ArchiveSnapshotKind; bvid?: string; embedded?: boolean }>()
 const { t, locale } = useI18n()
 const auth = useAuthStore()
 const page = shallowRef<ArchivePage<ArchiveSnapshot>>()
@@ -87,7 +89,7 @@ const comparisonError = ref('')
 const audienceId = ref('')
 let controller: AbortController | undefined
 let comparisonController: AbortController | undefined
-const title = computed(() => t('archiveData.kinds.' + props.kind) + ' · ' + t('archiveData.history'))
+const title = computed(() => t('archiveData.kinds.' + props.kind))
 const canReadAudience = computed(() => auth.hasPermission(PERMISSIONS.viewArchiveSnapshots) && auth.hasPermission(PERMISSIONS.viewArchiveSnapshotAudience))
 const audienceKind = computed(() => props.kind === 'guards' || props.kind === 'medals' ? props.kind : undefined)
 const metricKeys = computed(() => [...new Set((page.value?.items ?? []).flatMap(item => Object.keys(item.metrics)))])
@@ -181,3 +183,10 @@ watch([() => props.streamerId, () => props.kind, () => props.bvid], () =>
 }, { immediate: true })
 onScopeDispose(() => { controller?.abort(); comparisonController?.abort() })
 </script>
+
+<style scoped>
+.embedded-history {
+  border: 0;
+  border-radius: 0;
+}
+</style>

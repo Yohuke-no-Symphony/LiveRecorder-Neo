@@ -5,6 +5,7 @@ using MongoDB.Driver;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.AI;
 using Yohuke.LiveRecorder.Infrastructure.Agent;
+using Yohuke.LiveRecorder.Infrastructure.DataCollection;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
 
 namespace Yohuke.LiveRecorder.Infrastructure.Persistence;
@@ -21,6 +22,23 @@ public sealed class DatabaseIndexWorker(IMongoContext context, IBootstrapStore b
             {
                 if (bootstrap.IsReady)
                 {
+                    var comments = Builders<VideoCommentVersion>.IndexKeys;
+                    await context.Collection<VideoCommentVersion>(VideoCommentVersion.COLLECTION).Indexes.CreateManyAsync(
+                    [
+                        new(comments.Ascending(row => row.Comment.StreamerId).Ascending(row => row.Comment.Bvid)
+                            .Ascending(row => row.Comment.Rpid).Descending(row => row.Comment.ObservedAtUtc)),
+                        new(comments.Ascending(row => row.Comment.StreamerId).Ascending(row => row.Comment.Bvid)
+                            .Ascending(row => row.Comment.RootRpid).Descending(row => row.Comment.PublishedAtUtc)),
+                        new(comments.Ascending(row => row.Comment.Uid).Descending(row => row.Comment.PublishedAtUtc)),
+                        new(comments.Ascending(row => row.Comment.Rpid))
+                    ], stoppingToken);
+                    var authors = Builders<VideoCommentAuthorAlias>.IndexKeys;
+                    await context.Collection<VideoCommentAuthorAlias>(VideoCommentAuthorAlias.COLLECTION).Indexes.CreateManyAsync(
+                    [
+                        new(authors.Ascending(row => row.Terms).Ascending(row => row.FirstVisibleAtUtc)),
+                        new(authors.Ascending(row => row.Uid).Ascending(row => row.Name).Ascending(row => row.FirstVisibleAtUtc)),
+                        new(authors.Ascending(row => row.StreamerId).Ascending(row => row.FirstVisibleAtUtc))
+                    ], stoppingToken);
                     await context.Collection<AgentConversation>("agent_conversations").Indexes.CreateManyAsync(
                     [
                         new(Builders<AgentConversation>.IndexKeys.Ascending(c => c.OwnerId).Ascending(c => c.Deleted).Descending(c => c.UpdatedAtUtc).Descending(c => c.Id)),

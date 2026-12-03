@@ -215,22 +215,9 @@ public sealed partial class AgentConversationStore
             throw Conflict();
         }
         var model = turn.ModelSnapshot ?? AiProviderCatalogs.Effective(config, true, model: string.IsNullOrEmpty(turn.Model) ? null : turn.Model);
-        var definitions = new JsonArray(UserInputTool.DeepClone());
-        var authorized = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var tool in AgentDataTools.Describe())
-        {
-            var name = tool!["function"]!["name"]!.ToString();
-            try
-            {
-                await data.RequireAsync(chat.OwnerId, AgentDataTools.PermissionsFor(name), ct);
-            }
-            catch (Application.InfrastructureException ex) when (ex.StatusCode is 401 or 403)
-            {
-                continue;
-            }
-            authorized.Add(name);
-            definitions.Add(tool.DeepClone());
-        }
+        var definitions = await data.AuthorizedToolsAsync(chat.OwnerId, ct);
+        var authorized = definitions.Select(tool => tool!["function"]!["name"]!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+        definitions.Insert(0, UserInputTool.DeepClone());
         var past = await Turns.Find(t => t.ConversationId == chat.Id && t.Kind == "chat" && t.Id != id && t.CreatedAtUtc <= turn.CreatedAtUtc &&
             (t.State == "Completed" || t.State == "Interrupted" || t.State == "Stopped")).SortByDescending(t => t.CreatedAtUtc).ThenByDescending(t => t.Id).Limit(40).ToListAsync(ct);
         return new

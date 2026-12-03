@@ -8,7 +8,8 @@ namespace Yohuke.LiveRecorder.Infrastructure.Analytics;
 public static class PlatformCollectionTaskStages
 {
     /// <summary>返回关注数或投稿目录的采集与发布阶段，并为投稿目录附上当前统计批次。</summary>
-    public static IReadOnlyList<TaskStageSummary> Summarize(PlatformCollectionJob job, PlatformVideoStatisticsTaskSummary? statistics = null)
+    public static IReadOnlyList<TaskStageSummary> Summarize(PlatformCollectionJob job, PlatformVideoStatisticsTaskSummary? statistics = null,
+        PlatformVideoStatisticsTaskSummary? comments = null, PlatformVideoStatisticsTaskSummary? replies = null)
     {
         var isDirectory = job.Kind == PlatformCollectionAssignment.VIDEO_DIRECTORY;
         var published = job.State == "Completed" && (!isDirectory || job.DirectoryComplete);
@@ -34,6 +35,13 @@ public static class PlatformCollectionTaskStages
         if (isDirectory)
         {
             stages.Add(VideoStatisticsStage(job, published, failure, statistics));
+            if (job.CollectVideoComments || comments is not null || replies is not null)
+            {
+                var discovering = !published || job.StatisticsBatchId is not null || job.StatisticsScheduledAtUtc is null;
+                stages.Add(CommentStage("CollectingVideoComments", comments, discovering, failure));
+                stages.Add(CommentStage("CollectingVideoReplies", replies,
+                    discovering || comments is { Queued: > 0 } or { Running: > 0 }, failure));
+            }
         }
         return stages;
     }
@@ -155,6 +163,34 @@ public static class PlatformCollectionTaskStages
         }
         return Stage(STAGE, state, statistics.StartedAtUtc, state is "Waiting" or "Running" ? null : statistics.FinishedAtUtc,
             state == "Waiting" ? "WaitingForWorker" : null, statistics.Error, metrics, Progress(processed, statistics.Total));
+    }
+
+    private static TaskStageSummary CommentStage(string id, PlatformVideoStatisticsTaskSummary? work, bool discovering, string? failure)
+    {
+        if (work is null || work.Total == 0)
+        {
+            return Stage(id, discovering && failure is null ? "Pending" : "Skipped");
+        }
+        var processed = work.Completed + work.Failed + work.Cancelled + work.Skipped;
+        var state = work switch
+        {
+            { Running: > 0 } => "Running",
+            { Queued: > 0 } => "Waiting",
+            _ when discovering => "Running",
+            { Completed: > 0, Failed: > 0 } or { Completed: > 0, Cancelled: > 0 } => "Partial",
+            { Failed: > 0 } => "Failed",
+            { Cancelled: > 0 } => "Cancelled",
+            { Completed: > 0 } => "Completed",
+            _ => "Skipped"
+        };
+        List<TaskMetric> metrics = [new("completedPages", work.CompletedPages), new("collectedComments", work.CollectedComments)];
+        if (id == "CollectingVideoReplies")
+        {
+            metrics.Add(new("completedThreads", work.Completed));
+            metrics.Add(new("expectedThreads", work.Total));
+        }
+        return Stage(id, state, work.StartedAtUtc, state is "Running" or "Waiting" ? null : work.FinishedAtUtc,
+            state == "Waiting" ? "WaitingForWorker" : null, work.Error, metrics, Progress(processed, work.Total));
     }
 
     private static TaskStageSummary Stage(string id, string state, DateTime? start = null, DateTime? finish = null,

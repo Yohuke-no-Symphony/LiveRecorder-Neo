@@ -19,6 +19,7 @@ public sealed record PlatformCollectionSettings
     public int FollowerIntervalHours { get; init; } = 24;
     public string? FollowerCron { get; init; }
     public bool VideosEnabled { get; init; }
+    public bool VideoCommentsEnabled { get; init; }
     public int VideoIntervalHours { get; init; } = 24;
     public string? VideoCron { get; init; }
     public int? VideoLookbackDays { get; init; } = 90;

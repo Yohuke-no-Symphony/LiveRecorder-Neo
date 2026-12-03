@@ -69,6 +69,18 @@ public sealed class TaskLogService(TaskHistoryService history, TranscodeWorkerLo
                 .Project(row => row.WorkerId).FirstOrDefaultAsync(cancellationToken);
             logAttempt = null;
         }
+        else if (kind == "platformCollection" && stage is "CollectingVideoComments" or "CollectingVideoReplies")
+        {
+            var jobs = context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+            var parent = await jobs.Find(row => row.Id == id).FirstOrDefaultAsync(cancellationToken);
+            var batch = parent?.StatisticsBatchId ?? parent?.LastStatisticsBatchId;
+            var childKind = stage == "CollectingVideoComments" ? PlatformCollectionAssignment.VIDEO_COMMENTS : PlatformCollectionAssignment.VIDEO_REPLIES;
+            workerId = await jobs.Find(row => row.DirectoryJobId == id && row.StatisticsBatchId == batch &&
+                    row.Kind == childKind && row.WorkerId != null)
+                .SortByDescending(row => row.RequestStartedAtUtc).ThenByDescending(row => row.Id)
+                .Project(row => row.WorkerId).FirstOrDefaultAsync(cancellationToken);
+            logAttempt = null;
+        }
         if (string.IsNullOrWhiteSpace(workerId))
         {
             return new();

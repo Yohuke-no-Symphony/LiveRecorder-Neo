@@ -67,3 +67,24 @@ export interface ArchiveSnapshotQuery
   toUtc?: string
   page: number
 }
+
+export interface ArchivedVideoComment
+{
+  rpid: string
+  rootRpid: string | null
+  parentRpid: string | null
+  uid: string
+  name: string
+  text: string
+  publishedAtUtc: string
+  observedAtUtc: string
+  likes: number | null
+  replyCount: number | null
+}
+
+export interface ArchiveVideoCommentPage extends ArchivePage<ArchivedVideoComment>
+{
+  archivedCount: number
+  coverage: 'NotCollected' | 'Partial' | 'Unavailable' | 'Complete'
+  archivedReplies: Record<string, number>
+}

@@ -31,9 +31,7 @@
         <time class="task-time" :datetime="task.createdAtUtc">{{ formatDate(task.createdAtUtc) }}</time>
       </td>
       <td class="task-description">
-        <button v-if="(administration && task.kind === 'audienceMedal') || ((task.kind === 'platformCollection' || readOnly) && task.stages.length)" type="button" class="task-title"
-                :title="rowTitle(task)" @click="emit('stage', task, '')">{{ rowTitle(task) }}</button>
-        <a v-else-if="task.canViewResults && task.sessionId" class="task-title"
+        <a v-if="task.canViewResults && task.sessionId && !isCollectionTask(task)" class="task-title"
            :title="rowTitle(task)" :href="recordingUrl(task)" target="_blank"
            rel="noopener noreferrer">{{ rowTitle(task) }}</a>
         <strong v-else class="task-title" :title="rowTitle(task)">{{ rowTitle(task) }}</strong>
@@ -47,7 +45,7 @@
                   :title="task.workerOnline === false ? t('taskHistory.workerOffline') : undefined">{{ task.workerId ===
             'local' ? t('taskHistory.localWorker') : task.workerName || task.workerId }}<v-icon v-if="task.workerOnline === false" icon="mdi-lan-disconnect" size="12" class="ml-1"/>
           </v-chip>
-          <v-chip v-else-if="['audienceMedal', 'platformCollection'].includes(task.kind) && ['Preparing', 'Queued', 'Running', 'Paused'].includes(task.state)"
+          <v-chip v-else-if="isCollectionTask(task) && ['Preparing', 'Queued', 'Running', 'Paused'].includes(task.state)"
                   size="x-small">{{ t('taskHistory.unassignedWorker') }}</v-chip>
         </div>
       </td>
@@ -97,6 +95,7 @@ import MedalSessionLink from '@/components/operationsAnalytics/MedalSessionLink.
 
 const props = defineProps<{ items: TaskSummary[]; actionKey?: string; administration: boolean; initialLoading?: boolean; readOnly?: boolean }>()
 const rowTitle = (task: TaskSummary): string => props.readOnly && task.title ? task.title : taskTitle(task)
+const isCollectionTask = (task: TaskSummary): boolean => task.kind === 'audienceMedal' || task.kind === 'platformCollection'
 const emit = defineEmits<{
   stage: [task: TaskSummary, id: string];
   action: [task: TaskSummary, action: 'cancel' | 'retry'];
@@ -142,8 +141,12 @@ function actions(task: TaskSummary): TaskAction[] {
   if (task.canRetry && !retired) {
     result.push({key: 'retry', label: t('taskHistory.retry'), icon: 'mdi-refresh', color: 'primary'})
   }
-  if (props.administration && auth.isAdmin && task.kind === 'audienceMedal' && task.canResume) {
-    result.push({key: 'resume', label: t('audienceMedals.resume'), icon: 'mdi-play', color: 'primary'})
+  if (props.administration && auth.isAdmin && task.kind === 'audienceMedal') {
+    if (task.canResume) {
+      result.push({key: 'resume', label: t('audienceMedals.resume'), icon: 'mdi-play', color: 'primary'})
+    } else if (!task.stages.length) {
+      result.push({key: 'details', label: t('audienceMedals.taskDetails'), icon: 'mdi-information-outline'})
+    }
   }
   if (task.type === 'Merge' && task.state === 'Completed' && auth.canDownloadRecordings) {
     for (let index = 0; index < task.outputCount; index++) {
@@ -178,6 +181,8 @@ function activate(task: TaskSummary, action: string): void {
     emit('action', task, action)
   } else if (action === 'resume') {
     emit('stage', task, 'CollectingMedals')
+  } else if (action === 'details') {
+    emit('stage', task, '')
   } else if (action === 'delete') {
     emit('delete', task)
   } else if (action === 'interrupt') {
@@ -229,13 +234,7 @@ function duration(task: TaskSummary): string {
   white-space: nowrap;
 }
 
-button.task-title {
-  max-width: 100%;
-  text-align: start;
-}
-
-a.task-title:hover,
-button.task-title:hover {
+a.task-title:hover {
   color: rgb(var(--v-theme-primary));
 }
 

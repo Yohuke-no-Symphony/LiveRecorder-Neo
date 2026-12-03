@@ -12,6 +12,16 @@ public sealed class PlatformCollectionJob : Entity
     public string State { get; set; } = "Queued";
     public bool IsActive { get; set; } = true;
     public string? Bvid { get; set; }
+    public string? Aid { get; init; }
+    public string? VideoTitle { get; init; }
+    public string? RootRpid { get; init; }
+    public bool CollectVideoComments { get; set; }
+    public string[]? RotatingRootRpids { get; set; }
+    public string? CommentCursor { get; set; }
+    public DateTime? CommentCutoffUtc { get; init; }
+    public DateTime? NewestCommentUtc { get; set; }
+    public long? ExpectedReplyCount { get; init; }
+    public int CompletedPages { get; set; }
     public string? DirectoryJobId { get; set; }
     public DateTime DueAtUtc { get; set; }
     public DateTime? ObservedAtUtc { get; set; }

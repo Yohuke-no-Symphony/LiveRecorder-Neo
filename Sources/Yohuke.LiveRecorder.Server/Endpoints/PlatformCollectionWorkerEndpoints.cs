@@ -12,7 +12,7 @@ namespace Yohuke.LiveRecorder.Server.Endpoints;
 /// <summary>向已认证的运营分析节点提供平台采集租约。</summary>
 public static class PlatformCollectionWorkerEndpoints
 {
-    private const int MAXIMUM_BODY_BYTES = 128 * 1024;
+    private const int MAXIMUM_BODY_BYTES = 1024 * 1024;
 
     /// <summary>注册采集领取、受限账号凭据和结构化结果回传接口。</summary>
     public static void MapPlatformCollectionWorkerEndpoints(this IEndpointRouteBuilder endpoints)

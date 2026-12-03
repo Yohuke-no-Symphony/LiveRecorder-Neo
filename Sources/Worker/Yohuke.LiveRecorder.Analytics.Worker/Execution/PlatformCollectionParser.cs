@@ -7,7 +7,8 @@ namespace Yohuke.LiveRecorder.Analytics.Worker.Execution;
 
 internal static class PlatformCollectionParser
 {
-    internal static PlatformCollectionResult Parse(JsonElement root, PlatformCollectionAssignment assignment, DateTime observedAtUtc)
+    internal static PlatformCollectionResult Parse(JsonElement root, PlatformCollectionAssignment assignment, DateTime observedAtUtc,
+        Action<string>? reportInvalidDirectoryField = null)
     {
         var code = Number(root, "code");
         if (code is -352 or -412 or -429 or -509)
@@ -17,6 +18,17 @@ internal static class PlatformCollectionParser
         if (assignment.Kind == PlatformCollectionAssignment.VIDEO_STATISTICS && code is -404 or -403 or 62002 or 62004 or 62012)
         {
             return Result("Unavailable", assignment, observedAtUtc, "VideoUnavailable");
+        }
+        if (assignment.Kind is PlatformCollectionAssignment.VIDEO_COMMENTS or PlatformCollectionAssignment.VIDEO_REPLIES)
+        {
+            if (code == 12002)
+            {
+                return Result("Unavailable", assignment, observedAtUtc, "CommentsClosed");
+            }
+            if (code is -404 or -403)
+            {
+                return Result("Unavailable", assignment, observedAtUtc, "VisibilityUnavailable");
+            }
         }
         if (code is null)
         {
@@ -30,13 +42,19 @@ internal static class PlatformCollectionParser
         }
         if (Object(root, "data") is not { } data)
         {
+            if (assignment.Kind == PlatformCollectionAssignment.VIDEO_DIRECTORY)
+            {
+                reportInvalidDirectoryField?.Invoke("data");
+            }
             return Result("Failed", assignment, observedAtUtc, "InvalidResponse");
         }
         return assignment.Kind switch
         {
             PlatformCollectionAssignment.FOLLOWERS => Followers(data, assignment, observedAtUtc),
-            PlatformCollectionAssignment.VIDEO_DIRECTORY => Directory(data, assignment, observedAtUtc),
+            PlatformCollectionAssignment.VIDEO_DIRECTORY => Directory(data, assignment, observedAtUtc, reportInvalidDirectoryField),
             PlatformCollectionAssignment.VIDEO_STATISTICS => Statistics(data, assignment, observedAtUtc),
+            PlatformCollectionAssignment.VIDEO_COMMENTS or PlatformCollectionAssignment.VIDEO_REPLIES =>
+                PlatformCommentParser.Parse(data, assignment, observedAtUtc, reportInvalidDirectoryField),
             _ => Result("Failed", assignment, observedAtUtc, "InvalidAssignment")
         };
     }
@@ -51,18 +69,37 @@ internal static class PlatformCollectionParser
         return new("Complete", assignment.Kind, observedAtUtc, FollowerCount: count);
     }
 
-    private static PlatformCollectionResult Directory(JsonElement data, PlatformCollectionAssignment assignment, DateTime observedAtUtc)
+    private static PlatformCollectionResult Directory(JsonElement data, PlatformCollectionAssignment assignment, DateTime observedAtUtc,
+        Action<string>? reportInvalidField)
     {
         if (data.TryGetProperty("is_risk", out var risk) && risk.ValueKind == JsonValueKind.True ||
             Text(data, "v_voucher") is { Length: > 0 })
         {
             return Result("RateLimited", assignment, observedAtUtc, "PlatformCooldown");
         }
-        if (Object(data, "page") is not { } page || Count(page, "count") is not { } count ||
-            Number(page, "pn") != assignment.Page || Number(page, "ps") != assignment.PageSize ||
-            Object(data, "list") is not { } list || !list.TryGetProperty("vlist", out var rows))
+        if (Object(data, "page") is not { } page)
         {
-            return Result("Failed", assignment, observedAtUtc, "InvalidResponse");
+            return Invalid("data.page");
+        }
+        if (Count(page, "count") is not { } count)
+        {
+            return Invalid("data.page.count");
+        }
+        if (Number(page, "pn") != assignment.Page)
+        {
+            return Invalid("data.page.pn");
+        }
+        if (Number(page, "ps") != assignment.PageSize)
+        {
+            return Invalid("data.page.ps");
+        }
+        if (Object(data, "list") is not { } list)
+        {
+            return Invalid("data.list");
+        }
+        if (!list.TryGetProperty("vlist", out var rows))
+        {
+            return Invalid("data.list.vlist");
         }
         if (rows.ValueKind == JsonValueKind.Null && count == 0)
         {
@@ -70,22 +107,42 @@ internal static class PlatformCollectionParser
         }
         if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > assignment.PageSize)
         {
-            return Result("Failed", assignment, observedAtUtc, "InvalidResponse");
+            return Invalid("data.list.vlist");
         }
         var videos = new Dictionary<string, PlatformVideoDirectoryItem>(StringComparer.Ordinal);
+        var rowIndex = 0;
         foreach (var row in rows.EnumerateArray())
         {
-            var bvid = Text(row, "bvid");
-            var title = Text(row, "title");
-            var owner = Id(row, "mid");
-            var hasOwner = row.ValueKind == JsonValueKind.Object && row.TryGetProperty("mid", out _);
-            if (!IsBvid(bvid) || Id(row, "aid") is not { } aid || hasOwner && owner != assignment.StreamerUid ||
-                title is not { Length: > 0 and <= 512 } || Number(row, "created") is not { } created || created is < 0 or > 253402300799)
+            if (row.ValueKind != JsonValueKind.Object)
             {
-                return Result("Failed", assignment, observedAtUtc, "InvalidResponse");
+                return Invalid($"data.list.vlist[{rowIndex}]");
+            }
+            var bvid = Text(row, "bvid");
+            if (!IsBvid(bvid))
+            {
+                return Invalid($"data.list.vlist[{rowIndex}].bvid");
+            }
+            if (Id(row, "aid") is not { } aid)
+            {
+                return Invalid($"data.list.vlist[{rowIndex}].aid");
+            }
+            if (row.TryGetProperty("mid", out _) && (Id(row, "mid") is not { } ownerUid ||
+                ownerUid != assignment.StreamerUid && Number(row, "is_union_video") != 1))
+            {
+                return Invalid($"data.list.vlist[{rowIndex}].mid");
+            }
+            var title = Text(row, "title");
+            if (title is not { Length: > 0 and <= 512 })
+            {
+                return Invalid($"data.list.vlist[{rowIndex}].title");
+            }
+            if (Number(row, "created") is not { } created || created is < 0 or > 253402300799)
+            {
+                return Invalid($"data.list.vlist[{rowIndex}].created");
             }
             videos[bvid!] = new(bvid!, aid, assignment.StreamerUid, title, DateTimeOffset.FromUnixTimeSeconds(created).UtcDateTime,
                 Cover(Text(row, "pic")), Duration(Text(row, "length")));
+            rowIndex++;
         }
         if (count == 0 && videos.Count != 0 || count > 0 && videos.Count == 0 && (long)(assignment.Page - 1) * assignment.PageSize < count)
         {
@@ -93,12 +150,19 @@ internal static class PlatformCollectionParser
         }
         return new("Complete", assignment.Kind, observedAtUtc,
             Directory: new(assignment.Page, assignment.PageSize, count, videos.Values.ToArray()));
+
+        PlatformCollectionResult Invalid(string field)
+        {
+            reportInvalidField?.Invoke(field);
+            return Result("Failed", assignment, observedAtUtc, "InvalidResponse");
+        }
     }
 
     private static PlatformCollectionResult Statistics(JsonElement data, PlatformCollectionAssignment assignment, DateTime observedAtUtc)
     {
         if (Text(data, "bvid") != assignment.Bvid || Id(data, "aid") is not { } aid ||
-            Object(data, "owner") is not { } owner || Id(owner, "mid") != assignment.StreamerUid ||
+            Object(data, "owner") is not { } owner || Id(owner, "mid") is not { } ownerUid ||
+            ownerUid != assignment.StreamerUid && !HasCollaborator(data, assignment.StreamerUid) ||
             Object(data, "stat") is not { } stat)
         {
             return Result("Failed", assignment, observedAtUtc, "InvalidResponse");
@@ -111,6 +175,10 @@ internal static class PlatformCollectionParser
         }
         return new("Complete", assignment.Kind, observedAtUtc, Video: video);
     }
+
+    private static bool HasCollaborator(JsonElement data, string streamerUid) =>
+        data.TryGetProperty("staff", out var staff) && staff.ValueKind == JsonValueKind.Array &&
+        staff.EnumerateArray().Any(member => Id(member, "mid") == streamerUid);
 
     private static string? Cover(string? value)
     {

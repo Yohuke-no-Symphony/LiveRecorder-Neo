@@ -1,0 +1,153 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.WebUtilities;
+using Xunit;
+using Yohuke.DanmuCore.Apis;
+using Yohuke.LiveRecorder.Analytics.Contracts;
+using Yohuke.LiveRecorder.Analytics.Worker.Execution;
+using static Yohuke.LiveRecorder.Analytics.Contracts.PlatformCollectionAssignment;
+
+namespace Yohuke.LiveRecorder.Http.Tests;
+
+/// <summary>验证投稿评论请求、游标续页、楼层来源和不可见状态。</summary>
+public sealed class PlatformCommentWorkerTests
+{
+    private const string ROOT = "9007199254740993";
+    private const string OFFSET = """{"direction":1,"data":{"cursor":"评论+3/4"}}""";
+    private const string NAV = """{"code":0,"data":{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}""";
+
+    [Fact]
+    public void DeduplicatesPinnedRootAndReturnsOpaqueContinuationWithoutInliningPreviewReplies()
+    {
+        var first = Row(ROOT, "0", "0");
+        var reply = new
+        {
+            code = 0, data = new
+            {
+                cursor = new { is_end = false, next = 2, pagination_reply = new { next_offset = OFFSET } },
+                replies = new[] { first }, top = new { upper = first, admin = Row("201", "0", "0") }
+            }
+        };
+        var result = PlatformCollectionParser.Parse(JsonSerializer.SerializeToElement(reply), Lease(VIDEO_COMMENTS), DateTime.UtcNow);
+        var page = Assert.IsType<PlatformCommentPage>(result.Comments);
+        Assert.True(page.HasMore);
+        Assert.Equal("offset:" + OFFSET, page.NextCursor);
+        Assert.Equal([ROOT, "201"], page.Items.Select(item => item.Rpid));
+        var root = page.Items[0];
+        Assert.Equal("9007199254740995", root.Uid);
+        Assert.Null(root.RootRpid);
+        Assert.Null(root.ParentRpid);
+        Assert.Null(root.Likes);
+        Assert.Equal(11, root.ReplyCount);
+        Assert.Equal("一条评论", root.Text);
+    }
+
+    [Fact]
+    public void BindsNestedReplyToVideoRootAndItsActualParentOnLastPage()
+    {
+        var response = new
+        {
+            code = 0, data = new { page = new { num = 2, size = 10, count = 11 }, root = new { oid = 170001, rpid = ROOT },
+                replies = new[] { Row("301", ROOT, "300") } }
+        };
+        var lease = Lease(VIDEO_REPLIES) with { Page = 2 };
+        var result = PlatformCollectionParser.Parse(JsonSerializer.SerializeToElement(response), lease, DateTime.UtcNow);
+        var page = Assert.IsType<PlatformCommentPage>(result.Comments);
+        Assert.False(page.HasMore);
+        Assert.Null(page.NextCursor);
+        var item = Assert.Single(page.Items);
+        Assert.Equal(ROOT, item.RootRpid);
+        Assert.Equal("300", item.ParentRpid);
+        Assert.Equal(DateTimeKind.Utc, item.PublishedAtUtc.Kind);
+        var mismatched = PlatformCollectionParser.Parse(JsonSerializer.SerializeToElement(response), lease with { RootRpid = "100" }, DateTime.UtcNow);
+        Assert.Equal("InvalidResponse", mismatched.Error);
+    }
+
+    [Theory]
+    [InlineData(VIDEO_COMMENTS, """{"code":0,"data":{"cursor":{"is_end":true},"replies":null}}""", "Complete", null)]
+    [InlineData(VIDEO_COMMENTS, """{"code":0,"data":{"cursor":{"is_end":true,"all_count":2},"replies":null}}""", "Unavailable", "VisibilityUnavailable")]
+    [InlineData(VIDEO_COMMENTS, """{"code":0,"data":{"page":{"num":0,"size":0,"count":0},"replies":null}}""", "Failed", "InvalidResponse")]
+    [InlineData(VIDEO_COMMENTS, """{"code":0,"data":{"cursor":{"is_end":false,"next":2},"replies":null}}""", "Failed", "InvalidResponse")]
+    [InlineData(VIDEO_REPLIES, """{"code":0,"data":{"page":{"num":1,"size":10,"count":3},"replies":null}}""", "Failed", "InvalidResponse")]
+    [InlineData(VIDEO_REPLIES, """{"code":0,"data":{"page":{"num":1,"size":10,"count":0},"replies":[]}}""", "Complete", null)]
+    [InlineData(VIDEO_REPLIES, """{"code":12002,"message":"评论区已关闭"}""", "Unavailable", "CommentsClosed")]
+    [InlineData(VIDEO_COMMENTS, """{"code":-403}""", "Unavailable", "VisibilityUnavailable")]
+    [InlineData(VIDEO_COMMENTS, """{"code":-352}""", "RateLimited", "PlatformCooldown")]
+    [InlineData(VIDEO_COMMENTS, """{"code":0,"data":{"v_voucher":"challenge"}}""", "RateLimited", "PlatformCooldown")]
+    public void DistinguishesVerifiedEmptyPagesFromUnavailableOrIncompleteSource(string kind, string body, string status, string? error)
+    {
+        using var json = JsonDocument.Parse(body);
+        var result = PlatformCollectionParser.Parse(json.RootElement, Lease(kind), DateTime.UtcNow);
+        Assert.Equal(status, result.Status);
+        Assert.Equal(error, result.Error);
+        if (status == "Complete")
+        {
+            Assert.Empty(result.Comments!.Items);
+            Assert.False(result.Comments.HasMore);
+        }
+        else
+        {
+            Assert.Null(result.Comments);
+        }
+    }
+
+    [Theory]
+    [InlineData(VIDEO_COMMENTS)]
+    [InlineData(VIDEO_REPLIES)]
+    public async Task RequestsAssignedCommentPageWithScopedCookieAndHonorsPlatformCooldown(string kind)
+    {
+        var calls = 0;
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (request, _) =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath.EndsWith("/nav", StringComparison.Ordinal))
+            {
+                Assert.False(request.Headers.Contains("Cookie"));
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(NAV) });
+            }
+            calls++;
+            var query = QueryHelpers.ParseQuery(uri.Query);
+            Assert.Equal("170001", query["oid"].ToString());
+            Assert.Equal("1", query["type"].ToString());
+            Assert.Contains("SESSDATA=fixture", Assert.Single(request.Headers.GetValues("Cookie")));
+            if (kind == VIDEO_COMMENTS)
+            {
+                Assert.Equal("/x/v2/reply/wbi/main", uri.AbsolutePath);
+                using var pagination = JsonDocument.Parse(query["pagination_str"].ToString());
+                Assert.Equal(OFFSET, pagination.RootElement.GetProperty("offset").GetString());
+                Assert.Equal("2", query["mode"].ToString());
+                var mixin = BilibiliWbiSigner.GetMixinKey("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45");
+                var signed = string.Join("&", query.Where(pair => pair.Key != "w_rid").OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                    .Select(pair => pair.Key + "=" + Uri.EscapeDataString(pair.Value.ToString()))) + mixin;
+                Assert.Equal(Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(signed))).ToLowerInvariant(), query["w_rid"].ToString());
+            }
+            else
+            {
+                Assert.Equal("/x/v2/reply/reply", uri.AbsolutePath);
+                Assert.Equal(ROOT, query["root"].ToString());
+                Assert.Equal("2", query["pn"].ToString());
+            }
+            var limited = new HttpResponseMessage(HttpStatusCode.PreconditionFailed);
+            limited.Headers.RetryAfter = new(TimeSpan.FromSeconds(15));
+            return Task.FromResult(limited);
+        }));
+        var lease = Lease(kind) with { Page = 2, CommentCursor = kind == VIDEO_COMMENTS ? "offset:" + OFFSET : null };
+        var result = await reader.ReadAsync(lease, new("123", "SESSDATA=fixture"), default);
+        Assert.Equal(1, calls);
+        Assert.Equal("RateLimited", result.Status);
+        Assert.Equal(15, result.RetryAfterSeconds);
+    }
+
+    private static object Row(string rpid, string root, string parent) => new
+    {
+        rpid, oid = 170001, mid = "9007199254740995", root, parent, ctime = 1730000000, rcount = 11,
+        member = new { mid = "9007199254740995", uname = "观众" }, content = new { message = "一条评论" },
+        replies = new[] { new { rpid = 301 } }
+    };
+
+    private static PlatformCollectionAssignment Lease(string kind) => new("job", kind, "123", "token", DateTime.UtcNow.AddMinutes(2),
+        0.1, PageSize: kind == VIDEO_COMMENTS ? COMMENT_ROOT_PAGE_SIZE : COMMENT_PAGE_SIZE, Bvid: "BV17x411w7KC", Aid: "170001",
+        RootRpid: kind == VIDEO_REPLIES ? ROOT : null, DirectoryJobId: "directory");
+}

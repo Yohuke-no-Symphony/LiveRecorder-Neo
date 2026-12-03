@@ -13,6 +13,7 @@ using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Bilibili;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
+using Yohuke.LiveRecorder.Infrastructure.DataCollection;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 
 namespace Yohuke.LiveRecorder.Http.Tests;
@@ -303,6 +304,243 @@ public sealed class PlatformCollectionTests
         Assert.Equal(0, await jobs.CountDocumentsAsync(job => job.Kind == "VideoStatistics"));
     }
 
+    [MongoHttpFact]
+    public async Task VideoCommentsResumeCursorRejectForeignRepliesAndStayUnderTheirDirectoryTask()
+    {
+        const string BVID = "BV0000000001";
+        const string AID = "51";
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (service, time, legacy, target) = await PrepareAsync(fixture, true);
+        await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        var settings = fixture.App.Services.GetRequiredService<ISettingsStore>();
+        await settings.UpdateAsync(value =>
+        {
+            value.DataCollection = value.EffectiveDataCollection() with { VideoCommentsEnabled = true, VideoCron = "0 0 1 1 *" };
+            return value;
+        });
+        var now = time.GetUtcNow().UtcDateTime;
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        var directory = new PlatformCollectionJob
+        {
+            StreamerId = target.Id, StreamerUid = target.Uid.ToString(), Kind = "VideoDirectory", State = "Completed",
+            IsActive = false, DirectoryComplete = true, ItemCount = 1, CreatedAtUtc = now, FinishedAtUtc = now,
+            PublishedAtUtc = now, ObservedAtUtc = now
+        };
+        await jobs.InsertOneAsync(directory);
+        await fixture.Context.Collection<PlatformVideo>(PlatformVideo.COLLECTION).InsertOneAsync(new()
+        {
+            DirectoryJobId = directory.Id, StreamerId = target.Id, StreamerUid = directory.StreamerUid,
+            Title = "归档视频", Bvid = BVID, Aid = AID
+        });
+        await service.QueueAsync(target.Id, "VideoStatistics", default);
+        var stat = Assert.IsType<PlatformCollectionAssignment>(await service.ClaimAsync(legacy.Id, legacy.SecretHash, default));
+        Assert.Equal("VideoStatistics", stat.Kind);
+        await service.CompleteAsync(legacy.Id, legacy.SecretHash, stat.JobId, stat.LeaseToken,
+            new("Complete", stat.Kind, now, Video: new(BVID, AID, directory.StreamerUid, 10, 0, 0, 0, 2)), default);
+        time.Advance(TimeSpan.FromSeconds(11));
+        Assert.Null(await service.ClaimAsync(legacy.Id, legacy.SecretHash, default));
+        var workers = fixture.Context.Collection<TranscodeWorker>("transcodeWorkers");
+        await workers.UpdateOneAsync(row => row.Id == legacy.Id, Builders<TranscodeWorker>.Update
+            .Set(row => row.Capabilities.PlatformCommentExecutionVersion, PlatformCollectionAssignment.COMMENT_EXECUTION_VERSION));
+
+        async Task<PlatformCollectionAssignment> Claim()
+        {
+            var lease = Assert.IsType<PlatformCollectionAssignment>(await service.ClaimAsync(legacy.Id, legacy.SecretHash, default));
+            Assert.Equal(BVID, lease.Bvid);
+            Assert.Equal(AID, lease.Aid);
+            Assert.Equal(directory.Id, lease.DirectoryJobId);
+            await service.CredentialsAsync(legacy.Id, legacy.SecretHash, lease.JobId, lease.LeaseToken, default);
+            return lease;
+        }
+        Task Report(PlatformCollectionAssignment lease, PlatformCommentPage page) =>
+            service.CompleteAsync(legacy.Id, legacy.SecretHash, lease.JobId, lease.LeaseToken,
+                new("Complete", lease.Kind, time.GetUtcNow().UtcDateTime, Comments: page), default);
+
+        var first = await Claim();
+        Assert.Equal("VideoComments", first.Kind);
+        Assert.Null(first.CommentCursor);
+        PlatformCommentItem Item(string id, string? root, long count) => new(id, "9007199254740993", "观众", "原文",
+            now.AddMinutes(-1), root, root, 0, count);
+        var firstPage = new PlatformCommentPage(AID, null, 1, first.PageSize, true, [Item("111", null, 1)], "next:2");
+        await Report(first, firstPage);
+        await Report(first, firstPage);
+        var stored = await jobs.Find(row => row.Id == first.JobId).SingleAsync();
+        Assert.Equal(1, stored.ItemCount);
+        Assert.Equal(1, stored.CompletedPages);
+        Assert.Equal(2, stored.Page);
+        Assert.Equal("next:2", stored.CommentCursor);
+        Assert.Equal("归档视频", stored.VideoTitle);
+        Assert.Equal(1, await jobs.CountDocumentsAsync(row => row.Kind == "VideoReplies"));
+        Assert.Null(await service.ClaimAsync(legacy.Id, legacy.SecretHash, default));
+        for (var i = 0; i < 2; i++)
+        {
+            time.Advance(TimeSpan.FromSeconds(11));
+            var lease = await Claim();
+            if (lease.Kind == "VideoReplies")
+            {
+                Assert.Equal("111", lease.RootRpid);
+                var reply = Item("222", "111", 0) with { Uid = "67", Name = "回复作者", Text = "楼内回复" };
+                var page = new PlatformCommentPage(AID, lease.RootRpid, 1, lease.PageSize, false, [reply]);
+                var mismatch = await Assert.ThrowsAsync<InfrastructureException>(() => Report(lease, page with { Aid = "52" }));
+                Assert.Equal(409, mismatch.StatusCode);
+                await Report(lease, page);
+            }
+            else
+            {
+                Assert.Equal(2, lease.Page);
+                Assert.Equal("next:2", lease.CommentCursor);
+                await Report(lease, new(AID, null, lease.Page, lease.PageSize, false, []));
+            }
+        }
+        var detail = (await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>(
+            "/api/admin/worker-tasks/platformCollection/" + directory.Id))!;
+        Assert.Equal("Completed", detail.State);
+        var roots = Assert.Single(detail.Stages, stage => stage.Id == "CollectingVideoComments");
+        var replies = Assert.Single(detail.Stages, stage => stage.Id == "CollectingVideoReplies");
+        Assert.Equal("Completed", roots.State);
+        Assert.Equal(2, Assert.Single(roots.Metrics, metric => metric.Key == "completedPages").Value);
+        Assert.Equal(1, Assert.Single(replies.Metrics, metric => metric.Key == "completedThreads").Value);
+
+        var archive = fixture.App.Services.GetRequiredService<VideoCommentArchive>();
+        var asOf = time.GetUtcNow().UtcDateTime.AddMinutes(1);
+        var byAuthor = await archive.ReadAsync(null, null, "67", null, asOf, 1, default);
+        var authored = Assert.Single(byAuthor.Items);
+        Assert.Equal("楼内回复", authored.Text);
+        Assert.Equal("111", authored.RootRpid);
+        var thread = await archive.ThreadAsync(target.Id, BVID, "111", 1, asOf, default);
+        Assert.Equal(authored, Assert.Single(thread.Items));
+
+        time.Advance(TimeSpan.FromHours(1));
+        await service.QueueAsync(target.Id, "VideoStatistics", default);
+        var next = await jobs.Find(row => row.Kind == "VideoComments" && row.IsActive).SingleAsync();
+        Assert.NotNull(next.CommentCutoffUtc);
+        await settings.UpdateAsync(value =>
+        {
+            value.DataCollection = value.EffectiveDataCollection() with { VideoCommentsEnabled = false };
+            return value;
+        });
+        await jobs.UpdateOneAsync(row => row.Id == directory.Id,
+            Builders<PlatformCollectionJob>.Update.Set(row => row.StatisticsBatchId, "interrupted-dispatch"));
+        await service.TickAsync(default);
+        Assert.Equal("Cancelled", (await jobs.Find(row => row.Id == next.Id).SingleAsync()).State);
+        Assert.False(await jobs.Find(row => row.StatisticsBatchId == "interrupted-dispatch" && row.Kind == "VideoComments").AnyAsync());
+    }
+
+    [MongoHttpFact]
+    public async Task IncrementalScanStopsAfterOverlapAndRotatesPastUnavailableOldThreads()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (service, time, worker, target) = await PrepareAsync(fixture, true);
+        await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(value =>
+        {
+            value.DataCollection = value.EffectiveDataCollection() with { VideoCommentsEnabled = true };
+            return value;
+        });
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").UpdateOneAsync(row => row.Id == worker.Id,
+            Builders<TranscodeWorker>.Update.Set(row => row.Capabilities.PlatformCommentExecutionVersion,
+                PlatformCollectionAssignment.COMMENT_EXECUTION_VERSION));
+        var initial = time.GetUtcNow().UtcDateTime;
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        var threads = fixture.Context.Collection<PlatformCommentThread>(PlatformCommentThread.COLLECTION);
+        var old = Enumerable.Range(1, 5).Select(i => new PlatformCommentThread
+        {
+            Id = $"{target.Id}:1:{i}", StreamerId = target.Id, Aid = "1", Rpid = i.ToString(), ReplyCount = 1,
+            CreatedAtUtc = initial.AddDays(-i), LastAttemptedAtUtc = initial.AddDays(-10)
+        }).ToArray();
+        await threads.InsertManyAsync(old);
+
+        Task Start(string batch) => jobs.InsertOneAsync(new()
+        {
+            Id = $"{batch}:comments:BV0000000001", Kind = "VideoComments", StreamerId = target.Id,
+            StreamerUid = target.Uid.ToString(), DirectoryJobId = "directory", StatisticsBatchId = batch,
+            Aid = "1", Bvid = "BV0000000001", CommentCutoffUtc = initial.AddDays(-1),
+            CreatedAtUtc = time.GetUtcNow().UtcDateTime, DueAtUtc = time.GetUtcNow().UtcDateTime
+        });
+        async Task<PlatformCollectionAssignment> Claim()
+        {
+            time.Advance(TimeSpan.FromSeconds(11));
+            var lease = Assert.IsType<PlatformCollectionAssignment>(await service.ClaimAsync(worker.Id, worker.SecretHash, default));
+            await service.CredentialsAsync(worker.Id, worker.SecretHash, lease.JobId, lease.LeaseToken, default);
+            return lease;
+        }
+        Task Finish(PlatformCollectionAssignment lease, PlatformCommentPage? page) => service.CompleteAsync(worker.Id, worker.SecretHash,
+            lease.JobId, lease.LeaseToken, page is null ? new("Unavailable", lease.Kind, time.GetUtcNow().UtcDateTime, Error: "CommentsClosed") :
+                new("Complete", lease.Kind, time.GetUtcNow().UtcDateTime, Comments: page), default);
+
+        await Start("first");
+        var first = await Claim();
+        var item = new PlatformCommentItem("50", "60", "甲", "历史", initial.AddDays(-3), null, null, 0, 0);
+        await Finish(first, new("1", null, 1, first.PageSize, true, [item], "next:2"));
+        var second = await Claim();
+        Assert.Equal(2, second.Page);
+        await Finish(second, new("1", null, 2, second.PageSize, true, [item with { Rpid = "51" }], "next:3"));
+        Assert.Equal("Completed", (await jobs.Find(row => row.Id == first.JobId).SingleAsync()).State);
+        var selected = await jobs.Find(row => row.Kind == "VideoReplies").ToListAsync();
+        Assert.Equal(4, selected.Count);
+        for (var i = 0; i < selected.Count; i++)
+        {
+            await Finish(await Claim(), null);
+        }
+        var failed = await threads.Find(row => row.LastAttemptedAtUtc > initial).ToListAsync();
+        Assert.Equal(4, failed.Count);
+        Assert.All(failed, row => Assert.Null(row.LastCheckedAtUtc));
+
+        time.Advance(TimeSpan.FromHours(1));
+        await Start("second");
+        var next = await Claim();
+        await Finish(next, new("1", null, 1, next.PageSize, false, []));
+        var rotated = await jobs.Find(row => row.StatisticsBatchId == "second" && row.Kind == "VideoReplies").ToListAsync();
+        Assert.Contains(rotated, entry => selected.All(prior => prior.RootRpid != entry.RootRpid));
+    }
+
+    [MongoHttpFact]
+    public async Task NewDirectoriesCollectNewVideosWhileOlderRootOrReplyBackfillIsStillActive()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (service, time, _, target) = await PrepareAsync(fixture, true);
+        await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(value =>
+        {
+            value.DataCollection = value.EffectiveDataCollection() with { VideoCommentsEnabled = true };
+            return value;
+        });
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        var videos = fixture.Context.Collection<PlatformVideo>(PlatformVideo.COLLECTION);
+        async Task PublishDirectory(string id, params int[] ids)
+        {
+            time.Advance(TimeSpan.FromMinutes(2));
+            var now = time.GetUtcNow().UtcDateTime;
+            await jobs.InsertOneAsync(new()
+            {
+                Id = id, StreamerId = target.Id, StreamerUid = target.Uid.ToString(), Kind = "VideoDirectory", State = "Completed",
+                IsActive = false, DirectoryComplete = true, CreatedAtUtc = now, PublishedAtUtc = now, FinishedAtUtc = now,
+                ObservedAtUtc = now, ItemCount = ids.Length
+            });
+            await videos.InsertManyAsync(ids.Select(number => new PlatformVideo
+            {
+                StreamerId = target.Id, StreamerUid = target.Uid.ToString(), DirectoryJobId = id, Aid = number.ToString(),
+                Bvid = "BV" + number.ToString("D10"), Title = "已归档投稿 " + number
+            }));
+            await service.QueueAsync(target.Id, "VideoStatistics", default);
+        }
+
+        await PublishDirectory("first-directory", 1);
+        var original = await jobs.Find(row => row.Kind == "VideoComments").SingleAsync();
+        await PublishDirectory("second-directory", 1, 2);
+        Assert.Equal(2, await jobs.CountDocumentsAsync(row => row.DirectoryJobId == "second-directory" && row.Kind == "VideoStatistics"));
+        Assert.Equal("2", (await jobs.Find(row => row.DirectoryJobId == "second-directory" && row.Kind == "VideoComments").SingleAsync()).Aid);
+
+        await jobs.UpdateOneAsync(row => row.Id == original.Id,
+            Builders<PlatformCollectionJob>.Update.Set(row => row.IsActive, false).Set(row => row.State, "Completed"));
+        await jobs.InsertOneAsync(new()
+        {
+            Kind = "VideoReplies", StreamerId = original.StreamerId, StreamerUid = original.StreamerUid, DirectoryJobId = original.DirectoryJobId,
+            StatisticsBatchId = original.StatisticsBatchId, Bvid = original.Bvid, Aid = original.Aid, RootRpid = "21", IsActive = true
+        });
+        await PublishDirectory("third-directory", 1, 2, 3);
+        Assert.Equal(3, await jobs.CountDocumentsAsync(row => row.DirectoryJobId == "third-directory" && row.Kind == "VideoStatistics"));
+        Assert.Equal("3", (await jobs.Find(row => row.DirectoryJobId == "third-directory" && row.Kind == "VideoComments").SingleAsync()).Aid);
+    }
+
     private static async Task<(PlatformCollectionService Service, BandwidthTestTimeProvider Time, TranscodeWorker Worker,
         Streamer Target)> PrepareAsync(HttpServerFixture fixture, bool videos)
     {
@@ -343,7 +581,7 @@ public sealed class PlatformCollectionTests
         });
         var collection = new PlatformCollectionService(fixture.Context, settings, services.GetRequiredService<IAppPaths>(), time,
             services.GetRequiredService<BilibiliService>(), services.GetRequiredService<AudienceGuardCollectionService>(),
-            services.GetRequiredService<AudienceMedalCollectionService>(), services.GetRequiredService<ILogger<PlatformCollectionService>>());
+            services.GetRequiredService<AudienceMedalCollectionService>(), services.GetRequiredService<VideoCommentArchive>(), services.GetRequiredService<ILogger<PlatformCollectionService>>());
         return (collection, time, worker, target);
     }
 }

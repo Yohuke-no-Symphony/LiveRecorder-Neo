@@ -46,6 +46,7 @@
                                  :label="t('archiveData.kinds.videos')" :interval-label="t('archiveData.settings.videoHours')"
                                  :minimum="1" :maximum="720" :disabled="disabled || !settings.videosEnabled"/>
       </div>
+      <v-switch v-model="settings.videoCommentsEnabled" :label="t('archiveData.comments.collect')" :disabled="disabled || !settings.videosEnabled"/>
       <div class="form-row">
         <v-switch v-model="fullVideos" :label="t('archiveData.settings.fullVideos')" :disabled="disabled || !settings.videosEnabled"/>
         <v-text-field v-if="!fullVideos" v-model.number="settings.videoLookbackDays" type="number" min="1" max="36500" step="1"
@@ -90,7 +91,8 @@ const workerOptions = computed(() =>
   const candidates = (workers.value ?? []).filter(({ capabilities }) =>
     (!policy.medalsEnabled || capabilities.audienceMedalExecutionVersion >= 1)
     && (!policy.guardsEnabled || capabilities.guardRosterExecutionVersion >= 1)
-    && (!(policy.followersEnabled || policy.videosEnabled) || capabilities.platformCollectionExecutionVersion >= 1))
+    && (!(policy.followersEnabled || policy.videosEnabled) || capabilities.platformCollectionExecutionVersion >= 1)
+    && (!policy.videosEnabled || !policy.videoCommentsEnabled || (capabilities.platformCommentExecutionVersion ?? 0) >= 1))
   const id = settings.value.workerId
   const missing = id && !candidates.some(worker => worker.id === id)
     ? [{ title: workerName(id) + ' · ' + t('components.status.unavailable'), value: id, props: { disabled: true } }] : []

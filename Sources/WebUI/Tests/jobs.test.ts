@@ -74,17 +74,31 @@ afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); dispo
 
 describe('统一任务表格', () =>
 {
-  it('自动场次采集区分任务详情和录像链接，并显示系统来源', async () =>
+  it('自动场次采集显示普通标题，从阶段打开任务详情并保留录像链接', async () =>
   {
     useAuthStore().user = viewer('Admin')
     api.list.mockResolvedValue(page([task({ id: 'after-upload', kind: 'audienceMedal', type: 'CollectAudienceMedals',
-      audienceMedalKind: 'Session', title: '晚间直播', sessionId: 'merged/1', origin: 'Automatic', canViewResults: false })]))
+      audienceMedalKind: 'Session', title: '晚间直播', sessionId: 'merged/1', origin: 'Automatic', canViewResults: false,
+      stages: [{ id: 'CollectingMedals', state: 'Running', metrics: [] }] })]))
     const wrapper = await open(true, '?type=CollectAudienceMedals')
     const row = wrapper.get('[data-job-id="after-upload"]')
     expect(row.get('.task-creator').text()).toBe('系统')
+    expect(row.get('strong.task-title').text()).toBe('上传后自动采集')
     expect(row.get('a[href="/sessions/merged%2F1"]').text()).toContain('晚间直播')
-    await findButton(row, '上传后自动采集').trigger('click')
-    expect(wrapper.getComponent({ name: 'MedalCollectionTaskDialog' }).props('jobId')).toBe('after-upload')
+    await row.get('[data-stage-id="CollectingMedals"]').trigger('click')
+    expect(wrapper.getComponent({ name: 'MedalCollectionTaskDialog' }).props()).toMatchObject({ jobId: 'after-upload', stageId: 'CollectingMedals' })
+  })
+
+  it('没有阶段记录的历史粉丝牌任务仍可从操作栏查看详情', async () =>
+  {
+    useAuthStore().user = viewer('Admin')
+    api.list.mockResolvedValue(page([task({ id: 'legacy-medal', kind: 'audienceMedal', type: 'CollectAudienceMedals',
+      title: '', sessionId: '', origin: 'Legacy', canViewResults: false, stages: [] })]))
+    const wrapper = await open(true)
+    const row = wrapper.get('[data-job-id="legacy-medal"]')
+    expect(row.get('strong.task-title').text()).toBe('粉丝牌采集')
+    await findButton(row.get('.task-actions'), '采集任务详情').trigger('click')
+    expect(wrapper.getComponent({ name: 'MedalCollectionTaskDialog' }).props('jobId')).toBe('legacy-medal')
   })
 
   it('从采集筛选打开选中的阶段或暂停任务，取消精确作用于该任务', async () =>
@@ -147,7 +161,9 @@ describe('统一任务表格', () =>
     expect(api.list).toHaveBeenCalledWith('collection', expect.objectContaining({ type: 'CollectVideos' }), expect.any(AbortSignal))
     expect(wrapper.get('select[aria-label="类型"]').text()).toContain('大航海采集')
     expect(wrapper.text()).not.toContain('清空已完成')
-    await findButton(wrapper.get('[data-job-id="video-batch"]'), '主播甲').trigger('click')
+    const row = wrapper.get('[data-job-id="video-batch"]')
+    expect(row.get('strong.task-title').text()).toBe('主播甲')
+    await row.get('[data-stage-id="CollectingVideoStatistics"]').trigger('click')
     expect(wrapper.get('.stage-task-title').text()).toBe('主播甲')
     expect(wrapper.get('.stage-metrics').text()).toContain('已处理视频')
     auth.user = viewer()
@@ -155,6 +171,26 @@ describe('统一任务表格', () =>
     expect(wrapper.find('[data-job-id="video-batch"]').exists()).toBe(false)
     expect(wrapper.find('.stage-metrics').exists()).toBe(false)
     expect(api.list.mock.calls.at(-1)?.[0]).toBe('personal')
+  })
+
+  it('Worker 投稿采集用文字标题和通用徽标，从所选阶段打开通用弹窗', async () =>
+  {
+    useAuthStore().user = viewer('Admin')
+    api.list.mockResolvedValue(page([task({ id: 'directory', kind: 'platformCollection', type: 'CollectVideos',
+      title: '主播甲', sessionId: '', mode: null, canViewResults: false, canCancel: false,
+      stages: [{ id: 'CollectingVideoDirectory', state: 'Running', metrics: [{ key: 'directoryVideos', value: 7, unit: 'number' }] }] })]))
+
+    const wrapper = await open(true, '?type=CollectVideos')
+    const row = wrapper.get('[data-job-id="directory"]')
+    expect(row.get('strong.task-title').text()).toBe('主播甲')
+    expect(row.get('.task-badges').text()).toContain('投稿视频采集')
+    expect(row.get('.task-badges').text()).toContain('用户')
+    expect(row.get('.task-badges').text()).toContain('节点甲')
+    await row.get('[data-stage-id="CollectingVideoDirectory"]').trigger('click')
+    const details = wrapper.get('[role="dialog"]')
+    expect(details.get('h2').text()).toBe('采集视频目录')
+    expect(details.get('.stage-task-title').text()).toBe('主播甲')
+    expect(details.get('.stage-metrics').text()).toContain('7')
   })
 
   it('个人页默认全部并仅调用统一的权限分页接口，表格保留创建人和紧凑badge', async () =>

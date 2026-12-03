@@ -61,7 +61,8 @@
               v-model:provider-id="draft.providerId" v-model:reasoning-effort="draft.reasoningEffort"
               :providers="providers" :default-provider-id="active?.providerId || defaultProviderId"
               :default-reasoning-effort="active?.reasoningEffort || defaultReasoningEffort"
-              :can-mention-recordings="auth.canViewRecordings" :can-mention-operations="auth.canViewOperationsAnalytics"
+              :can-mention-recordings="auth.canViewRecordings || auth.canViewLiveArchives" :can-mention-operations="auth.canViewOperationsAnalytics"
+              :can-mention-users="(auth.canViewLiveArchives && auth.canViewOperationsAnalytics) || (auth.canViewArchiveSnapshots && auth.hasPermission(PERMISSIONS.viewArchiveSnapshotAudience))"
               :mention-scope="owner + JSON.stringify(auth.user?.permissions)" :models="models" :default-model="active?.model || defaultModel"
               :label="t(active ? 'agentChat.steer' : 'agentChat.message')" :send-label="t(active ? 'agentChat.steer' : 'agentChat.send')"
               :can-compose="!id || !!conversation" :can-cancel="!!active" :action="busy || presetBusy ? 'send' : undefined"
@@ -111,6 +112,7 @@ import {ApiError} from '@/apis/APIBase'
 import {useAgentConversation} from '@/composables/useAgentConversation'
 import {agentTurnActive, createAgentRequestId, type AgentArtifact, type AgentBranchMode, type AgentConversation, type AgentTurn, type AgentMention} from '@/models/agentChat'
 import {useAuthStore} from '@/stores/auth'
+import {PERMISSIONS} from '@/models/auth'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import ContentLoading from '@/components/common/ContentLoading.vue'

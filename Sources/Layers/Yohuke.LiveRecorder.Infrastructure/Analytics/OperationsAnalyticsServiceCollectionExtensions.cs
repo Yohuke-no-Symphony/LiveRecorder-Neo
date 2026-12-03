@@ -23,6 +23,7 @@ public static class OperationsAnalyticsServiceCollectionExtensions
         services.AddSingleton<OperationsAudienceArchiveReader>();
         services.AddSingleton<OperationsAnalyticsIndexStore>();
         services.AddSingleton<OperationsGuardAnalyticsService>();
+        services.AddSingleton<VideoCommentArchive>();
         services.AddSingleton<PlatformArchiveService>();
         services.AddSingleton<StreamerArchiveOverviewService>();
         services.AddSingleton<PlatformCollectionService>();
@@ -77,7 +78,7 @@ public static class OperationsAnalyticsServiceCollectionExtensions
             provider.GetRequiredService<OperationsAnalyticsRankingService>(), provider.GetRequiredService<OperationsAudienceArchiveReader>(),
             provider.GetRequiredService<ISettingsStore>(), provider.GetRequiredService<AudienceMedalHistoryService>(),
             provider.GetRequiredService<OperationsMedalAnalyticsService>(), provider.GetRequiredService<PlatformArchiveService>(),
-            provider.GetRequiredService<SessionArchiveService>()));
+            provider.GetRequiredService<SessionArchiveService>(), provider.GetRequiredService<VideoCommentArchive>()));
         services.AddSingleton(provider => new OperationsAnalyticsExecutionService(
             provider.GetRequiredService<IMongoContext>(),
             provider.GetRequiredService<IAppPaths>(),

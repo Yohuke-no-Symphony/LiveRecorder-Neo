@@ -1,7 +1,7 @@
 <template>
   <v-card class="archive-video-card" :class="{ 'is-selected': selected }">
     <button type="button" class="archive-video-button" :aria-pressed="selected"
-            :aria-labelledby="titleId" :aria-describedby="`${detailsId} ${durationId}`" @click="emit('select', video.bvid)">
+            :aria-labelledby="titleId" :aria-describedby="`${detailsId} ${durationId}`" @click="emit('select', video.bvid, $event.currentTarget as HTMLButtonElement)">
       <span class="archive-video-cover">
         <img v-if="imageSource" :src="imageSource" alt="" width="320" height="180"
              loading="lazy" decoding="async" referrerpolicy="no-referrer" @error="failedCover = imageSource"/>
@@ -31,7 +31,7 @@ import { formatDate, formatDuration } from '@/utilities/format'
 import { archiveMetricValue } from './archiveSnapshotPresentation'
 
 const props = defineProps<{ video: ArchiveVideo; selected: boolean }>()
-const emit = defineEmits<{ select: [bvid: string] }>()
+const emit = defineEmits<{ select: [bvid: string, button: HTMLButtonElement] }>()
 const { t } = useI18n()
 const titleId = useId()
 const detailsId = useId()

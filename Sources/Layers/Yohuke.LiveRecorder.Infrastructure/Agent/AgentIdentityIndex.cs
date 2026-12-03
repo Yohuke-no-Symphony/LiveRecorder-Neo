@@ -44,28 +44,11 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
     internal static AgentIdentityRow Row(string kind, string uid, string name, string sourceId, string generation, DateTime seen, string accountUid = "")
     {
         var normalized = name.ToUpperInvariant();
-        var terms = new HashSet<string>(StringComparer.Ordinal) { "=" + normalized, "=" + uid };
-        if (accountUid.Length != 0)
-        {
-            terms.Add("=" + accountUid);
-        }
-        foreach (var part in new[] { normalized, uid, accountUid })
-        {
-            var runes = part.EnumerateRunes().Select(rune => rune.ToString()).ToArray();
-            for (var i = 0; i < runes.Length; i++)
-            {
-                var token = "";
-                for (var n = i; n < Math.Min(i + 3, runes.Length); n++)
-                {
-                    token += runes[n];
-                    terms.Add("*" + token);
-                }
-            }
-        }
         return new()
         {
             Id = AgentArchiveStore.Key($"{kind}:{sourceId}:{generation}:{uid}:{name}"), Kind = kind, SubjectId = uid, Name = name,
-            SortName = normalized, AccountUid = accountUid, SourceId = sourceId, Generation = generation, Terms = terms.ToArray(), SeenAtUtc = seen
+            SortName = normalized, AccountUid = accountUid, SourceId = sourceId, Generation = generation,
+            Terms = IdentitySearchTerms.Create(normalized, uid, accountUid), SeenAtUtc = seen
         };
     }
 
@@ -95,10 +78,10 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
             await AddAsync(scope & Filters.AnyEq(row => row.Terms, "=" + term), ByName);
             if (output.Count < PAGE_SIZE)
             {
-                var token = string.Concat(term.EnumerateRunes().TakeLast(3));
+                var token = IdentitySearchTerms.SubstringKey(term);
                 var text = new BsonRegularExpression(Regex.Escape(term));
                 var contains = Filters.Regex(row => row.SortName, text) | Filters.Regex(row => row.SubjectId, text) | Filters.Regex(row => row.AccountUid, text);
-                await AddAsync(scope & Filters.AnyEq(row => row.Terms, "*" + token) & contains, ByName);
+                await AddAsync(scope & Filters.AnyEq(row => row.Terms, token) & contains, ByName);
             }
         }
         return output.Values.ToArray();
@@ -152,7 +135,7 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
     }
 
     internal async Task<(string[] SessionIds, Dictionary<string, string> StreamerUids)> BindAsync(
-        IReadOnlyCollection<AgentMentionCandidate> requested, CancellationToken ct)
+        IReadOnlyCollection<AgentMentionCandidate> requested, CancellationToken ct, ISet<AgentMentionCandidate>? missingUsers = null)
     {
         var streamerUids = new Dictionary<string, string>(StringComparer.Ordinal);
         if (requested.Count == 0)
@@ -186,6 +169,11 @@ internal sealed class AgentIdentityIndex(IMongoContext context)
             {
                 return (origins.ToArray(), streamerUids);
             }
+        }
+        if (missingUsers is not null && pending.All(item => item.Kind == "user"))
+        {
+            missingUsers.UnionWith(pending);
+            return (origins.ToArray(), streamerUids);
         }
         throw AgentToolArguments.Invalid();
     }

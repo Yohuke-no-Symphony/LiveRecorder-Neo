@@ -53,6 +53,27 @@ public sealed class PlatformCollectionWorkerTests
     }
 
     [Fact]
+    public void KeepsJointSubmissionsInTheCollaboratingStreamersDirectory()
+    {
+        using var body = JsonDocument.Parse("""
+            {"code":0,"data":{"page":{"pn":2,"ps":30,"count":31},"list":{"vlist":[
+              {"aid":170001,"bvid":"BV17x411w7KC","mid":7,"is_union_video":1,"title":"联合投稿","created":1730000000}]}}}
+            """);
+        var assignment = Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY) with { Page = 2 };
+
+        var result = PlatformCollectionParser.Parse(body.RootElement, assignment, DateTime.UtcNow);
+
+        Assert.Equal("Complete", result.Status);
+        var page = Assert.IsType<PlatformVideoDirectory>(result.Directory);
+        Assert.Equal(2, page.Page);
+        Assert.Equal(31, page.TotalCount);
+        var video = Assert.Single(page.Videos);
+        Assert.Equal(OWNER, video.StreamerUid);
+        Assert.Equal(BVID, video.Bvid);
+        Assert.Equal("170001", video.Aid);
+    }
+
+    [Fact]
     public void AcceptsAnExplicitlyEmptyDirectoryWithANullVideoList()
     {
         using var body = JsonDocument.Parse("""{"code":0,"data":{"page":{"pn":1,"ps":30,"count":0},"list":{"vlist":null}}}""");
@@ -80,6 +101,22 @@ public sealed class PlatformCollectionWorkerTests
         Assert.Null(video.CommentCount);
     }
 
+    [Fact]
+    public void ReadsStatisticsWhenTheStreamerIsListedAsACollaborator()
+    {
+        using var body = JsonDocument.Parse("""
+            {"code":0,"data":{"aid":170001,"bvid":"BV17x411w7KC","owner":{"mid":7},
+              "staff":[{"mid":7},{"mid":9007199254740993}],"stat":{"view":42}}}
+            """);
+
+        var result = PlatformCollectionParser.Parse(body.RootElement, Lease(PlatformCollectionAssignment.VIDEO_STATISTICS), DateTime.UtcNow);
+
+        Assert.Equal("Complete", result.Status);
+        var video = Assert.IsType<PlatformVideoStatistics>(result.Video);
+        Assert.Equal(OWNER, video.StreamerUid);
+        Assert.Equal(42, video.ViewCount);
+    }
+
     [Theory]
     [InlineData("Followers", """{"code":0,"data":{"card":{"mid":7},"follower":10}}""", "Failed", "InvalidResponse")]
     [InlineData("Followers", """{"code":0,"data":{"card":{"mid":9007199254740993}}}""", "Failed", "InvalidResponse")]
@@ -87,6 +124,8 @@ public sealed class PlatformCollectionWorkerTests
     [InlineData("VideoDirectory", """{"code":0,"data":{"page":{"pn":2,"ps":30,"count":0},"list":{"vlist":[]}}}""", "Failed", "InvalidResponse")]
     [InlineData("VideoDirectory", """{"code":0,"data":{"page":{"pn":1,"ps":30,"count":1},"list":{"vlist":null}}}""", "Failed", "InvalidResponse")]
     [InlineData("VideoDirectory", """{"code":0,"data":{"page":{"pn":1,"ps":30,"count":0},"list":{}}}""", "Failed", "InvalidResponse")]
+    [InlineData("VideoDirectory", """{"code":0,"data":{"page":{"pn":1,"ps":30,"count":1},"list":{"vlist":[{"aid":170001,"bvid":"BV17x411w7KC","mid":7,"is_union_video":0,"title":"别人的投稿","created":1730000000}]}}}""", "Failed", "InvalidResponse")]
+    [InlineData("VideoDirectory", """{"code":0,"data":{"page":{"pn":1,"ps":30,"count":1},"list":{"vlist":[{"aid":170001,"bvid":"BV17x411w7KC","mid":0,"is_union_video":1,"title":"联合投稿","created":1730000000}]}}}""", "Failed", "InvalidResponse")]
     [InlineData("VideoDirectory", """{"code":0,"data":{"is_risk":true,"page":{"pn":1,"ps":30,"count":0},"list":{"vlist":null}}}""", "RateLimited", "PlatformCooldown")]
     [InlineData("VideoDirectory", """{"code":0,"data":{"v_voucher":"private-platform-challenge"}}""", "RateLimited", "PlatformCooldown")]
     [InlineData("VideoDirectory", """{"code":-101}""", "Failed", "AccountUnavailable")]
@@ -95,6 +134,7 @@ public sealed class PlatformCollectionWorkerTests
     [InlineData("VideoStatistics", """{"code":-404}""", "Unavailable", "VideoUnavailable")]
     [InlineData("VideoStatistics", """{"code":62002}""", "Unavailable", "VideoUnavailable")]
     [InlineData("VideoStatistics", """{"code":0,"data":{"aid":170001,"bvid":"BV17x411w7KC","owner":{"mid":7},"stat":{"view":1}}}""", "Failed", "InvalidResponse")]
+    [InlineData("VideoStatistics", """{"code":0,"data":{"aid":170001,"bvid":"BV17x411w7KC","owner":{"mid":7},"staff":[{"mid":7},{"mid":8}],"stat":{"view":1}}}""", "Failed", "InvalidResponse")]
     public void RejectsMissingAndCrossScopeDataWithoutInventingZerosOrDeletedState(string kind, string json, string status, string error)
     {
         using var body = JsonDocument.Parse(json);
@@ -154,23 +194,28 @@ public sealed class PlatformCollectionWorkerTests
         Assert.Equal(1, calls);
     }
 
-    [Fact]
-    public async Task ReportsTheDirectoryApiCodeWithoutLoggingCredentialsOrResponseText()
+    [Theory]
+    [InlineData("""{"code":-400,"message":"private-platform-detail"}""", "-400", "ApiError")]
+    [InlineData("""{"code":0,"data":null,"message":"private-platform-detail"}""", "0", "InvalidResponse", "data")]
+    [InlineData("""{"code":0,"data":{"page":{"pn":1,"ps":"private-platform-detail","count":1}}}""", "0", "InvalidResponse", "data.page.ps")]
+    [InlineData("""{"code":0,"data":{"page":{"pn":1,"ps":30,"count":1},"list":{"vlist":"private-platform-detail"}}}""", "0", "InvalidResponse", "data.list.vlist")]
+    [InlineData("""{"code":0,"data":{"page":{"pn":1,"ps":30,"count":1},"list":{"vlist":[{"aid":170001,"bvid":"BV17x411w7KC","mid":"private-platform-detail"}]}}}""", "0", "InvalidResponse", "data.list.vlist[0].mid")]
+    public async Task ReportsTheDirectoryApiCodeAndInvalidFieldWithoutLoggingCredentialsOrResponseText(string body,
+        string code, string error, string? field = null)
     {
         var diagnostics = new List<string>();
         using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (request, _) =>
-            Task.FromResult(Json(request.RequestUri!.AbsolutePath.EndsWith("/nav", StringComparison.Ordinal) ? NAV :
-                """{"code":-400,"message":"private-platform-detail"}"""))));
+            Task.FromResult(Json(request.RequestUri!.AbsolutePath.EndsWith("/nav", StringComparison.Ordinal) ? NAV : body))));
 
         var result = await reader.ReadAsync(Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY), new("123", "SESSDATA=platform-session"),
             default, diagnostics.Add);
 
-        Assert.Equal("ApiError", result.Error);
+        Assert.Equal(error, result.Error);
         var line = Assert.Single(diagnostics);
-        Assert.Contains("API code -400", line);
+        var fieldDetail = field is null ? "" : $" (field: {field})";
+        Assert.Equal($"Platform collection (VideoDirectory, data response): API code {code}, {error}{fieldDetail}.", line);
         Assert.DoesNotContain("private-platform-detail", line);
         Assert.DoesNotContain("platform-session", line);
-        Assert.DoesNotContain("w_rid", line);
     }
 
     [Fact]

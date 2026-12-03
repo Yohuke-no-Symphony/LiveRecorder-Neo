@@ -18,7 +18,7 @@ internal static class TaskSummaryMapper
     [
         "AccountUnavailable", "AuthenticationRequired", "RateLimited", "InvalidResponse", "HttpError", "ApiError",
         "RequestFailed", "Unavailable", "VisibilityUnknown", "DirectoryChanged", "IncompleteDirectory", "RosterChanged",
-        "IncompleteRoster", "SourceUnavailable", "SourceMismatch"
+        "IncompleteRoster", "SourceUnavailable", "SourceMismatch", "CommentsClosed", "VisibilityUnavailable", "PlatformCooldown", "CommentTooLong"
     ];
 
     internal static BackgroundTaskSummary From(BsonDocument row, TaskHistoryViewer viewer, WorkerConnectionStatusTracker connections,
@@ -138,11 +138,12 @@ internal static class TaskSummaryMapper
         {
             return [];
         }
-        var statistics = data.GetValue("Statistics", BsonNull.Value) is BsonDocument counts ? new PlatformVideoStatisticsTaskSummary(
+        PlatformVideoStatisticsTaskSummary? Summary(string field) => data.GetValue(field, BsonNull.Value) is BsonDocument counts ? new PlatformVideoStatisticsTaskSummary(
             Count(counts, "Total"), Count(counts, "Queued"), Count(counts, "Running"), Count(counts, "Completed"), Count(counts, "Failed"),
             Count(counts, "Cancelled"), Count(counts, "Skipped"), Date(counts, "StartedAtUtc"), Date(counts, "FinishedAtUtc"),
-            Date(counts, "LastUpdatedAtUtc"), Text(counts, "Error")) : null;
-        return PlatformCollectionTaskStages.Summarize(BsonSerializer.Deserialize<PlatformCollectionJob>(job), statistics);
+            Date(counts, "LastUpdatedAtUtc"), Text(counts, "Error"), Count(counts, "CompletedPages"), Count(counts, "CollectedComments")) : null;
+        return PlatformCollectionTaskStages.Summarize(BsonSerializer.Deserialize<PlatformCollectionJob>(job),
+            Summary("Statistics"), Summary("Comments"), Summary("Replies"));
     }
 
     private static long Count(BsonDocument data, string field) => data.TryGetValue(field, out var value) && value.IsNumeric ? value.ToInt64() : 0;

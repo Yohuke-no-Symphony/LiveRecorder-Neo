@@ -45,9 +45,9 @@ public sealed class PlatformArchiveService(IMongoContext context, AudienceMedalS
         return new(before, after, Difference(before.Metrics, after.Metrics));
     }
 
-    /// <summary>读取已发布的稿件目录与采集状态。</summary>
+    /// <summary>按标题筛选已发布的稿件目录，并返回采集状态。</summary>
     public async Task<PlatformArchiveVideos> VideosAsync(string streamerId, int page, DateTime asOfUtc, CancellationToken ct,
-        bool showCurrentState = true)
+        bool showCurrentState = true, string? query = null)
     {
         EnsurePage(page);
         await StreamerAsync(streamerId, ct);
@@ -61,6 +61,11 @@ public sealed class PlatformArchiveService(IMongoContext context, AudienceMedalS
         var videos = context.Collection<PlatformVideo>(PlatformVideo.COLLECTION);
         var filter = Builders<PlatformVideo>.Filter.Eq(item => item.DirectoryJobId, directory.Id) &
                      Builders<PlatformVideo>.Filter.Eq(item => item.StreamerId, streamerId);
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            var literal = Regex.Escape(query.Trim()).Replace("\0", "\\x00");
+            filter &= Builders<PlatformVideo>.Filter.Regex(item => item.Title, new BsonRegularExpression(literal, "i"));
+        }
         var records = await ReadPageAsync(videos, filter, Builders<PlatformVideo>.Sort
             .Descending(item => item.PublishedAtUtc).Ascending(item => item.Bvid), page, ct);
         var views = await LatestVideoViewsAsync(streamerId, directory.StreamerUid, records.Items, asOfUtc, ct);

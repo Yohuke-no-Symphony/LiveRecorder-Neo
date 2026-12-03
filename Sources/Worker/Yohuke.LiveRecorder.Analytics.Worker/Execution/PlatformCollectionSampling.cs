@@ -22,7 +22,7 @@ internal sealed class PlatformCollectionSampling(PlatformCollectionTransport tra
             return null;
         }
         timeout.CancelAfter(remaining);
-        var credentials = lease.Kind == PlatformCollectionAssignment.VIDEO_DIRECTORY
+        var credentials = lease.Kind is PlatformCollectionAssignment.VIDEO_DIRECTORY or PlatformCollectionAssignment.VIDEO_COMMENTS or PlatformCollectionAssignment.VIDEO_REPLIES
             ? await transport.CredentialsAsync(lease, timeout.Token) : null;
         if (credentials?.RequestIntervalSeconds is { } currentInterval)
         {

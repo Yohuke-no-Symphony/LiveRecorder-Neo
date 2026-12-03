@@ -26,6 +26,17 @@ public sealed partial class PlatformCollectionService
             case VIDEO_DIRECTORY:
                 await AcceptDirectoryAsync(job, result.Directory!, observedAt, ct);
                 return;
+            case VIDEO_COMMENTS:
+            case VIDEO_REPLIES:
+                if (result.Comments is { } comments)
+                {
+                    await AcceptCommentsAsync(job, comments, observedAt, ct);
+                }
+                else
+                {
+                    await FinishAsync(job, "Unavailable", result.Error ?? "VisibilityUnavailable", ct);
+                }
+                return;
             case VIDEO_STATISTICS:
                 var video = result.Video;
                 var entry = await Videos.Find(row => row.DirectoryJobId == job.DirectoryJobId && row.Bvid == job.Bvid)
@@ -144,24 +155,28 @@ public sealed partial class PlatformCollectionService
     {
         var existingBatch = directory.StatisticsDispatchCancelledAtUtc is null ? directory.StatisticsBatchId : null;
         if (existingBatch is null && await Jobs.Find(row => row.DirectoryJobId == directory.Id &&
-            row.Kind == VIDEO_STATISTICS && row.IsActive).AnyAsync(ct))
+            (row.Kind == VIDEO_STATISTICS || row.Kind == VIDEO_COMMENTS || row.Kind == VIDEO_REPLIES) && row.IsActive).AnyAsync(ct))
         {
             return;
         }
 
         var batchId = existingBatch ?? Guid.NewGuid().ToString("N");
         var startedAt = existingBatch is null ? Now : directory.StatisticsBatchStartedAtUtc ?? Now;
+        var commentsEnabled = (existingBatch is null || directory.CollectVideoComments) && KindEnabled(await PolicyAsync(ct), VIDEO_COMMENTS);
         if (existingBatch is null)
         {
             await UpdateJobAsync(directory, JobUpdate.Set(row => row.StatisticsBatchId, batchId)
+                .Set(row => row.CollectVideoComments, commentsEnabled)
                 .Set(row => row.StatisticsBatchStartedAtUtc, startedAt).Set(row => row.StatisticsDispatchCancelledAtUtc, null), ct);
         }
         using var cursor = await Videos.Find(row => row.DirectoryJobId == directory.Id, new FindOptions { BatchSize = 128 })
-            .Project(row => row.Bvid).ToCursorAsync(ct);
+            .ToCursorAsync(ct);
         while (await cursor.MoveNextAsync(ct))
         {
-            var work = cursor.Current.Select(bvid =>
+            var videos = cursor.Current.ToArray();
+            var work = videos.Select(video =>
             {
+                var bvid = video.Bvid;
                 var id = batchId + ":" + bvid;
                 return new UpdateOneModel<PlatformCollectionJob>(JobFilter.Eq(row => row.Id, id),
                     JobUpdate.SetOnInsert(row => row.StreamerId, directory.StreamerId).SetOnInsert(row => row.StreamerUid, directory.StreamerUid)
@@ -174,6 +189,10 @@ public sealed partial class PlatformCollectionService
             if (work.Length > 0)
             {
                 await Jobs.BulkWriteAsync(work, cancellationToken: ct);
+                if (commentsEnabled)
+                {
+                    await EnqueueVideoCommentsAsync(directory, videos, batchId, startedAt, ct);
+                }
             }
         }
         var prefix = batchId + ":";
@@ -191,7 +210,8 @@ public sealed partial class PlatformCollectionService
     private static void Validate(PlatformCollectionResult result)
     {
         if (result.Status is not ("Complete" or "Failed" or "RateLimited" or "Unavailable") ||
-            result.Kind is not (FOLLOWERS or VIDEO_DIRECTORY or VIDEO_STATISTICS) ||
+            result.Kind is not (FOLLOWERS or VIDEO_DIRECTORY or VIDEO_STATISTICS or VIDEO_COMMENTS or VIDEO_REPLIES) ||
+            result.Comments is not null && (result.Status != "Complete" || result.Kind is not (VIDEO_COMMENTS or VIDEO_REPLIES)) ||
             result.RetryAfterSeconds is < 0 or > 86400 ||
             result.RetryAfterSeconds is not null && result.Status != "RateLimited" ||
             result.Error is { } error && (error.Length is < 1 or > 64 || !error.All(char.IsAsciiLetter)) ||
@@ -210,6 +230,8 @@ public sealed partial class PlatformCollectionService
                 result.Directory is { } directory && ValidDirectory(directory),
             VIDEO_STATISTICS => result.FollowerCount is null && result.Directory is null &&
                 result.Video is { } video && ValidStatistics(video),
+            VIDEO_COMMENTS or VIDEO_REPLIES => result.FollowerCount is null && result.Directory is null && result.Video is null &&
+                result.Comments is { } page && ValidComments(result.Kind, page),
             _ => false
         };
         if (!valid)

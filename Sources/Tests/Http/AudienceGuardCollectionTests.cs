@@ -9,6 +9,7 @@ using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Analytics;
 using Yohuke.LiveRecorder.Infrastructure.Bilibili;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
+using Yohuke.LiveRecorder.Infrastructure.DataCollection;
 using Yohuke.LiveRecorder.Infrastructure.Transcoding;
 
 namespace Yohuke.LiveRecorder.Http.Tests;
@@ -200,7 +201,7 @@ public sealed class AudienceGuardCollectionTests
         var snapshots = fixture.Context.Collection<AudienceGuardSnapshot>(AudienceGuardSnapshot.COLLECTION);
         var platform = new PlatformCollectionService(fixture.Context, settings, services.GetRequiredService<IAppPaths>(), time,
             services.GetRequiredService<BilibiliService>(), guards, services.GetRequiredService<AudienceMedalCollectionService>(),
-            services.GetRequiredService<ILogger<PlatformCollectionService>>());
+            services.GetRequiredService<VideoCommentArchive>(), services.GetRequiredService<ILogger<PlatformCollectionService>>());
 
         async Task SetRecordingAsync(bool active) => await streamers.UpdateOneAsync(row => row.Id == target.Id,
             Builders<Streamer>.Update.Set(row => row.State, active ? "Recording" : "Waiting"));

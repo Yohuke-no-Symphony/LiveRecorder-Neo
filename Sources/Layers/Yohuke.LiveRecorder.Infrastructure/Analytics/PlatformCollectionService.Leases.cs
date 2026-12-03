@@ -39,6 +39,11 @@ public sealed partial class PlatformCollectionService
             kinds.Add(VIDEO_DIRECTORY);
             kinds.Add(VIDEO_STATISTICS);
         }
+        if (KindEnabled(policy, VIDEO_COMMENTS) && Supports(worker, VIDEO_COMMENTS))
+        {
+            kinds.Add(VIDEO_COMMENTS);
+            kinds.Add(VIDEO_REPLIES);
+        }
         if (kinds.Count == 0)
         {
             return null;
@@ -58,7 +63,7 @@ public sealed partial class PlatformCollectionService
                 await FinishAsync(job, "Failed", "RequestFailed", ct);
                 continue;
             }
-            if (job.Kind == VIDEO_DIRECTORY && await SelectValidAccountAsync(policy, ct) is null)
+            if (RequiresPlatformAccount(job.Kind) && await SelectValidAccountAsync(policy, ct) is null)
             {
                 await UpdateJobAsync(job, JobUpdate.Set(row => row.State, "WaitingForAccount")
                     .Set(row => row.Error, "AccountUnavailable").Set(row => row.DueAtUtc, now.AddMinutes(1)), ct);
@@ -67,7 +72,7 @@ public sealed partial class PlatformCollectionService
             var token = TranscodeWorkerService.NewSecret();
             var hash = TranscodeWorkerService.SecretHash(token);
             var until = now + ClaimDuration;
-            if (job.Kind == VIDEO_DIRECTORY)
+            if (job.Kind is VIDEO_DIRECTORY or VIDEO_COMMENTS)
             {
                 until = until.AddSeconds(policy.RequestIntervalSeconds);
             }
@@ -82,12 +87,24 @@ public sealed partial class PlatformCollectionService
                 claim = claim.Set(row => row.CollectionStartedAtUtc, now);
             }
             await UpdateJobAsync(job, claim, ct);
-            return new(job.Id, job.Kind, job.StreamerUid, token, until, policy.RequestIntervalSeconds, job.Page, PAGE_SIZE, job.Bvid);
+            if (job.Kind == VIDEO_REPLIES)
+            {
+                var threadId = ThreadId(job, job.RootRpid!);
+                await Threads.UpdateOneAsync(row => row.Id == threadId,
+                    ThreadUpdate.Max(row => row.LastAttemptedAtUtc, now), cancellationToken: ct);
+            }
+            return new(job.Id, job.Kind, job.StreamerUid, token, until, policy.RequestIntervalSeconds, job.Page,
+                job.Kind switch
+                {
+                    VIDEO_COMMENTS => PlatformCollectionAssignment.COMMENT_ROOT_PAGE_SIZE,
+                    VIDEO_REPLIES => PlatformCollectionAssignment.COMMENT_PAGE_SIZE,
+                    _ => PAGE_SIZE
+                }, job.Bvid, job.Aid, job.RootRpid, job.DirectoryJobId, job.CommentCursor);
         }
         return null;
     }
 
-    /// <summary>仅向拥有当次视频目录租约的节点提供默认平台账号凭据。</summary>
+    /// <summary>仅向持有目录或评论租约的节点提供已选平台账号的凭据。</summary>
     public async Task<AudienceMedalCredentials> CredentialsAsync(string workerId, string credentialHash, string jobId,
         string token, CancellationToken ct)
     {
@@ -96,13 +113,13 @@ public sealed partial class PlatformCollectionService
         await using var guard = await CommandLockAsync(ct);
         var job = await Jobs.Find(row => row.Id == jobId).FirstOrDefaultAsync(ct);
         var hash = LeaseHash(token);
-        if (!Supports(worker, VIDEO_DIRECTORY) || !HasLease(job, workerId, credentialHash, hash) || !job!.IsActive ||
-            job.Kind != VIDEO_DIRECTORY || !await SourceEnabledAsync(job, ct))
+        if (!HasLease(job, workerId, credentialHash, hash) || !job!.IsActive || !Supports(worker, job.Kind) ||
+            !RequiresPlatformAccount(job.Kind) || !await SourceEnabledAsync(job, ct))
         {
             throw Invalid(409);
         }
         var policy = await PolicyAsync(ct);
-        if (!policy.VideosEnabled || policy.WorkerId is { } preferred && preferred != workerId)
+        if (!KindEnabled(policy, job.Kind) || policy.WorkerId is { } preferred && preferred != workerId)
         {
             throw Invalid(409);
         }
@@ -149,7 +166,7 @@ public sealed partial class PlatformCollectionService
         {
             throw Invalid(409);
         }
-        if (job.IsActive && job.Kind == VIDEO_DIRECTORY && result.Status == "Complete" && job.AccountVersion is null)
+        if (job.IsActive && RequiresPlatformAccount(job.Kind) && result.Status == "Complete" && job.AccountVersion is null)
         {
             throw Invalid(409);
         }
@@ -180,11 +197,12 @@ public sealed partial class PlatformCollectionService
             await AcceptAsync(job, result, observedAt, ct);
             await SetClockAsync(ClockUpdate.Set(row => row.RateLimitedAttempts, 0), ct);
         }
-        else if (result.Status == "Unavailable" && job.Kind != VIDEO_DIRECTORY)
+        else if (result.Status == "Unavailable" && job.Kind != VIDEO_DIRECTORY &&
+            result.Error is not ("AuthenticationRequired" or "AccountUnavailable"))
         {
             await AcceptAsync(job, result, observedAt, ct);
         }
-        else if (result.Error is ("AccountUnavailable" or "AuthenticationRequired") && job.Kind == VIDEO_DIRECTORY)
+        else if (result.Error is ("AccountUnavailable" or "AuthenticationRequired") && RequiresPlatformAccount(job.Kind))
         {
             if (result.Error == "AuthenticationRequired" && job.AccountId is { } account && job.AccountVersion is { } version)
             {
@@ -235,10 +253,17 @@ public sealed partial class PlatformCollectionService
         return worker;
     }
 
+    private static bool RequiresPlatformAccount(string kind) => kind is VIDEO_DIRECTORY or VIDEO_COMMENTS or VIDEO_REPLIES;
+
     private static bool Supports(TranscodeWorker worker, string kind) =>
         worker.Capabilities.PlatformCollectionExecutionVersion >= PlatformCollectionAssignment.EXECUTION_VERSION &&
-        (kind == FOLLOWERS ? worker.Capabilities.PlatformFollowerExecutionVersion : worker.Capabilities.PlatformVideoExecutionVersion)
-            >= PlatformCollectionAssignment.EXECUTION_VERSION;
+        (kind switch
+        {
+            FOLLOWERS => worker.Capabilities.PlatformFollowerExecutionVersion >= PlatformCollectionAssignment.EXECUTION_VERSION,
+            VIDEO_DIRECTORY or VIDEO_STATISTICS => worker.Capabilities.PlatformVideoExecutionVersion >= PlatformCollectionAssignment.EXECUTION_VERSION,
+            VIDEO_COMMENTS or VIDEO_REPLIES => worker.Capabilities.PlatformCommentExecutionVersion >= PlatformCollectionAssignment.COMMENT_EXECUTION_VERSION,
+            _ => false
+        });
 
     private Task SetClockAsync(UpdateDefinition<AudienceMedalClock> update, CancellationToken ct) =>
         Clock.UpdateOneAsync(row => row.Id == "global", update, new UpdateOptions { IsUpsert = true }, ct);

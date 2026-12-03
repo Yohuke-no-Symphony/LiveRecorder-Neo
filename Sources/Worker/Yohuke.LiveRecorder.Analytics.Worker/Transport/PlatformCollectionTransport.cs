@@ -26,9 +26,9 @@ internal sealed class PlatformCollectionTransport(WorkerConnectionOptions option
 
     internal async Task<AudienceMedalCredentials> CredentialsAsync(PlatformCollectionAssignment lease, CancellationToken ct)
     {
-        if (lease.Kind != PlatformCollectionAssignment.VIDEO_DIRECTORY)
+        if (lease.Kind is not (PlatformCollectionAssignment.VIDEO_DIRECTORY or PlatformCollectionAssignment.VIDEO_COMMENTS or PlatformCollectionAssignment.VIDEO_REPLIES))
         {
-            throw new InvalidDataException("Only video directory collection can request platform credentials.");
+            throw new InvalidDataException("This platform collection kind cannot request credentials.");
         }
         using var request = Request(HttpMethod.Get, lease, "credentials");
         using var response = await client.SendHeadersAsync(request, ct);

@@ -100,6 +100,13 @@ internal static class AnalyticsApplication
                     LogSamplingFailure(message, assignment.JobId, PlatformCollectionAssignment.VIDEO_DIRECTORY_STAGE);
                     return;
                 }
+                if (assignment.Kind is PlatformCollectionAssignment.VIDEO_COMMENTS or PlatformCollectionAssignment.VIDEO_REPLIES)
+                {
+                    var stage = assignment.Kind == PlatformCollectionAssignment.VIDEO_COMMENTS
+                        ? "CollectingVideoComments" : "CollectingVideoReplies";
+                    LogSamplingFailure(message, assignment.DirectoryJobId, stage);
+                    return;
+                }
                 LogSamplingFailure(message);
             }));
         await new AnalyticsNodeRuntime(options, settings, analytics, workspace, logs, log).RunAsync(cancellationToken);
