@@ -17,7 +17,7 @@
                   :loading="loading" :streamer-names="streamerNames" @removed="removeSessions"
                   @retention-changed="updateSessionRetention"/>
   <ContentLoadError v-if="sessionError" :message="sessionError" @retry="retry"/>
-  <SessionGridLoading v-if="loading && !ready" show-streamer/>
+  <SessionGridLoading v-if="loading && !ready" show-streamer :show-actions="auth.canManageRecordings"/>
   <LoadMoreButton :has-more="hasMore" :loading="loadingMore" @load="loadMore"/>
   <EmptyState v-if="ready && !sessions.length"
               :title="searchQuery ? t('views.common.noMatchingRecordings') : t('views.common.noRecordings')">

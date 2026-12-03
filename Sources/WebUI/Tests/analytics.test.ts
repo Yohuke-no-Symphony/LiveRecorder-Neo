@@ -5,9 +5,9 @@ import { defineComponent, h, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import RelationshipCharts from '../src/components/analytics/RelationshipCharts.vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import AnalyticsView from '../src/views/AnalyticsView.vue'
+import ArchiveSessionAnalytics from '../src/components/archives/ArchiveSessionAnalytics.vue'
+import type { AnalyticsRange } from '../src/models/analyticsRange'
 import ContentLoadError from '../src/components/common/ContentLoadError.vue'
-import SessionPickerLibrary from '../src/components/library/SessionPickerLibrary.vue'
 import ActivityChart from '../src/components/analytics/ActivityChart.vue'
 import AnalyticsTable from '../src/components/analytics/AnalyticsTable.vue'
 import UserRanking from '../src/components/analytics/UserRanking.vue'
@@ -17,16 +17,16 @@ import { formatMoney } from '../src/utilities/format'
 import { i18n } from '../src/plugins/i18n'
 import { useAuthStore } from '../src/stores/auth'
 
-const { sessions, streamers, analytics, sessionDetail, mediaDetail, timeline } = vi.hoisted(() => ({ sessions: vi.fn(), streamers: vi.fn(), analytics: vi.fn(), sessionDetail: vi.fn(), mediaDetail: vi.fn(), timeline: vi.fn() }))
-vi.mock('../src/apis/MediaAPI', () => ({ MediaAPI: { sessions, streamers, analytics, session: mediaDetail, timeline, avatar: (id: string) => `/api/streamers/${id}/avatar` } }))
-vi.mock('../src/apis/LiveArchiveAPI', () => ({ LiveArchiveAPI: { sessions, streamers, session: sessionDetail, timeline, cover: (id: string) => `/api/live-archives/${id}/cover` } }))
+const { analytics, sessionDetail, mediaDetail, timeline } = vi.hoisted(() => ({ analytics: vi.fn(), sessionDetail: vi.fn(), mediaDetail: vi.fn(), timeline: vi.fn() }))
+vi.mock('../src/apis/MediaAPI', () => ({ MediaAPI: { analytics, session: mediaDetail, timeline } }))
+vi.mock('../src/apis/LiveArchiveAPI', () => ({ LiveArchiveAPI: { session: sessionDetail, timeline } }))
 const { aiStatus } = vi.hoisted(() => ({ aiStatus: vi.fn() }))
 vi.mock('../src/apis/AiAnalysisAPI', () => ({ AiAnalysisAPI: { liveMarkerStatus: aiStatus } }))
 const card = defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) })
 const table = defineComponent({ setup: (_, { slots }) => () => h('table', slots.default?.()) })
 const select = defineComponent({ props: ['modelValue', 'items', 'label'], emits: ['update:modelValue'], setup: (props, { emit }) => () => h('select', { value: props.modelValue, 'aria-label': props.label, onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLSelectElement).value) }, props.items.map((item: { value: string; title: string }) => h('option', { value: item.value }, item.title))) })
 const button = defineComponent({ emits: ['click'], setup: (_, { slots, emit }) => () => h('button', { onClick: () => emit('click') }, slots.default?.()) })
-const stubs = { SessionPickerLibrary: true, AnalyticsRangeOverview: true, AnalyticsContributions: true, VCombobox: true, EChartSurface: true, AiLiveMarkerActions: true, AiLiveMarkerDetailsDialog: true, VCard: card, VTable: table, VSelect: select, VAlert: card, VProgressLinear: true, VMenu: true, VTooltip: true, VBtn: button, VBtnToggle: card, VDivider: true, VListItem: true, VProgressCircular: true, VIcon: true, VDialog: card, VTextField: true, VCardText: card, VAvatar: card, VImg: true, VChip: true }
+const stubs = { AnalyticsRangeOverview: true, AnalyticsContributions: true, VCombobox: true, EChartSurface: true, AiLiveMarkerActions: true, AiLiveMarkerDetailsDialog: true, VCard: card, VTable: table, VSelect: select, VAlert: card, VProgressLinear: true, VMenu: true, VTooltip: true, VBtn: button, VBtnToggle: card, VDivider: true, VListItem: true, VProgressCircular: true, VIcon: true, VDialog: card, VTextField: true, VCardText: card, VAvatar: card, VImg: true, VChip: true }
 const mounted: VueWrapper[] = []
 
 function source(id = 's1'): LiveArchiveSession
@@ -62,12 +62,12 @@ function deferred<T>()
   const promise = new Promise<T>((accept, fail) => { resolve = accept; reject = fail })
   return { promise, resolve, reject }
 }
-async function mountView(path = '/analytics', renderPicker = false)
+async function mountView(sessionId = 's1', initialRange?: AnalyticsRange)
 {
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/analytics', component: { render: () => null } }, { path: '/sessions/:id', component: { render: () => null } }] })
-  await router.push(path)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/archives/live/:id', component: { render: () => null } }, { path: '/sessions/:id', component: { render: () => null } }] })
+  await router.push(`/archives/live/${sessionId}`)
   const pinia = createPinia()
-  const wrapper = mount(AnalyticsView, { global: { plugins: [pinia, router, i18n], stubs: { ...stubs, SessionPickerLibrary: !renderPicker } } })
+  const wrapper = mount(ArchiveSessionAnalytics, { props: { sessionId, initialRange }, global: { plugins: [pinia, router, i18n], stubs } })
   mounted.push(wrapper)
   await flushPromises()
   return { wrapper, router, auth: useAuthStore(pinia) }
@@ -77,8 +77,6 @@ beforeEach(() =>
   vi.resetAllMocks()
   aiStatus.mockResolvedValue({ enabled: false, canGenerate: false, currentJob: null, latestCompleted: null, latestPartial: null, stale: false })
   i18n.global.locale.value = 'zh-CN'
-  sessions.mockResolvedValue([source()])
-  streamers.mockResolvedValue([])
   analytics.mockResolvedValue(report())
   timeline.mockResolvedValue({ durationMs: 60000, bucketWidthMs: 60000, revision: 'test', heat: [], markers: [] })
   sessionDetail.mockImplementation(async (id: string) => source(id))
@@ -117,17 +115,14 @@ describe('分析流水与分类', () =>
     expect(contributions.props('playableRanges')).toEqual([])
     expect(mediaDetail).not.toHaveBeenCalled()
   })
-  it('查找场次与读取报表期间保持加载反馈，场次详情较慢时先展示已到达的统计', async () =>
+  it('读取报表期间保持加载反馈，场次详情较慢时先展示已到达的统计', async () =>
   {
-    const lookup = deferred<LiveArchiveSession[]>()
     const metrics = deferred<Analytics>()
     const detail = deferred<LiveArchiveSession>()
-    sessions.mockReturnValueOnce(lookup.promise)
     analytics.mockReturnValueOnce(metrics.promise)
     sessionDetail.mockReturnValueOnce(detail.promise)
     const { wrapper } = await mountView()
     const skeleton = wrapper.get('.analytics-loading')
-    expect(skeleton.find('.analytics-navigation').exists()).toBe(true)
     expect(skeleton.find('.analytics-range-toolbar[inert]').exists()).toBe(true)
     expect(skeleton.findAll('.analytics-stats > .card-content')).toHaveLength(8)
     expect(skeleton.findAll('.stat-label')).toHaveLength(8)
@@ -135,9 +130,6 @@ describe('分析流水与分类', () =>
     expect(skeleton.find('.scatter-placeholder').exists()).toBe(true)
     expect(skeleton.find('.media-grid').exists()).toBe(false)
     expect(wrapper.find('.empty-state').exists()).toBe(false)
-    lookup.resolve([source()])
-    await flushPromises()
-    expect(wrapper.find('.analytics-loading').exists()).toBe(true)
     expect(wrapper.find('#analytics-contributions analytics-contributions-stub').exists()).toBe(true)
     metrics.resolve(report())
     await flushPromises()
@@ -150,12 +142,12 @@ describe('分析流水与分类', () =>
     expect(wrapper.find('.analytics-loading').exists()).toBe(false)
   })
 
-  it('场次与 AI 先到可以独立显示，报表统计和图表仍占据原位', async () =>
+  it('场次先到时保留统计和图表的加载占位', async () =>
   {
     const metrics = deferred<Analytics>()
     analytics.mockReturnValueOnce(metrics.promise)
-    const { wrapper } = await mountView('/analytics?sessionId=early')
-    expect(wrapper.get('.session-selector').text()).toContain('测试直播 early')
+    const { wrapper } = await mountView('early')
+    expect(sessionDetail).toHaveBeenCalledWith('early', expect.any(AbortSignal))
     expect(wrapper.get('.analytics-loading').find('.timeline-placeholder').exists()).toBe(true)
     expect(wrapper.find('#analytics-ai').exists()).toBe(false)
     expect(aiStatus).not.toHaveBeenCalled()
@@ -166,14 +158,16 @@ describe('分析流水与分类', () =>
     expect(wrapper.findAll('.analytics-stats [data-stat]')).toHaveLength(8)
   })
 
-  it('查找失败只重试场次，刷新分析失败保留现有统计并能单独重试', async () =>
+  it('详情失败只重试场次，刷新分析失败保留现有统计并能单独重试', async () =>
   {
-    sessions.mockRejectedValueOnce(new Error('场次查询失败'))
+    sessionDetail.mockRejectedValueOnce(new Error('场次查询失败'))
     const { wrapper } = await mountView()
     expect(wrapper.getComponent(ContentLoadError).props('message')).toBe('场次查询失败')
-    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.get('[data-stat="danmuCount"] .stat-value').text()).toBe('2')
     wrapper.getComponent(ContentLoadError).vm.$emit('retry')
     await flushPromises()
+    expect(sessionDetail).toHaveBeenCalledTimes(2)
+    expect(analytics).toHaveBeenCalledTimes(1)
     const pending = deferred<Analytics>()
     analytics.mockReturnValueOnce(pending.promise)
     await wrapper.get('button[aria-label="' + i18n.global.t('replay.refresh') + '"]').trigger('click')
@@ -187,8 +181,7 @@ describe('分析流水与分类', () =>
     wrapper.getComponent(ContentLoadError).vm.$emit('retry')
     await flushPromises()
     expect(wrapper.get('[data-stat="danmuCount"] .stat-value').text()).toBe('3')
-    expect(sessionDetail).toHaveBeenCalledTimes(2)
-    expect(sessions).toHaveBeenCalledTimes(2)
+    expect(sessionDetail).toHaveBeenCalledTimes(3)
   })
 
   it('在线人数区分零与未知，并显示观测覆盖率', async () =>
@@ -337,67 +330,43 @@ describe('分析流水与分类', () =>
   })
 })
 
-describe('指定录播分析导航', () =>
+describe('档案场次分析', () =>
 {
-  it('直接分析不在第一页中的指定录播，并同步选择弹窗与当前标题', async () =>
-  {
-    const { wrapper } = await mountView('/analytics?sessionId=older-session')
-    expect(analytics).toHaveBeenCalledTimes(1)
-    expect(analytics).toHaveBeenCalledWith('older-session', undefined, expect.any(AbortSignal))
-    expect(sessionDetail).toHaveBeenCalledWith('older-session', expect.any(AbortSignal))
-    expect(wrapper.get('.session-selector').text()).toContain('测试直播 older-session')
-    expect(sessions).not.toHaveBeenCalled()
-    await wrapper.get('.session-selector').trigger('click')
-    expect(wrapper.getComponent(SessionPickerLibrary).props('selectedId')).toBe('older-session')
-  })
-
-  it('切换与浏览器返回时同步query，过期请求的失败不会覆盖新录播', async () =>
+  it('切换档案场次时中止旧请求并忽略迟到的响应', async () =>
   {
     const old = deferred<Analytics>()
     analytics.mockImplementation((id: string) => id === 'old' ? old.promise : Promise.resolve({ ...report(), observedAmount: 222 }))
-    const { wrapper, router } = await mountView('/analytics?sessionId=old')
-    await router.push('/analytics?sessionId=new')
+    const { wrapper } = await mountView('old')
+    const oldSignal = analytics.mock.calls[0]![2] as AbortSignal
+    await wrapper.setProps({ sessionId: 'new' })
     await flushPromises()
+    expect(oldSignal.aborted).toBe(true)
+    expect(sessionDetail).toHaveBeenLastCalledWith('new', expect.any(AbortSignal))
     expect(wrapper.get('.analytics-stats .stat-value').text()).toContain('222.00')
-    old.reject(new Error('旧录播失败'))
+    old.reject(new Error('旧场次读取失败'))
     await flushPromises()
-    expect(wrapper.text()).not.toContain('旧录播失败')
-    analytics.mockResolvedValue({ ...report(), observedAmount: 333 })
-    router.back()
-    await vi.waitFor(() => expect(router.currentRoute.value.query.sessionId).toBe('old'))
-    await flushPromises()
-    expect(wrapper.get('.analytics-stats .stat-value').text()).toContain('333.00')
-    await wrapper.get('.session-selector').trigger('click')
-    wrapper.getComponent(SessionPickerLibrary).vm.$emit('pick', 's1')
-    await flushPromises()
-    expect(router.currentRoute.value.query.sessionId).toBe('s1')
-    expect(wrapper.findComponent(SessionPickerLibrary).exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('旧场次读取失败')
   })
 
-  it('在主播层级中用档案封面选择场次，并将详细分析放在导出右侧', async () =>
+  it('档案与统计就绪后应用报表来源区间，刷新时保留用户恢复的全场范围', async () =>
   {
-    streamers.mockResolvedValue([{ id: 'streamer1', roomId: 1, uid: 1, name: '测试主播', avatarUrl: '' }])
-    sessions.mockResolvedValue([{ ...source('archived'), mediaState: 'None' }, { ...source('missing'), archiveState: 'Missing' }])
-    const { wrapper, router, auth } = await mountView('/analytics?sessionId=s1', true)
-    auth.user = { id: 'admin', email: '', displayName: '', role: 'Admin', status: 'Active', permissions: [] }
-    await nextTick()
-    const detail = wrapper.get('button[prepend-icon="mdi-chart-box-outline"]')
-    expect(detail.text()).toBe('详细分析')
-    expect(wrapper.get('.analytics-export').element.compareDocumentPosition(detail.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-
-    await wrapper.get('.session-selector').trigger('click')
+    vi.useFakeTimers()
+    const detail = deferred<LiveArchiveSession>()
+    sessionDetail.mockReturnValueOnce(detail.promise)
+    const initialRange = { fromMs: 10000, toMs: 30000 }
+    const { wrapper } = await mountView('source', initialRange)
+    expect(analytics).toHaveBeenCalledTimes(1)
+    detail.resolve(source('source'))
+    await vi.advanceTimersByTimeAsync(250)
     await flushPromises()
-    await wrapper.get('.streamer-grid .streamer-card').trigger('click')
+    expect(analytics).toHaveBeenLastCalledWith('source', initialRange, expect.any(AbortSignal))
+    expect(wrapper.getComponent(RelationshipCharts).props('range')).toEqual(initialRange)
+    wrapper.getComponent(RelationshipCharts).vm.$emit('range', undefined)
+    await wrapper.get('button[aria-label="' + i18n.global.t('replay.refresh') + '"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(250)
     await flushPromises()
-    expect(sessions).toHaveBeenLastCalledWith({ streamerId: 'streamer1', search: undefined, before: undefined, take: 50 })
-    expect(wrapper.get('.picker-context').text()).toContain('测试主播')
-    const picker = wrapper.getComponent(SessionPickerLibrary)
-    expect(picker.find('v-img-stub[src="/api/live-archives/archived/cover"]').exists()).toBe(true)
-    expect(picker.get('button.session-link[disabled]').text()).toContain('测试直播 missing')
-    await picker.get('button.session-link:not([disabled])').trigger('click')
-    await flushPromises()
-    expect(router.currentRoute.value.query.sessionId).toBe('archived')
-    expect(wrapper.findComponent(SessionPickerLibrary).exists()).toBe(false)
+    expect(analytics).toHaveBeenLastCalledWith('source', undefined, expect.any(AbortSignal))
+    expect(wrapper.getComponent(RelationshipCharts).props('range')).toBeUndefined()
   })
 
   it('媒体结束后的归档仍可查看数据，点击图表不离开分析页', async () =>
@@ -408,7 +377,7 @@ describe('指定录播分析导航', () =>
     await wrapper.get('[data-metric="cumulative"]').trigger('click')
     await wrapper.get('.chart-bucket').trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/analytics')
+    expect(router.currentRoute.value.path).toBe('/archives/live/s1')
     expect(router.currentRoute.value.query.at).toBeUndefined()
     expect(wrapper.get('[role="tooltip"]').text()).toContain('02:00')
     expect(wrapper.get('[role="tooltip"]').text()).toContain('7.00')
@@ -421,7 +390,7 @@ describe('指定录播分析导航', () =>
     const { wrapper, router } = await mountView()
     await wrapper.get('.chart-bucket').trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/analytics')
+    expect(router.currentRoute.value.path).toBe('/archives/live/s1')
     expect(router.currentRoute.value.query.at).toBeUndefined()
     expect(wrapper.get('[role="tooltip"]').text()).toContain('01:00')
     expect(wrapper.get('[role="tooltip"]').text()).toContain('弹幕')

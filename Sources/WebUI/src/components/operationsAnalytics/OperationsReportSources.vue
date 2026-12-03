@@ -6,8 +6,8 @@
       <thead><tr><th scope="col">{{ t('archives.session') }}</th><th scope="col">{{ t('archives.room') }}</th>
         <th scope="col">{{ t('archives.started') }}</th><th scope="col">{{ t('archiveData.analysis.range') }}</th></tr></thead>
       <tbody><tr v-for="source in page.items" :key="source.sessionId">
-        <th scope="row"><router-link :to="{path: '/analytics', query: {sessionId: source.sessionId, fromMs: source.fromMs, toMs: source.toMs, sourceReport: report.reportId}}">
-          {{ t('archiveData.analysis.openSession') }}</router-link></th>
+        <th scope="row"><router-link :to="{name: 'archive-live-session', params: {id: source.sessionId}, query: {fromMs: source.fromMs, toMs: source.toMs, sourceReport: report.reportId}}">
+          {{ t('archives.open') }}</router-link></th>
         <td><OperationsRoomBadge :room="roomIdentity(source.roomId)"/></td>
         <td>{{ reportingTime(source.startedAtUtc, locale, report.timeZone) }}</td>
         <td>{{ formatDuration(source.fromMs, true) }} – {{ formatDuration(source.toMs, true) }}</td>

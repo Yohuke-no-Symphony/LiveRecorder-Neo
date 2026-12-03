@@ -2,12 +2,12 @@
   <v-card class="session-card" :class="{ 'is-selected': selected }" @contextmenu="openContextMenu"
           @keydown="onMenuKeydown">
     <router-link v-slot="{ href, navigate }" :to="destination" custom>
-      <component :is="buttonAction ? 'button' : 'a'" :href="buttonAction ? undefined : href"
-                 :type="buttonAction ? 'button' : undefined" :disabled="buttonAction ? disabled : undefined"
-                 class="session-link" :role="!pickMode && selectionMode ? 'button' : undefined"
+      <component :is="openInDialog ? 'button' : 'a'" :href="openInDialog ? undefined : href"
+                 :type="openInDialog ? 'button' : undefined" :disabled="openInDialog ? disabled : undefined"
+                 class="session-link" :role="selectionMode ? 'button' : undefined"
                  :aria-haspopup="openInDialog && !selectionMode ? 'dialog' : undefined"
-                 :aria-pressed="pickMode || selectionMode ? selected : undefined"
-                 :aria-disabled="!pickMode && selectionMode && !canSelect ? true : undefined"
+                 :aria-pressed="selectionMode ? selected : undefined"
+                 :aria-disabled="selectionMode && !canSelect ? true : undefined"
                  @click="onClick($event, navigate)" @keydown.space="onSelectionKeydown">
         <div class="session-cover">
           <v-img :src="imageSource" :aspect-ratio="4 / 3" cover @error="retry" @load="loaded">
@@ -22,15 +22,12 @@
                     prepend-icon="mdi-record">{{ t('components.status.recording') }}
             </v-chip>
           </div>
-          <v-chip v-if="pickMode && selected" class="session-current" color="primary" variant="flat" size="x-small"
-                  prepend-icon="mdi-check">{{ t('components.library.currentSession') }}
-          </v-chip>
           <v-chip v-if="recordingSession?.isPermanent" class="permanent-badge" color="primary" variant="flat" size="x-small"
                   prepend-icon="mdi-shield-check-outline">{{ t('shell.retention.permanent') }}
           </v-chip>
           <span class="duration mono">{{ duration }}</span>
           <div class="cover-play">
-            <v-icon :icon="pickMode ? 'mdi-check' : openInDialog ? 'mdi-chart-timeline-variant' : 'mdi-play'" size="34"/>
+            <v-icon :icon="openInDialog ? 'mdi-chart-timeline-variant' : 'mdi-play'" size="34"/>
           </div>
         </div>
         <div class="session-info">
@@ -48,11 +45,11 @@
         </div>
       </component>
     </router-link>
-    <v-checkbox-btn v-if="selectionMode && !pickMode" class="session-select" :model-value="selected"
+    <v-checkbox-btn v-if="selectionMode" class="session-select" :model-value="selected"
                     :disabled="disabled || !canSelect"
                     :aria-label="t('components.library.selectSession', { title: session.title || t('components.library.unnamedSession') })"
                     @update:model-value="emit('toggle')"/>
-    <v-btn v-if="allowActions && !pickMode" class="session-actions" icon="mdi-dots-horizontal" size="small"
+    <v-btn v-if="allowActions" class="session-actions" icon="mdi-dots-horizontal" size="small"
            variant="flat" :disabled="disabled" aria-haspopup="menu"
            :aria-label="t('components.library.actionsForSession', { title: session.title || t('components.library.unnamedSession') })"
            @click.stop="emit('actions', $event)"/>
@@ -77,7 +74,6 @@ const props = defineProps<{
   streamerName?: string;
   allowActions?: boolean;
   selectionMode?: boolean;
-  pickMode?: boolean;
   openInDialog?: boolean;
   archiveLink?: boolean;
   selected?: boolean;
@@ -86,8 +82,7 @@ const props = defineProps<{
 }>()
 const {imageSource, retry, loaded} = useRetryableImage(() => 'archiveState' in props.session
   ? LiveArchiveAPI.cover(props.session.id) : MediaAPI.cover(props.session.id))
-const emit = defineEmits<{ actions: [event: MouseEvent | KeyboardEvent]; toggle: []; pick: []; open: [button: HTMLElement] }>()
-const buttonAction = computed(() => props.pickMode || props.openInDialog)
+const emit = defineEmits<{ actions: [event: MouseEvent | KeyboardEvent]; toggle: []; open: [button: HTMLElement] }>()
 const destination = computed(() => props.archiveLink ? {name: 'archive-live-session', params: {id: props.session.id}} : `/sessions/${props.session.id}`)
 const recordingSession = computed(() => 'lastMediaAtUtc' in props.session ? props.session : undefined)
 const isRecording = computed(() => recordingSession.value ? recordingSession.value.state.toLowerCase() === 'recording' : !props.session.endedAtUtc)
@@ -99,12 +94,7 @@ const duration = computed(() => {
 
 function onClick(event: MouseEvent, navigate: (event?: MouseEvent) => unknown): void {
   if (props.disabled) {
-    event.preventDefault();
-    return
-  }
-  if (props.pickMode) {
-    event.preventDefault();
-    emit('pick');
+    event.preventDefault()
     return
   }
   if (!props.selectionMode) {
@@ -113,7 +103,7 @@ function onClick(event: MouseEvent, navigate: (event?: MouseEvent) => unknown): 
       emit('open', event.currentTarget as HTMLElement)
       return
     }
-    navigate(event);
+    navigate(event)
     return
   }
   event.preventDefault()
@@ -123,7 +113,7 @@ function onClick(event: MouseEvent, navigate: (event?: MouseEvent) => unknown): 
 }
 
 function onSelectionKeydown(event: KeyboardEvent): void {
-  if (props.pickMode || !props.selectionMode) {
+  if (!props.selectionMode) {
     return
   }
   event.preventDefault()
@@ -133,7 +123,7 @@ function onSelectionKeydown(event: KeyboardEvent): void {
 }
 
 function openContextMenu(event: MouseEvent): void {
-  if (props.pickMode || !props.allowActions) {
+  if (!props.allowActions) {
     return
   }
   event.preventDefault()
@@ -147,7 +137,7 @@ function onMenuKeydown(event: KeyboardEvent): void {
   if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) {
     return
   }
-  if (props.pickMode || !props.allowActions) {
+  if (!props.allowActions) {
     return
   }
   event.preventDefault()
@@ -214,12 +204,6 @@ button.session-link:disabled {
   right: 8px;
   color: white;
   background: #0008;
-}
-
-.session-current {
-  position: absolute;
-  top: 8px;
-  right: 8px;
 }
 
 .session-select {

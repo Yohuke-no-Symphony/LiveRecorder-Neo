@@ -43,8 +43,13 @@ const applicationRoutes: RouteRecordRaw[] = [
   { path: '/users/:userId', name: 'user-profile', component: routePage(() => import('@/views/UserProfileView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.userProfile' }] } },
   { path: '/jobs', component: routePage(() => import('@/views/JobsView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.jobs' }] } },
   { path: '/trash', component: routePage(() => import('@/views/TrashView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.trash' }] } },
-  { path: '/analytics', component: routePage(() => import('@/views/AnalyticsView.vue')), meta: { permissions: [PERMISSIONS.viewLiveArchives, PERMISSIONS.viewAnalytics], breadcrumbs: [{ titleKey: 'shell.nav.analytics' }] } },
-  { path: '/operations-analytics', component: routePage(() => import('@/views/OperationsAnalyticsView.vue')), meta: { permissions: [PERMISSIONS.viewOperationsAnalytics], anyPermission: [PERMISSIONS.viewLiveArchives, PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.operationsAnalytics' }] } },
+  { path: '/analytics', redirect: ({query}) => {
+    const {sessionId, fromMs, toMs, sourceReport} = query
+    return typeof sessionId === 'string' && sessionId
+      ? {name: 'archive-live-session', params: {id: sessionId}, query: {fromMs, toMs, sourceReport}}
+      : {path: '/operations-analytics', query: {}}
+  } },
+  { path: '/operations-analytics', component: routePage(() => import('@/views/OperationsAnalyticsView.vue')), meta: { permissions: [PERMISSIONS.viewOperationsAnalytics], anyPermission: [PERMISSIONS.viewLiveArchives, PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.operationsReports' }] } },
   { path: '/agent/:conversationId?', name: 'agent-chat', component: routePage(() => import('@/views/AgentView.vue')), meta: { permissions: [PERMISSIONS.useAgent], fillViewport: true, breadcrumbs: [{ titleKey: 'shell.nav.agent' }] } },
   { path: '/account', component: routePage(() => import('@/views/AccountView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.account' }] } },
   { path: '/admin/targets', component: routePage(() => import('@/views/TargetsView.vue')), meta: { permissions: [PERMISSIONS.manageArchiveCollection], breadcrumbs: [{ titleKey: 'shell.nav.management' }, { titleKey: 'shell.nav.targets' }] } },

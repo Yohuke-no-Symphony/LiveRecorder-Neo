@@ -16,7 +16,6 @@ const props = defineProps<{finished?: boolean; loading?: boolean; hasArchive?: b
 const auth = useAuthStore()
 const actions = computed(() => [
   'copy',
-  ...(auth.canViewAnalytics ? ['analytics'] : []),
   ...(auth.canConfigureRecordings ? ['configure'] : []),
   ...(auth.canManageRecordings ? ['retention'] : []),
   ...(auth.canDownloadRecordings || (props.hasArchive || props.loading) && auth.canViewLiveArchives ? ['download'] : []),

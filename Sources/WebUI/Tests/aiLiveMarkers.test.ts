@@ -48,7 +48,7 @@ function job(id = 'generated', state: AiAnalysisJob['state'] = 'Running', fileId
 }
 async function navigation(path = '/sessions/session-1')
 {
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/sessions/:id', component: card }, { path: '/streamers/:id', component: card }, { path: '/analytics', component: card }] })
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/sessions/:id', component: card }, { path: '/streamers/:id', component: card }] })
   await router.push(path)
   return router
 }

@@ -1,7 +1,7 @@
 <template>
   <div class="archive-session-toolbar card-content">
     <div class="archive-session-filters"><slot name="filters"/></div>
-    <SessionLibraryToolbar v-if="sessions.length && auth.canPurgeLiveArchives && !selectable" class="archive-session-actions" archive selection-enabled
+    <SessionLibraryToolbar v-if="sessions.length && auth.canPurgeLiveArchives" class="archive-session-actions" archive selection-enabled
                            :selection-mode="selecting" :selected-count="selected.length" :selectable-count="eligible.length"
                            :selection-limit="LIMIT" :busy="busy" @start="selecting = true" @cancel="reset"
                            @select-loaded="selected = eligible.slice(0, LIMIT)" @trash="confirmOpen = true"/>
@@ -10,9 +10,8 @@
   <div v-if="sessions.length" class="card-content pt-0">
     <div class="media-grid">
       <SessionCard v-for="session in sessions" :key="session.id" :session="session" archive-link
-                   :open-in-dialog="canAnalyze(session)" :pick-mode="selectable" :selected="selectable ? selectedId === session.id : selected.includes(session.id)"
-                   :selection-mode="selecting" :can-select="canSelect(session.id)" :allow-actions="!selectable && !selecting"
-                   :disabled="busy || (selectable && !readable(session))" @pick="emit('select', session.id)"
+                   :open-in-dialog="canAnalyze(session)" :selected="selected.includes(session.id)"
+                   :selection-mode="selecting" :can-select="canSelect(session.id)" :allow-actions="!selecting" :disabled="busy"
                    @toggle="toggle(session.id)" @actions="openMenu(session, $event)" @open="openAnalysis(session, $event)"/>
     </div>
     <v-menu v-model="menuOpen" :target="menuPosition">
@@ -25,35 +24,24 @@
     <ConfirmDialog v-if="auth.canPurgeLiveArchives" v-model="confirmOpen" :title="t('components.library.moveToTrash')"
                    :message="t('archives.trashConfirm', {count: selected.length})" danger :busy="busy" :error="error"
                    @confirm="trash"/>
-    <v-dialog :model-value="!!analysis && auth.canViewAnalytics" max-width="1440" height="calc(100dvh - 48px)" scrollable
-              :aria-label="t('shell.nav.analytics')" @update:model-value="!$event && (analysis = undefined)" @after-leave="restoreFocus">
-      <v-card v-if="analysis && auth.canViewAnalytics">
-        <CardHeader :title="analysis.title || t('shell.nav.analytics')">
-          <template #actions>
-            <v-btn icon="mdi-close" variant="text" size="small" :aria-label="t('views.common.close')" @click="analysis = undefined"/>
-          </template>
-        </CardHeader>
-        <v-card-text><AnalyticsView :key="analysis.id" :preview-session-id="analysis.id"/></v-card-text>
-      </v-card>
-    </v-dialog>
+    <ArchiveSessionAnalyticsDialog v-model="analysis" :trigger="analysisTrigger"/>
   </div>
 </template>
 
 <script setup lang="ts">
-import {computed, defineAsyncComponent, ref, shallowRef, watch} from 'vue'
+import {computed, ref, shallowRef, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {LiveArchiveAPI} from '@/apis/LiveArchiveAPI'
 import {useAction} from '@/composables/useAction'
 import type {LiveArchiveSession} from '@/models/liveArchive'
 import {useAuthStore} from '@/stores/auth'
-import CardHeader from '@/components/common/CardHeader.vue'
+import ArchiveSessionAnalyticsDialog from './ArchiveSessionAnalyticsDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import SessionCard from '@/components/library/SessionCard.vue'
 import SessionLibraryToolbar from '@/components/library/SessionLibraryToolbar.vue'
 
-const AnalyticsView = defineAsyncComponent(() => import('@/views/AnalyticsView.vue'))
-const props = defineProps<{sessions: LiveArchiveSession[]; selectable?: boolean; selectedId?: string}>()
-const emit = defineEmits<{removed: [ids: string[]]; select: [id: string]}>()
+const props = defineProps<{sessions: LiveArchiveSession[]}>()
+const emit = defineEmits<{removed: [ids: string[]]}>()
 const {t} = useI18n()
 const auth = useAuthStore()
 const LIMIT = 200
@@ -65,7 +53,7 @@ const menuOpen = ref(false)
 const menu = shallowRef<LiveArchiveSession>()
 const menuPosition = ref<[number, number]>([0, 0])
 const analysis = shallowRef<LiveArchiveSession>()
-let returnFocus: HTMLElement | undefined
+const analysisTrigger = shallowRef<HTMLElement>()
 const eligible = computed(() => props.sessions.filter(session => session.endedAtUtc &&
   (readable(session) || session.archiveState === 'Missing')).map(session => session.id))
 
@@ -74,18 +62,14 @@ function readable(session: LiveArchiveSession): boolean {
 }
 
 function canAnalyze(session: LiveArchiveSession): boolean {
-  return !props.selectable && auth.canViewAnalytics && readable(session)
+  return auth.canViewAnalytics && readable(session)
 }
 
 function openAnalysis(session: LiveArchiveSession, button: HTMLElement): void {
   if (!selecting.value && canAnalyze(session)) {
-    returnFocus = button
+    analysisTrigger.value = button
     analysis.value = session
   }
-}
-
-function restoreFocus(): void {
-  if (!analysis.value && returnFocus?.isConnected) { returnFocus.focus({preventScroll: true}) }
 }
 
 function openMenu(session: LiveArchiveSession, event: MouseEvent | KeyboardEvent): void {
@@ -143,7 +127,6 @@ watch(() => props.sessions.length, count => {
   }
 })
 watch(() => auth.canPurgeLiveArchives, allowed => { if (!allowed) { reset() } })
-watch(() => auth.canViewAnalytics, allowed => { if (!allowed) { analysis.value = undefined } })
 </script>
 
 <style scoped>

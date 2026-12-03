@@ -91,12 +91,7 @@ const links = computed(() => [
   ...(auth.canViewLiveArchives ? [{to: '/archives', title: t('archives.title'), icon: 'mdi-archive-outline'}] : []),
   {to: '/clips', title: t('shell.nav.clips'), icon: 'mdi-content-cut'},
   {to: '/jobs', title: t('shell.nav.jobs'), icon: 'mdi-progress-clock'},
-  ...(auth.canViewAnalytics || auth.canViewOperationsAnalytics ? [{
-    to: route.path === '/operations-analytics' && auth.canViewOperationsAnalytics ? '/operations-analytics'
-      : auth.canViewAnalytics ? '/analytics' : '/operations-analytics',
-    title: t('archiveData.analysis.title'),
-    icon: 'mdi-chart-box-outline'
-  }] : []),
+  ...(auth.canViewOperationsAnalytics ? [{to: '/operations-analytics', title: t('shell.nav.operationsReports'), icon: 'mdi-chart-box-outline'}] : []),
   ...(auth.canUseAgent ? [{to: '/agent', title: t('shell.nav.agent'), icon: 'mdi-chat-outline'}] : []),
   {to: '/trash', title: t('shell.nav.trash'), icon: 'mdi-delete-outline'},
 ])

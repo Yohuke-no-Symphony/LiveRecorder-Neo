@@ -39,9 +39,8 @@ export const archiveDataZh = {
     field: '{name} {value}', invalid: '请输入有效的五字段 Cron 表达式。', apply: '应用',
     visualReplacement: '当前表达式包含额外条件。应用这里的设置会替换整个表达式。', replace: '应用并替换表达式',
   },
-  analysis: { title: '数据分析', modes: '分析模式', session: '单场复盘', operations: '运营报表',
-    toOperations: '详细分析', prefill: '已按直播场次预填范围；运营报表包含该范围内所有已结束场次。',
-    sources: '报表来源场次', openSession: '复盘该场', returnReport: '返回来源报表', range: '录制偏移',
+  analysis: { prefill: '已按直播场次预填范围；运营报表包含该范围内所有已结束场次。',
+    sources: '报表来源场次', returnReport: '返回来源报表', range: '录制偏移',
     sourcesEmpty: '暂无可读取的来源场次', sessionScopeFailed: '无法读取该场的运营范围' },
 } as const
 
@@ -84,9 +83,8 @@ export const archiveDataEn: MessageSchema<typeof archiveDataZh> = {
     field: '{name} {value}', invalid: 'Enter a valid five-field Cron expression.', apply: 'Apply',
     visualReplacement: 'The current expression has additional conditions. Applying the visual schedule replaces the entire expression.', replace: 'Apply and replace expression',
   },
-  analysis: { title: 'Data analysis', modes: 'Analysis mode', session: 'Session review', operations: 'Operations reports',
-    toOperations: 'Detailed analysis', prefill: 'The session prefilled the scope. Operations reports include all ended sessions in that scope.',
-    sources: 'Report source sessions', openSession: 'Review session', returnReport: 'Return to source report', range: 'Recording offsets',
+  analysis: { prefill: 'The session prefilled the scope. Operations reports include all ended sessions in that scope.',
+    sources: 'Report source sessions', returnReport: 'Return to source report', range: 'Recording offsets',
     sourcesEmpty: 'No readable source sessions', sessionScopeFailed: 'Could not read this session’s operations scope' },
 }
 
@@ -129,8 +127,7 @@ export const archiveDataJa: MessageSchema<typeof archiveDataZh> = {
     field: '{name} {value}', invalid: '有効な 5 項目の Cron 式を入力してください。', apply: '適用',
     visualReplacement: '現在の式には追加の条件があります。ビジュアル設定を適用すると式全体が置き換わります。', replace: '適用して式を置き換える',
   },
-  analysis: { title: 'データ分析', modes: '分析モード', session: '配信の振り返り', operations: '運営レポート',
-    toOperations: '詳細分析', prefill: '配信に基づき範囲を入力しました。運営レポートには期間内の終了済み配信がすべて含まれます。',
-    sources: 'レポートの元配信', openSession: '配信を振り返る', returnReport: '元のレポートに戻る', range: '録画内の位置',
+  analysis: { prefill: '配信に基づき範囲を入力しました。運営レポートには期間内の終了済み配信がすべて含まれます。',
+    sources: 'レポートの元配信', returnReport: '元のレポートに戻る', range: '録画内の位置',
     sourcesEmpty: '表示できる元配信がありません', sessionScopeFailed: 'この配信の運営分析範囲を取得できませんでした' },
 }

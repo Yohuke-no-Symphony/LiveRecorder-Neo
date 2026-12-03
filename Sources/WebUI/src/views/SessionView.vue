@@ -71,15 +71,6 @@
                   </template>
                 </v-tooltip>
               </template>
-              <template #analytics>
-                <v-tooltip :text="t('views.analytics.title')" location="top">
-                  <template #activator="{ props: tooltipProps }">
-                    <v-btn v-bind="tooltipProps" icon="mdi-chart-timeline-variant" size="40" variant="tonal"
-                           :aria-label="t('views.analytics.title')"
-                           :to="{ path: '/analytics', query: { sessionId: detail.session.id } }"/>
-                  </template>
-                </v-tooltip>
-              </template>
               <template #configure>
                 <v-tooltip :text="t('shell.recordingConfiguration.title')" location="top">
                   <template #activator="{ props: tooltipProps }">

@@ -1,12 +1,9 @@
 <template>
   <v-card variant="outlined">
     <CardHeader :title="t('archives.live')"/>
-    <ArchiveSessionGrid :key="streamerId" :sessions="sessions" :selectable="selectable"
-                        :selected-id="selectedId" @select="$emit('select', $event)" @removed="removeSessions">
+    <ArchiveSessionGrid :key="streamerId" :sessions="sessions" @removed="removeSessions">
       <template #filters>
-        <ArchiveDateFilter @apply="applyFilters">
-          <v-text-field v-if="selectable" v-model="roomId" type="number" min="1" clearable hide-details density="compact" :label="t('archives.room')"/>
-        </ArchiveDateFilter>
+        <ArchiveDateFilter @apply="applyFilters"/>
       </template>
       <template #status>
         <ContentLoadError v-if="error" :message="error" @retry="load(Boolean(sessions.length))"/>
@@ -33,14 +30,12 @@ import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import SessionGridLoading from '@/components/library/SessionGridLoading.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 
-const props = defineProps<{streamerId?: string; selectable?: boolean; selectedId?: string}>()
-defineEmits<{select: [id: string]}>()
+const props = defineProps<{streamerId: string}>()
 const {t} = useI18n()
 const PAGE_SIZE = 50
-const filters = ref<Pick<LiveArchiveFilters, 'fromUtc' | 'toUtc' | 'roomId'>>({})
-const roomId = ref<string | null>(null)
+const filters = ref<Pick<LiveArchiveFilters, 'fromUtc' | 'toUtc'>>({})
 function applyFilters(range: Pick<LiveArchiveFilters, 'fromUtc' | 'toUtc'>): void {
-  filters.value = {...range, roomId: roomId.value ? Number(roomId.value) : undefined}
+  filters.value = range
   void load()
 }
 const sessions = ref<LiveArchiveSession[]>([])
@@ -89,7 +84,6 @@ async function load(append = false): Promise<void> {
 }
 
 watch(() => props.streamerId, () => {
-  roomId.value = null
   filters.value = {}
   void load()
 }, {immediate: true})

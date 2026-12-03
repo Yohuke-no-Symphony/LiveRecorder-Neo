@@ -100,7 +100,7 @@ describe('录播时间点分享', () =>
     const user = useAuthStore(pinia!).user!
     user.role = 'Admin'
     await nextTick()
-    expect(view.findAll('.session-actions .skeleton-block')).toHaveLength(7)
+    expect(view.findAll('.session-actions .skeleton-block')).toHaveLength(6)
     user.role = 'User'
     release()
     await flushPromises()

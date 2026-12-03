@@ -26,27 +26,23 @@
     <v-alert v-if="error && !confirmOpen && !pendingCancellation" type="error" class="mb-4 deletion-error">{{ error }}</v-alert>
     <div v-if="sessions.length" class="media-grid">
       <SessionCard v-for="session in sessions" :key="session.id" :session="session"
-                   :streamer-name="streamerNames?.[session.streamerId]" :allow-actions="actionsAllowed"
+                   :streamer-name="streamerNames?.[session.streamerId]" :allow-actions="auth.canManageRecordings"
                    :selection-mode="selectionMode" :selected="selectedIds.includes(session.id)"
                    :can-select="canSelect(session)" :disabled="busy" @actions="openActions(session, $event)"
                    @toggle="toggle(session)"/>
     </div>
     <v-menu v-model="menuOpen" :target="menuPosition" location="bottom start" context-menu>
-      <v-list v-if="menuSession && actionsAllowed" density="compact">
-        <v-list-item v-if="auth.canViewAnalytics" :title="t('components.library.analyze')"
-                     prepend-icon="mdi-chart-timeline-variant" @click="analyze"/>
+      <v-list v-if="menuSession && auth.canManageRecordings" density="compact">
         <v-list-item v-if="selectionEnabled"
                      :title="t(selectedIds.includes(menuSession.id) ? 'components.library.deselectSession' : 'components.library.selectSession', { title: menuSession.title || t('components.library.unnamedSession') })"
                      prepend-icon="mdi-checkbox-marked-outline" :disabled="!canSelect(menuSession) || busy"
                      @click="selectFromMenu"/>
-        <v-list-item v-if="auth.canManageRecordings"
-                     :title="t(menuSession.isPermanent ? 'shell.retention.cancelPermanent' : 'shell.retention.keepPermanent')"
+        <v-list-item :title="t(menuSession.isPermanent ? 'shell.retention.cancelPermanent' : 'shell.retention.keepPermanent')"
                      prepend-icon="mdi-shield-check-outline" :disabled="busy" @click="setPermanent"/>
         <v-list-item v-if="auth.isAdmin" :title="t('transcoding.transcode')" prepend-icon="mdi-video-box"
                      :disabled="busy || !canTrash(menuSession)" @click="prepareTranscode(menuTrashIds)"/>
-        <v-divider v-if="auth.canManageRecordings"/>
-        <v-list-item v-if="auth.canManageRecordings"
-                     :title="menuTrashIds.length > 1 ? t('components.library.trashSelected') : t('components.library.moveToTrash')"
+        <v-divider/>
+        <v-list-item :title="menuTrashIds.length > 1 ? t('components.library.trashSelected') : t('components.library.moveToTrash')"
                      prepend-icon="mdi-delete-outline" base-color="error" :disabled="!canTrash(menuSession) || busy"
                      @click="prepareTrash(menuTrashIds)"/>
       </v-list>
@@ -78,7 +74,6 @@
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
-import {useRouter} from 'vue-router'
 import {MediaAPI} from '@/apis/MediaAPI'
 import {useAction} from '@/composables/useAction'
 import type {BroadcastSession} from '@/models/media'
@@ -100,7 +95,6 @@ const props = withDefaults(defineProps<{
 }>(), {allowSelection: true})
 const emit = defineEmits<{ removed: [ids: string[]]; retentionChanged: [session: BroadcastSession] }>()
 const {t} = useI18n()
-const router = useRouter()
 const auth = useAuthStore()
 const {busy, error, run} = useAction()
 const selectionMode = ref(false)
@@ -116,7 +110,6 @@ const trashedCount = ref(0)
 const transcodeOpen = ref(false)
 const transcodeIds = ref<string[]>([])
 const transcodeNotice = ref(false)
-const actionsAllowed = computed(() => auth.canManageRecordings || auth.canViewAnalytics)
 const selectionEnabled = computed(() => auth.canManageRecordings && props.allowSelection)
 const showSelection = computed(() => selectionEnabled.value && (props.sessions.length > 0 || !!props.loading))
 const selectableIds = computed(() => props.sessions.filter(canTrash).map(session => session.id))
@@ -157,7 +150,7 @@ function cancelSelection(): void {
 }
 
 function openActions(session: BroadcastSession, event: MouseEvent | KeyboardEvent): void {
-  if (!actionsAllowed.value || busy.value) {
+  if (!auth.canManageRecordings || busy.value) {
     return
   }
   menuId.value = session.id
@@ -168,14 +161,6 @@ function openActions(session: BroadcastSession, event: MouseEvent | KeyboardEven
     menuPosition.value = [bounds.left, bounds.bottom]
   }
   menuOpen.value = true
-}
-
-function analyze(): void {
-  if (!auth.canViewAnalytics || !menuSession.value) {
-    return
-  }
-  menuOpen.value = false
-  void router.push({path: '/analytics', query: {sessionId: menuSession.value.id}})
 }
 
 async function setPermanent(): Promise<void> {

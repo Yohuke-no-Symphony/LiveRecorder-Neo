@@ -10,7 +10,7 @@
     </template>
   </SessionLibrary>
   <ContentLoadError v-if="sessionError" :message="sessionError" @retry="retry"/>
-  <SessionGridLoading v-if="loading && !ready"/>
+  <SessionGridLoading v-if="loading && !ready" :show-actions="auth.canManageRecordings"/>
   <LoadMoreButton :has-more="hasMore" :loading="loadingMore" @load="loadMore"/>
   <EmptyState v-if="ready && !sessions.length"
               :title="searchQuery ? t('views.common.noMatchingRecordings') : t('views.common.noRecordings')"/>
@@ -21,6 +21,7 @@ import {useI18n} from 'vue-i18n'
 import {computed, onBeforeUnmount, ref, watch} from 'vue'
 import {useRoute} from 'vue-router'
 import {MediaAPI} from '@/apis/MediaAPI'
+import {useAuthStore} from '@/stores/auth'
 import {useContentResource} from '@/composables/useContentResource'
 import {usePolling} from '@/composables/usePolling'
 import {useSessionPages} from '@/composables/useSessionPages'
@@ -32,6 +33,7 @@ import LoadMoreButton from '@/components/common/LoadMoreButton.vue'
 import SessionLibrary from '@/components/library/SessionLibrary.vue'
 
 const {t} = useI18n()
+const auth = useAuthStore()
 
 const route = useRoute()
 const {data: streamers, error: streamerError, load: loadStreamers} = useContentResource(MediaAPI.streamers)

@@ -1,6 +1,13 @@
 <template>
-  <PageHeader v-if="!previewReportId">
-    <template #heading><DataAnalysisNavigation/></template>
+  <PageHeader v-if="!previewReportId" :class="{ 'operations-history-header': historyVisible }">
+    <template #heading>
+      <h1 :class="historyVisible ? 'd-sr-only' : 'page-title'">{{ t('shell.nav.operationsReports') }}</h1>
+      <v-tabs v-if="historyVisible" :model-value="historyType" color="primary" density="compact"
+              :aria-label="t('operationsAnalytics.types.label')" @update:model-value="selectHistoryType">
+        <v-tab :id="historyPanelId + '-room'" value="room" :aria-controls="historyPanelId">{{ t('operationsAnalytics.types.room') }}</v-tab>
+        <v-tab :id="historyPanelId + '-user'" value="user" :aria-controls="historyPanelId">{{ t('operationsAnalytics.types.user') }}</v-tab>
+      </v-tabs>
+    </template>
     <v-btn v-if="requestedReport" variant="text" prepend-icon="mdi-history" @click="showHistory">
       {{ t('operationsAnalytics.history.title') }}
     </v-btn>
@@ -8,8 +15,10 @@
            @click="openGeneration($event.currentTarget, reportType, currentScope, true)">
       {{ t('operationsAnalytics.regenerate') }}
     </v-btn>
-    <v-btn v-if="auth.canViewLiveArchives" color="primary" prepend-icon="mdi-chart-box-outline" @click="openGeneration($event.currentTarget, reportType)">
-      {{ t(reportType === 'user' ? 'operationsAnalytics.generateUserReport' : 'operationsAnalytics.generate') }}
+    <v-btn v-if="auth.canViewLiveArchives" color="primary" class="operations-generate" :aria-label="generateLabel" :title="generateLabel"
+           @click="openGeneration($event.currentTarget, reportType)">
+      <v-icon icon="mdi-chart-box-outline"/>
+      <span class="ms-2" :class="{ 'd-none d-sm-inline': historyVisible }">{{ generateLabel }}</span>
     </v-btn>
   </PageHeader>
   <v-alert v-if="prefillError && !previewReportId" type="error" role="alert">{{ prefillError }}</v-alert>
@@ -20,17 +29,10 @@
                                 :catalog-loading="catalogLoading" :catalog-error="catalogError" :submitting="submitting"
                                 :error="generationError" :room-identity="roomIdentity"
                                 @submit="submit" @retry="loadCatalog" @closed="restoreGenerationFocus"/>
-    <template v-if="!requestedReport && !id">
-      <v-tabs :model-value="historyType" color="primary" density="compact" :aria-label="t('operationsAnalytics.types.label')"
-              @update:model-value="selectHistoryType">
-        <v-tab :id="historyPanelId + '-room'" value="room" :aria-controls="historyPanelId">{{ t('operationsAnalytics.types.room') }}</v-tab>
-        <v-tab :id="historyPanelId + '-user'" value="user" :aria-controls="historyPanelId">{{ t('operationsAnalytics.types.user') }}</v-tab>
-      </v-tabs>
-      <div :id="historyPanelId" role="tabpanel" :aria-labelledby="historyPanelId + '-' + historyType">
-        <OperationsHistoryList :key="historyType" :report-type="historyType" :initial-state="historyStates[historyType]"
-                               :room-identity="roomIdentity" @update:state="(state, type) => historyStates[type] = state" @open="openHistory"/>
-      </div>
-    </template>
+    <div v-if="historyVisible" :id="historyPanelId" role="tabpanel" :aria-labelledby="historyPanelId + '-' + historyType">
+      <OperationsHistoryList :key="historyType" :report-type="historyType" :initial-state="historyStates[historyType]"
+                             :room-identity="roomIdentity" @update:state="(state, type) => historyStates[type] = state" @open="openHistory"/>
+    </div>
 
     <v-alert v-if="error" type="error" role="alert">
       {{ error }}
@@ -97,7 +99,6 @@ import type { AnalyticsSection } from '@/models/analyticsSection'
 import type { OperationsAnalyticsQuery, OperationsAnalyticsReportType, OperationsAnalyticsRoom, OperationsAnalyticsRooms,
   OperationsAnalyticsUserDetail } from '@/models/operationsAnalytics'
 import AnalyticsContents from '@/components/analytics/AnalyticsContents.vue'
-import DataAnalysisNavigation from '@/components/analytics/DataAnalysisNavigation.vue'
 import OperationsReportSources from '@/components/operationsAnalytics/OperationsReportSources.vue'
 import { useAuthStore } from '@/stores/auth'
 import { PERMISSIONS } from '@/models/auth'
@@ -145,6 +146,7 @@ const historyStates = { room: initialHistoryState(), user: initialHistoryState()
 const historyType = computed<OperationsAnalyticsReportType>(() => route.query.type === 'user' ? 'user' : 'room')
 const reportType = computed<OperationsAnalyticsReportType>(() =>
   currentScope.value ? (currentScope.value.uid ? 'user' : 'room') : historyType.value)
+const generateLabel = computed(() => t(reportType.value === 'user' ? 'operationsAnalytics.generateUserReport' : 'operationsAnalytics.generate'))
 const reportUid = computed(() => report.value?.query.uid)
 const userDetail = shallowRef<OperationsAnalyticsUserDetail | null>()
 const userLoading = ref(false)
@@ -162,6 +164,7 @@ const contentsStyle = computed(() => ({ '--operations-contents-height': contents
 let catalogController: AbortController | undefined
 let userController: AbortController | undefined
 const requestedReport = computed(() => props.previewReportId ?? (typeof route.query.report === 'string' ? route.query.report : ''))
+const historyVisible = computed(() => !requestedReport.value && !id.value)
 const catalogRooms = computed(() => new Map((catalog.value?.rooms ?? []).map(room => [room.id, room])))
 const snapshotRooms = computed(() => new Map((status.value?.rooms ?? []).map(room => [room.id, room])))
 const displayCatalog = computed(() => catalog.value && {
@@ -447,6 +450,24 @@ function generateFromLookup(uid: string, trigger: EventTarget | null): void
 </script>
 
 <style scoped>
+.operations-history-header {
+  flex-wrap: nowrap;
+  gap: 8px;
+  margin-bottom: var(--ui-layout-gap);
+}
+
+.operations-history-header :deep(.page-actions) {
+  flex: none;
+  width: auto;
+}
+
+@media (max-width: 600px) {
+  .operations-history-header .operations-generate {
+    min-width: 36px;
+    padding-inline: 0;
+  }
+}
+
 .operations-layout, .operations-results {
   display: grid;
   gap: var(--ui-layout-gap);

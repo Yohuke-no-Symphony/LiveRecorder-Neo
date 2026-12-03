@@ -104,7 +104,7 @@ const viewStubs = {
   VSkeletonLoader: true, VProgressLinear: true, VProgressCircular: true, VIcon: true, VDivider: true, VChip: container,
   VCheckboxBtn: true, VFooter: true, VTabs: container, VTab: button,
   UserAvatar: true, ConfirmDialog: true, OperationsMedalInsights: true, OperationsGuardInsights: true,
-  OperationsReportSources: true, DataAnalysisNavigation: true,
+  OperationsReportSources: true,
 }
 const stageStubs = { ...viewStubs, VProgressCircular: true, VTooltip: { template: '<slot name="activator" :props="{}" />' } }
 
@@ -250,7 +250,11 @@ describe('运营分析报表', () =>
     mounted.push(wrapper)
     await flushPromises()
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
-    await wrapper.get('.page-actions button').trigger('click')
+    const header = wrapper.get('header')
+    expect(header.get('h1').text()).toBe('运营报表')
+    const panelId = wrapper.get('[role="tabpanel"]').attributes('id')
+    expect(header.findAll(`[aria-controls="${panelId}"]`).map(tab => tab.text())).toEqual(['直播间分析', '单用户分析'])
+    await header.get('button[aria-label="生成报表"]').trigger('click')
     await flushPromises()
     const dialog = wrapper.get('[role="dialog"]')
     expect(dialog.findAll('input[data-calendar-input]').map(field => (field.element as HTMLInputElement).value)).toEqual([scope.startDate, scope.endDate])
@@ -326,7 +330,7 @@ describe('运营分析报表', () =>
     await flushPromises()
 
     expect(api.history).toHaveBeenCalledExactlyOnceWith(1, 'user', expect.any(AbortSignal), {})
-    await wrapper.get('.page-actions button').trigger('click')
+    await wrapper.get('header button[aria-label="生成单用户分析"]').trigger('click')
     await flushPromises()
     const dialog = wrapper.get('[role="dialog"]')
     const roomField = dialog.get<HTMLSelectElement>('select[multiple]')

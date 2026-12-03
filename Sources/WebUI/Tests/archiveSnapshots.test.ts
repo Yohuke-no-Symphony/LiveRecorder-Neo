@@ -10,7 +10,6 @@ import ArchiveSnapshotHistory from '../src/components/archives/ArchiveSnapshotHi
 import ArchiveSnapshotAudience from '../src/components/archives/ArchiveSnapshotAudience.vue'
 import ArchiveVideoSnapshots from '../src/components/archives/ArchiveVideoSnapshots.vue'
 import ArchiveCollectionPanel from '../src/components/archives/ArchiveCollectionPanel.vue'
-import DataAnalysisNavigation from '../src/components/analytics/DataAnalysisNavigation.vue'
 import OperationsReportSources from '../src/components/operationsAnalytics/OperationsReportSources.vue'
 import { defaultDataCollectionSettings, validDataCollectionSettings } from '../src/models/dataCollection'
 import type { ArchiveSnapshot } from '../src/models/archiveSnapshots'
@@ -414,27 +413,22 @@ describe('主播历史快照', () =>
     expect(validDataCollectionSettings({ ...settings, videoLookbackDays: 0 })).toBe(false)
     expect(validDataCollectionSettings({ ...settings, requestIntervalSeconds: .1 })).toBe(true)
   })
-  it('统一分析模式保留原路径，冻结来源回跳带选区和报表', async () =>
+  it('报表来源链接指向场次档案并保留选区和来源报表', async () =>
   {
     authorize([PERMISSIONS.viewLiveArchives, PERMISSIONS.viewAnalytics, PERMISSIONS.viewOperationsAnalytics])
     const router = createRouter({ history: createMemoryHistory(), routes: [
-      { path: '/analytics', component: container }, { path: '/operations-analytics', component: container },
+      { path: '/archives/live/:id', name: 'archive-live-session', component: container }, { path: '/operations-analytics', component: container },
     ] })
-    await router.push('/analytics?sessionId=session')
-    const nav = mount(DataAnalysisNavigation, { global: { plugins: [i18n, router], stubs } })
-    mounted.push(nav)
-    expect(nav.findAll('a').map(link => link.attributes('href'))).toEqual(['/analytics', '/operations-analytics'])
-    expect(nav.get('[aria-current="page"] h1').text()).toBe('单场复盘')
     const reportId = 'a'.repeat(32)
     operationsApi.sources.mockResolvedValue({ items: [{ sessionId: 'session', roomId: '1', startedAtUtc: '2026-12-01T00:00:00Z', fromMs: 1000, toMs: 2000 }], total: 1, page: 1, pageSize: 20 })
     await router.push('/operations-analytics?report=' + reportId)
-    expect(nav.get('[aria-current="page"] h1').text()).toBe('运营报表')
     const wrapper = mount(OperationsReportSources, { props: { report: { reportId, timeZone: 'UTC' } as OperationsAnalyticsReport,
       roomIdentity: () => ({ name: '主播' }) }, global: { plugins: [i18n, router], stubs } })
     mounted.push(wrapper)
     await flushPromises()
     const url = new URL(wrapper.get('a').attributes('href')!, 'https://recorder.test')
-    expect(url.pathname).toBe('/analytics')
-    expect(Object.fromEntries(url.searchParams)).toEqual({ sessionId: 'session', fromMs: '1000', toMs: '2000', sourceReport: reportId })
+    expect(wrapper.get('a').text()).toBe('查看档案')
+    expect(url.pathname).toBe('/archives/live/session')
+    expect(Object.fromEntries(url.searchParams)).toEqual({ fromMs: '1000', toMs: '2000', sourceReport: reportId })
   })
 })

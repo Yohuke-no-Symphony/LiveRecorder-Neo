@@ -54,7 +54,7 @@ function session(id: string, recording = false): BroadcastSession
 async function start(sessions = [session('a'), session('b'), session('live', true)])
 {
   const routeView = { template: '<div />' }
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: routeView }, { path: '/sessions/:id', component: routeView }, { path: '/analytics', component: routeView }, { path: '/admin/trash', component: routeView }] })
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: routeView }, { path: '/sessions/:id', component: routeView }, { path: '/admin/trash', component: routeView }] })
   await router.push('/')
   let wrapper: VueWrapper<InstanceType<typeof SessionLibrary>>
   wrapper = mount(SessionLibrary, {
@@ -113,7 +113,7 @@ describe('录播库操作', () =>
     expect(wrapper.text()).not.toContain('多选')
   })
 
-  it('右键打开菜单不进入播放，分析携带指定场次 ID', async () =>
+  it('右键打开当前录播的管理菜单，不提供直播分析入口', async () =>
   {
     const { wrapper, router } = await start()
     const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 240 })
@@ -121,11 +121,9 @@ describe('录播库操作', () =>
     await nextTick()
     expect(event.defaultPrevented).toBe(true)
     expect(router.currentRoute.value.path).toBe('/')
-    expect(wrapper.get('[role="menu"]').text()).toContain('直播分析')
-    await button(wrapper, '直播分析').trigger('click')
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/analytics')
-    expect(router.currentRoute.value.query).toEqual({ sessionId: 'b' })
+    const menu = wrapper.get('[role="menu"]')
+    expect(menu.text()).toContain('选择 录播 b')
+    expect(menu.text()).not.toContain('直播分析')
   })
 
   it('触屏操作按钮和 Shift+F10 都可打开同一菜单', async () =>
@@ -153,7 +151,7 @@ describe('录播库操作', () =>
     expect(router.currentRoute.value.path).toBe('/sessions/a')
   })
 
-  it('在录场次仍可分析，但禁止勾选和删除', async () =>
+  it('在录场次禁止勾选和删除', async () =>
   {
     const { wrapper } = await start()
     await selectAll(wrapper)
@@ -161,7 +159,6 @@ describe('录播库操作', () =>
     expect(wrapper.text()).toContain('已选 2')
     await wrapper.get('a[href="/sessions/live"]').trigger('contextmenu')
     expect(button(wrapper, '移入回收站').element).toHaveProperty('disabled', true)
-    expect(button(wrapper, '直播分析').element).toHaveProperty('disabled', false)
     await button(wrapper, '删除所选录播').trigger('click')
     expect(wrapper.get('[role="dialog"]').text()).toContain('将 2 场录播移入回收站')
     await button(wrapper, '移入回收站').trigger('click')
@@ -268,9 +265,10 @@ describe('录播库操作', () =>
     expect(wrapper.findAll('input:checked')).toHaveLength(200)
   })
 
-  it('普通成员无分析和删除入口，保留原生右键和播放', async () =>
+  it.each([false, true])('无录播管理权限时保留原生右键和播放，分析授权为 %s', async viewAnalytics =>
   {
     authState.isAdmin = false
+    authState.viewAnalytics = viewAnalytics
     const { wrapper, router } = await start([session('a')])
     expect(wrapper.find('button').exists()).toBe(false)
     expect(wrapper.get('time').attributes('datetime')).toBe('2026-11-20T01:00:00Z')
@@ -283,18 +281,6 @@ describe('录播库操作', () =>
     await wrapper.get('a').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/sessions/a')
-  })
-
-  it('仅分析授权可以打开分析，无法选择、删除或永久保留', async () =>
-  {
-    authState.isAdmin = false
-    authState.viewAnalytics = true
-    const { wrapper } = await start([session('a')])
-    await wrapper.get('a').trigger('contextmenu')
-    expect(button(wrapper, '直播分析').exists()).toBe(true)
-    expect(wrapper.text()).not.toContain('移入回收站')
-    expect(wrapper.text()).not.toContain('设为永久保留')
-    expect(wrapper.findAll('button').some(item => item.text() === '多选')).toBe(false)
   })
 
   it('仅管理授权可以设置和取消永久保留，保存失败时保留原状态', async () =>

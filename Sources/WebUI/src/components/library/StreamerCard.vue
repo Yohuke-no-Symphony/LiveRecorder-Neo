@@ -1,7 +1,6 @@
 <template>
-  <v-card :to="streamer && !pickMode ? (to ?? `/streamers/${streamer.id}`) : undefined" :tag="pickMode ? 'button' : undefined"
-          :type="pickMode ? 'button' : undefined" class="streamer-card pa-5" :class="{ 'streamer-placeholder': loading }"
-          :aria-hidden="loading || undefined" :inert="loading || undefined" @click="pickMode && emit('pick')">
+  <v-card :to="streamer ? (to ?? `/streamers/${streamer.id}`) : undefined" class="streamer-card pa-5"
+          :class="{ 'streamer-placeholder': loading }" :aria-hidden="loading || undefined" :inert="loading || undefined">
     <div class="d-flex align-center justify-space-between mb-5">
       <v-avatar size="58" color="surface-variant">
         <v-img v-if="streamer" :src="MediaAPI.avatar(streamer.id)">
@@ -34,9 +33,8 @@ import type {StreamerIdentity} from '@/models/media'
 import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 
 const {t} = useI18n()
-defineProps<{streamer: StreamerIdentity; to?: RouteLocationRaw; pickMode?: boolean; loading?: false}
-  | {loading: true; streamer?: never; to?: never; pickMode?: never}>()
-const emit = defineEmits<{ pick: [] }>()
+defineProps<{streamer: StreamerIdentity; to?: RouteLocationRaw; loading?: false}
+  | {loading: true; streamer?: never; to?: never}>()
 </script>
 
 <style scoped>.streamer-card {
@@ -51,12 +49,6 @@ const emit = defineEmits<{ pick: [] }>()
   display: flex;
   align-items: center;
   min-height: 1lh;
-}
-
-button.streamer-card {
-  width: 100%;
-  text-align: left;
-  font: inherit;
 }
 
 .live-dot {

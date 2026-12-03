@@ -70,7 +70,7 @@ describe('页面导航与面包屑', () =>
     ['/', ['录播库']],
     ['/jobs', ['后台任务']],
     ['/clips', ['我的切片']],
-    ['/analytics', ['直播分析']],
+    ['/operations-analytics', ['运营报表']],
     ['/trash', ['个人回收站']],
     ['/account', ['账户设置']],
     ['/admin/targets', ['管理', '采集管理']],
@@ -107,6 +107,18 @@ describe('页面导航与面包屑', () =>
     await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/'))
     expect(breadcrumbTitles(wrapper)).toEqual(['录播库'])
     expect(wrapper.findAll('.v-breadcrumbs a')).toHaveLength(0)
+  })
+
+  it('报表入口按运营权限显示，单场分析权限只开放档案内的复盘', async () =>
+  {
+    const auth = useAuthStore()
+    auth.user!.permissions = [PERMISSIONS.viewLiveArchives, PERMISSIONS.viewAnalytics]
+    const wrapper = await openShell('/archives')
+    expect(wrapper.find('.nav-item[data-to="/analytics"]').exists()).toBe(false)
+    expect(wrapper.find('.nav-item[data-to="/operations-analytics"]').exists()).toBe(false)
+    auth.user!.permissions = [PERMISSIONS.viewLiveArchives, PERMISSIONS.viewOperationsAnalytics]
+    await nextTick()
+    expect(wrapper.get('.nav-item[data-to="/operations-analytics"]').text()).toBe('运营报表')
   })
 
   it('Agent 使用独立权限，旧报表深链接转入 Agent 工作台', async () =>

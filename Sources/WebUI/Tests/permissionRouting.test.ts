@@ -34,6 +34,16 @@ afterEach(() =>
 
 describe('录像权限路由边界', () =>
 {
+  it('旧分析书签按场次进入档案详情，无场次的书签进入运营报表', async () =>
+  {
+    const auth = useAuthStore()
+    auth.user!.permissions = [PERMISSIONS.viewLiveArchives, PERMISSIONS.viewOperationsAnalytics]
+    await router.push('/analytics?sessionId=session-1&fromMs=1000&toMs=2000')
+    expect(router.currentRoute.value.fullPath).toBe('/archives/live/session-1?fromMs=1000&toMs=2000')
+    await router.push('/analytics')
+    expect(router.currentRoute.value.path).toBe('/operations-analytics')
+  })
+
   it('运营分析需要观看和独立运营权限', async () =>
   {
     const auth = useAuthStore()

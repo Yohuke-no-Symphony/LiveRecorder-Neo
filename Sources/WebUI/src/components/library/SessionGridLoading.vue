@@ -3,7 +3,7 @@
     <v-card v-for="session in 4" :key="session" class="session-placeholder" aria-hidden="true">
       <div class="session-cover">
         <SkeletonBlock class="cover-placeholder" height="100%" rounded="0"/>
-        <SkeletonBlock v-if="auth.canManageRecordings || auth.canViewAnalytics" class="action-placeholder"
+        <SkeletonBlock v-if="showActions" class="action-placeholder"
                        width="40px" height="40px" rounded="50%"/>
         <span class="duration-placeholder"><SkeletonBlock width="44px" height="18px"/></span>
       </div>
@@ -20,11 +20,9 @@
 import {useI18n} from 'vue-i18n'
 import ContentLoading from '@/components/common/ContentLoading.vue'
 import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
-import {useAuthStore} from '@/stores/auth'
 
-defineProps<{showStreamer?: boolean}>()
+withDefaults(defineProps<{showStreamer?: boolean; showActions?: boolean}>(), {showActions: true})
 const {t} = useI18n()
-const auth = useAuthStore()
 </script>
 
 <style scoped src="./sessionCardLayout.css"></style>
