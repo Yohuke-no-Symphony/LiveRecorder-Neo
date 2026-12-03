@@ -193,7 +193,8 @@ public sealed class PlatformArchiveHttpTests
         await fixture.Context.Collection<AudienceGuardSnapshot>(AudienceGuardSnapshot.COLLECTION).InsertOneAsync(guard);
         await fixture.Context.Collection<AudienceGuardMember>(AudienceGuardMember.COLLECTION).InsertOneAsync(new()
         {
-            SnapshotId = guard.Id, Uid = "9007199254740993", GuardLevel = 3, AccompanyDays = 0
+            SnapshotId = guard.Id, Uid = "9007199254740993", UserName = "归档昵称",
+            AvatarUrl = "https://i0.hdslb.com/bfs/face/guard.jpg", GuardLevel = 3, AccompanyDays = 0
         });
 
         var reader = await fixture.CreateUserAsync("platform-archive-reader@example.test");
@@ -224,7 +225,8 @@ public sealed class PlatformArchiveHttpTests
         Assert.Equal(403, forbidden.StatusCode);
 
         var audience = await fixture.Admin.Client.GetFromJsonAsync<PlatformArchivePage<PlatformArchiveAudience>>(audienceUrl);
-        Assert.Equal(new PlatformArchiveAudience("9007199254740993", 3, 0), Assert.Single(audience!.Items));
+        Assert.Equal(new PlatformArchiveAudience("9007199254740993", 3, 0, UserName: "归档昵称",
+            AvatarUrl: "https://i0.hdslb.com/bfs/face/guard.jpg"), Assert.Single(audience!.Items));
     }
 
     [MongoHttpFact]

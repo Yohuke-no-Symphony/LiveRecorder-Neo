@@ -5,7 +5,7 @@
       <v-text-field v-if="selectable" v-model="roomId" type="number" min="1" clearable hide-details density="compact" :label="t('archives.room')"/>
     </ArchiveDateFilter>
     <ContentLoadError v-if="error" :message="error" @retry="load(Boolean(sessions.length))"/>
-    <ContentLoading v-if="loading && !sessions.length"/>
+    <ArchiveTableLoading v-if="loading && !sessions.length" kind="live"/>
     <v-table v-else-if="sessions.length" hover>
       <thead>
       <tr><th scope="col">{{ t('archives.session') }}</th><th scope="col">{{ t('archives.room') }}</th>
@@ -44,7 +44,7 @@ import {formatDate} from '@/utilities/format'
 import CardActions from '@/components/common/CardActions.vue'
 import CardHeader from '@/components/common/CardHeader.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
-import ContentLoading from '@/components/common/ContentLoading.vue'
+import ArchiveTableLoading from './ArchiveTableLoading.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 
 const props = defineProps<{streamerId?: string; selectable?: boolean; selectedId?: string}>()

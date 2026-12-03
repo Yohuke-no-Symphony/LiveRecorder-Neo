@@ -38,7 +38,9 @@ internal static class GuardRosterParser
             {
                 return Invalid(assignment.Page);
             }
-            var name = Object(user, "base") is { } identity ? Text(identity, "name") ?? "" : "";
+            var identity = Object(user, "base");
+            var name = Text(identity, "name")?.Trim() ?? "";
+            var avatar = PlatformImageUrl.Normalize(Text(identity, "face"));
             if (name.Length > GuardRosterPage.MAX_NAME_LENGTH)
             {
                 return Invalid(assignment.Page);
@@ -48,11 +50,13 @@ internal static class GuardRosterParser
             var rank = Number(row, "rank");
             var member = new GuardRosterMember(uid, name, level is >= 1 and <= 3 ? (int)level : null,
                 accompany is >= 0 and <= int.MaxValue ? (int)accompany : null,
-                rank is > 0 and <= int.MaxValue ? (int)rank : 0);
+                rank is > 0 and <= int.MaxValue ? (int)rank : 0, avatar);
             if (members.TryGetValue(uid, out var previous))
             {
                 member = member with
                 {
+                    UserName = member.UserName.Length > 0 ? member.UserName : previous.UserName,
+                    AvatarUrl = member.AvatarUrl ?? previous.AvatarUrl,
                     GuardLevel = member.GuardLevel ?? previous.GuardLevel,
                     AccompanyDays = member.AccompanyDays ?? previous.AccompanyDays
                 };
@@ -71,8 +75,8 @@ internal static class GuardRosterParser
     private static JsonElement? Object(JsonElement parent, string name) => parent.ValueKind == JsonValueKind.Object &&
         parent.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Object ? value : null;
 
-    private static string? Text(JsonElement parent, string name) => parent.ValueKind == JsonValueKind.Object &&
-        parent.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    private static string? Text(JsonElement? parent, string name) => parent is { ValueKind: JsonValueKind.Object } item &&
+        item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static long? Number(JsonElement parent, string name)
     {

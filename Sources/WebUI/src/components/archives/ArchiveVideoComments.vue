@@ -1,7 +1,21 @@
 <template>
-  <section class="video-comments" :class="{ 'thread-replies': rootRpid }" :aria-busy="loading">
+  <section class="video-comments" :class="{ 'thread-replies': rootRpid }" :aria-busy="loading" :aria-label="t('archiveData.comments.tab')">
     <ContentLoadError v-if="error" :message="error" @retry="load(requestedPage)"/>
-    <v-progress-linear v-if="loading" indeterminate :aria-label="t('archiveData.comments.tab')"/>
+    <template v-if="loading && !page">
+      <div v-if="!rootRpid" class="comment-meta text-body-2" aria-hidden="true">
+        <SkeletonBlock width="6ch"/><SkeletonBlock width="10ch"/>
+      </div>
+      <ul class="comment-list" aria-hidden="true">
+        <li v-for="width in rootRpid ? ['48%', '64%'] : ['72%', '48%', '64%']" :key="width">
+          <div class="comment-meta">
+            <SkeletonBlock width="28px" height="28px" rounded="50%"/>
+            <SkeletonBlock width="8ch"/><SkeletonBlock width="15ch"/>
+          </div>
+          <div class="comment-text"><SkeletonBlock :width="width"/></div>
+        </li>
+      </ul>
+    </template>
+    <v-progress-linear v-else-if="loading" indeterminate :aria-label="t('archiveData.comments.tab')"/>
     <template v-if="page">
       <div v-if="!rootRpid" class="comment-meta text-body-2 text-medium-emphasis" role="status">
         <span>{{ t('archiveData.comments.coverage.' + page.coverage) }}</span>
@@ -48,6 +62,7 @@ import { useI18n } from 'vue-i18n'
 import { ArchiveSnapshotsAPI } from '@/apis/ArchiveSnapshotsAPI'
 import AnalyticsUserIdentity from '@/components/analytics/AnalyticsUserIdentity.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import InlineEmoticons from '@/components/events/InlineEmoticons.vue'
 import type { ArchiveVideoCommentPage } from '@/models/archiveSnapshots'
 import { formatDate, formatNumber } from '@/utilities/format'

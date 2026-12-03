@@ -8,8 +8,8 @@
     </v-btn-toggle>
   </div>
   <ContentLoadError v-if="error" :message="error" @retry="load"/>
-  <ContentLoading v-else-if="loading"/>
-  <div v-else-if="overview" class="overview-grid">
+  <ArchiveOverviewLoading v-else-if="loading"/>
+  <div v-else-if="overview" class="archive-overview-grid">
     <ArchiveOverviewMetric v-for="{key, ...card} in cards" :key="key" v-bind="card"
                            :title="t('archives.overview.' + key)"/>
   </div>
@@ -24,7 +24,7 @@ import type {ArchiveOverview, ArchiveOverviewDays, ArchivePlatformDay} from '@/m
 import {useAuthStore} from '@/stores/auth'
 import {formatDate, formatNumber} from '@/utilities/format'
 import {percent} from '@/components/operationsAnalytics/reportDisplay'
-import ContentLoading from '@/components/common/ContentLoading.vue'
+import ArchiveOverviewLoading from './ArchiveOverviewLoading.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import ArchiveOverviewMetric from './ArchiveOverviewMetric.vue'
 
@@ -92,16 +92,5 @@ onScopeDispose(() => controller?.abort())
 .overview-period {
   display: flex;
   justify-content: flex-end;
-}
-.overview-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--ui-layout-gap);
-  align-items: start;
-}
-@media (max-width: 760px) {
-  .overview-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 </style>

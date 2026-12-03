@@ -16,7 +16,8 @@
         <v-btn type="submit" variant="tonal">{{ t(isBvid ? 'archives.open' : 'archiveData.search') }}</v-btn>
       </form>
       <ContentLoadError v-if="error" :message="error" @retry="load(requestedPage)"/>
-      <v-progress-linear v-if="loading" indeterminate :aria-label="t('archiveData.videos')"/>
+      <ArchiveVideoGridLoading v-if="loading && !page"/>
+      <v-progress-linear v-else-if="loading" indeterminate :aria-label="t('archiveData.videos')"/>
       <p v-if="page && !['Complete', 'Completed'].includes(page.status)" class="text-body-2 text-medium-emphasis mb-3">{{ archiveStatusLabel(page.status) }}</p>
       <p v-if="page?.directoryComplete === false && page.status !== 'Partial'" class="text-body-2 text-medium-emphasis mb-3">{{ archiveStatusLabel('Partial') }}</p>
       <ul v-if="page?.items.length" class="media-grid archive-video-grid" role="list" :aria-label="t('archiveData.videos')">
@@ -74,6 +75,7 @@ import type { ArchiveVideoDirectory } from '@/models/archiveSnapshots'
 import { formatDate as time, formatNumber } from '@/utilities/format'
 import ArchiveSnapshotHistory from './ArchiveSnapshotHistory.vue'
 import ArchiveVideoCard from './ArchiveVideoCard.vue'
+import ArchiveVideoGridLoading from './ArchiveVideoGridLoading.vue'
 import { archiveStatusLabel } from './archiveSnapshotPresentation'
 
 const props = defineProps<{ streamerId: string }>()

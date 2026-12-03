@@ -12,7 +12,7 @@
            @click="confirmOpen = true">{{ t('archives.purge') }}</v-btn>
   </PageHeader>
   <ContentLoadError v-if="detailError" :message="detailError" @retry="loadSession"/>
-  <ContentLoading v-else-if="!session"/>
+  <ArchiveSessionLoading v-else-if="!session"/>
   <template v-else>
     <p class="muted mb-4">{{ session.roomId }} · {{ formatDate(session.startedAtUtc) }} · {{ t(`archives.media.${session.mediaState}`) }}</p>
     <v-alert v-if="downloadError" type="error" variant="tonal" class="mb-4">{{ downloadError }}</v-alert>
@@ -36,7 +36,7 @@ import {formatDate} from '@/utilities/format'
 import type {LiveArchiveSession} from '@/models/liveArchive'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
-import ContentLoading from '@/components/common/ContentLoading.vue'
+import ArchiveSessionLoading from '@/components/archives/ArchiveSessionLoading.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ArchiveEventList from '@/components/archives/ArchiveEventList.vue'
 

@@ -147,7 +147,8 @@ public sealed class PlatformArchiveService(IMongoContext context, AudienceMedalS
             }
             var rows = await ReadPageAsync(Members, Builders<AudienceGuardMember>.Filter.Eq(item => item.SnapshotId, snapshotId),
                 Builders<AudienceGuardMember>.Sort.Ascending(item => item.Rank).Ascending(item => item.Uid), page, ct);
-            return Map(rows, item => new PlatformArchiveAudience(item.Uid, item.GuardLevel, item.AccompanyDays));
+            return Map(rows, item => new PlatformArchiveAudience(item.Uid, item.GuardLevel, item.AccompanyDays,
+                UserName: item.UserName, AvatarUrl: item.AvatarUrl));
         }
 
         var jobs = await MedalJobsAsync(streamerId, null, null, asOfUtc, 1, [snapshotId], ct);

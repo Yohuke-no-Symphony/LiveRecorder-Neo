@@ -2,16 +2,16 @@
   <StreamerPageHeader :streamer="streamer" :loading="!streamers && !error" :fallback-title="t('archives.title')"
                       back-to="/archives" :back-label="t('archives.title')"/>
   <ContentLoadError v-if="error" :message="error" @retry="load"/>
-  <ContentLoading v-else-if="!streamers"/>
-  <EmptyState v-else-if="!streamer || !tabs.length" :title="t('archives.streamerUnavailable')" icon="mdi-archive-outline"/>
+  <EmptyState v-else-if="(streamers && !streamer) || !tabs.length" :title="t('archives.streamerUnavailable')" icon="mdi-archive-outline"/>
   <template v-else>
     <v-tabs show-arrows class="mb-5" color="primary" :aria-label="t('archives.tabs')">
       <v-tab v-for="tab in tabs" :key="tab.name" :to="{name: tab.name, params: {streamerId}}">
         {{ t(tab.label) }}
       </v-tab>
     </v-tabs>
-    <router-view v-slot="{Component}">
-      <component :is="Component" :show-loading-title="false"/>
+    <ArchiveTabLoading v-if="!streamers"/>
+    <router-view v-else v-slot="{Component}">
+      <component :is="Component" :show-loading-title="false" :loading-component="ArchiveTabLoading"/>
     </router-view>
   </template>
 </template>
@@ -25,7 +25,7 @@ import {useContentResource} from '@/composables/useContentResource'
 import {useAuthStore} from '@/stores/auth'
 import {canAccessRoute} from '@/router/access'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
-import ContentLoading from '@/components/common/ContentLoading.vue'
+import ArchiveTabLoading from '@/components/archives/ArchiveTabLoading.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import StreamerPageHeader from '@/components/library/StreamerPageHeader.vue'
 

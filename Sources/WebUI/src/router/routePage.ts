@@ -1,7 +1,7 @@
 import { defineComponent, h, type Component } from 'vue'
 import RoutePage from './RoutePage.vue'
 
-export function routePage(loader: () => Promise<{ default: Component }>): Component
+export function routePage(loader: () => Promise<{ default: Component }>, loadingComponent?: Component): Component
 {
   let page: Component | undefined
   let pending: Promise<Component> | undefined
@@ -17,7 +17,7 @@ export function routePage(loader: () => Promise<{ default: Component }>): Compon
     inheritAttrs: false,
     setup(_, { attrs })
     {
-      return () => h(RoutePage, { ...attrs, loadPage, cachedPage: page })
+      return () => h(RoutePage, { loadingComponent, ...attrs, loadPage, cachedPage: page })
     },
   })
 }

@@ -7,6 +7,7 @@ public sealed class AudienceGuardMember : Entity
     public string SnapshotId { get; set; } = "";
     public string Uid { get; set; } = "";
     public string UserName { get; set; } = "";
+    public string? AvatarUrl { get; set; }
     public int? GuardLevel { get; set; }
     public int? AccompanyDays { get; set; }
     public int Rank { get; set; }

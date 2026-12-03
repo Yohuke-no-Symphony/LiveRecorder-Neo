@@ -4,6 +4,7 @@
     <div :class="{ 'auth-card': route.meta.public }">
       <PageHeader v-if="showLoadingTitle && titleKey" :title="t(titleKey)"/>
       <ContentLoadError v-if="failed" :message="t('core.errors.pageLoad')" @retry="load"/>
+      <component :is="loadingComponent" v-else-if="loadingComponent"/>
       <ContentLoading v-else/>
     </div>
   </div>
@@ -18,7 +19,12 @@ import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 
 defineOptions({ inheritAttrs: false })
-const props = withDefaults(defineProps<{ loadPage: () => Promise<Component>; cachedPage?: Component; showLoadingTitle?: boolean }>(), {showLoadingTitle: true})
+const props = withDefaults(defineProps<{
+  loadPage: () => Promise<Component>
+  cachedPage?: Component
+  loadingComponent?: Component
+  showLoadingTitle?: boolean
+}>(), {showLoadingTitle: true})
 const { t } = useI18n()
 const route = useRoute()
 const titleKey = computed(() => route.meta.breadcrumbs?.at(-1)?.titleKey ?? route.meta.titleKey)

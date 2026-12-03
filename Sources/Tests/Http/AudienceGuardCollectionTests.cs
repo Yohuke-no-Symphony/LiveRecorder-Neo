@@ -45,7 +45,8 @@ public sealed class AudienceGuardCollectionTests
             Id = second.SnapshotId + ":35", SnapshotId = second.SnapshotId, Uid = "35", UserName = "user35",
             GuardLevel = 3, AccompanyDays = 35, Rank = 35
         });
-        var result = new GuardRosterPage("Complete", 2, 2, 35, new[] { 1, 2, 3, 34, 35 }.Select(Member).ToArray());
+        var result = new GuardRosterPage("Complete", 2, 2, 35,
+            [Member(1) with { UserName = "", AvatarUrl = null }, Member(2), Member(3), Member(34), Member(35)]);
         await service.CompleteAsync(worker.Id, worker.SecretHash, second.SnapshotId, second.LeaseToken, result, default);
         await service.CompleteAsync(worker.Id, worker.SecretHash, second.SnapshotId, second.LeaseToken, result, default);
         var published = await snapshots.Find(row => row.Id == first.SnapshotId).SingleAsync();
@@ -58,6 +59,10 @@ public sealed class AudienceGuardCollectionTests
         Assert.NotNull(published.PublishingStartedAtUtc);
         Assert.Equal(2, published.CompletedPages);
         Assert.All(PlatformCollectionTaskStages.Summarize(published), stage => Assert.Equal("Completed", stage.State));
+        var savedMember = await fixture.Context.Collection<AudienceGuardMember>(AudienceGuardMember.COLLECTION)
+            .Find(row => row.SnapshotId == published.Id && row.Uid == "1").SingleAsync();
+        Assert.Equal("user1", savedMember.UserName);
+        Assert.Equal(Member(1).AvatarUrl, savedMember.AvatarUrl);
         Assert.Equal(35, await fixture.Context.Collection<AudienceGuardMember>(AudienceGuardMember.COLLECTION)
             .CountDocumentsAsync(row => row.SnapshotId == published.Id));
         await service.TickAsync(default);
@@ -267,7 +272,8 @@ public sealed class AudienceGuardCollectionTests
         Assert.Equal(4, await CountAsync());
     }
 
-    private static GuardRosterMember Member(int uid) => new(uid.ToString(), "user" + uid, 3, uid, uid);
+    private static GuardRosterMember Member(int uid) => new(uid.ToString(), "user" + uid, 3, uid, uid,
+        $"https://i0.hdslb.com/bfs/face/{uid}.jpg");
 
     private static async Task<(AudienceGuardCollectionService Service, BandwidthTestTimeProvider Time,
         TranscodeWorker Worker, Streamer Target)> PrepareAsync(HttpServerFixture fixture)

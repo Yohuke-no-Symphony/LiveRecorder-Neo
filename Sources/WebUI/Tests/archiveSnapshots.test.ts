@@ -137,6 +137,33 @@ describe('主播历史快照', () =>
     expect(signal.aborted).toBe(true)
     expect(audience.text()).toBe('')
   })
+  it('大航海显示名单里的昵称和头像，历史头像可按完整 UID 补取', async () =>
+  {
+    const uid = '9007199254740993'
+    const avatar = 'https://i0.hdslb.com/bfs/face/guard.jpg'
+    api.audience.mockResolvedValue({ items: [
+      { uid, userName: '舰长甲', avatarUrl: avatar, guardLevel: 3, accompanyDays: 0 },
+      { uid: '42', userName: '提督乙', guardLevel: 2 },
+    ], total: 2, page: 1, pageSize: 30 })
+    const wrapper = mount(ArchiveSnapshotAudience, { props: { streamerId: 'streamer', snapshotId: 'snap', kind: 'guards' },
+      global: { plugins: [i18n], stubs: { ...stubs, EventAvatar: false } } })
+    mounted.push(wrapper)
+    expect(wrapper.get('[aria-busy="true"] tbody').attributes('aria-hidden')).toBe('true')
+    await flushPromises()
+    expect(wrapper.get('thead th').text()).toBe('观众')
+    expect(wrapper.text()).not.toContain('UID')
+    expect(wrapper.text()).not.toContain(uid)
+    expect(wrapper.find('.analytics-user-copy').exists()).toBe(false)
+    const [captain, admiral] = wrapper.findAll('tbody tr')
+    expect(captain!.get('a').text()).toBe('舰长甲')
+    expect(captain!.get('a').attributes('href')).toBe(`https://space.bilibili.com/${uid}`)
+    expect(captain!.get('img').attributes('src')).toBe(avatar)
+    await captain!.get('img').trigger('error')
+    expect(captain!.get('img').attributes('src')).toMatch(new RegExp(`/api/audience/${uid}/avatar$`))
+    expect(admiral!.get('img').attributes('src')).toMatch(/\/api\/audience\/42\/avatar$/)
+    await admiral!.get('img').trigger('error')
+    expect(admiral!.get('.avatar-initial').text()).toBe('提')
+  })
   it('投稿详情按需加载楼中楼，撤权后立即隐藏正文并取消明细请求', async () =>
   {
     const auth = useAuthStore()
@@ -145,15 +172,20 @@ describe('主播历史快照', () =>
     const normal = { text: '[打call]', url: 'https://i0.hdslb.com/bfs/emote/call.png' }
     const exclusive = { text: '[UP_623441612_打call]', url: 'https://i0.hdslb.com/bfs/emote/up-call.png' }
     const invalid = { text: '[缺图]', url: 'https://outside.example/image.png' }
-    api.comments.mockImplementation((_streamer: string, _bvid: string, _page: number, root?: string) => Promise.resolve({
-      coverage: 'Complete', archivedCount: 2, archivedReplies: root ? {} : { '100': 1 }, page: 1, pageSize: 30, total: 1,
-      items: root ? [{ ...base, name: '', rpid: '101', text: '楼内发言[打call]', replyCount: 0 }] : [{
-        ...base, rpid: '100', text: '主楼发言' + normal.text + normal.text + exclusive.text + invalid.text,
-        replyCount: 1, emoticons: [normal, exclusive, invalid],
-      }],
-    }))
+    let finishLoad!: () => void
+    api.comments.mockImplementation(async (_streamer: string, _bvid: string, page: number, root?: string) => {
+      await new Promise<void>(resolve => { finishLoad = resolve })
+      return {
+        coverage: 'Complete', archivedCount: 2, archivedReplies: root ? {} : { '100': 1 }, page, pageSize: 1,
+        total: root ? 1 : 2, nextPage: !root && page === 1 ? 2 : null,
+        items: root ? [{ ...base, name: '', rpid: '101', text: '楼内发言[打call]', replyCount: 0 }] : [{
+          ...base, rpid: '100', text: '主楼发言' + normal.text + normal.text + exclusive.text + invalid.text,
+          replyCount: 1, emoticons: [normal, exclusive, invalid],
+        }],
+      }
+    })
     const wrapper = mount(ArchiveVideoSnapshots, { props: { streamerId: 'streamer' }, global: {
-      plugins: [i18n], stubs: { ...stubs, VTabs: { name: 'VTabs', emits: ['update:modelValue'], template: '<div><slot/></div>' }, ArchiveSnapshotHistory: true },
+      plugins: [i18n], stubs: { ...stubs, VSkeletonLoader: true, VTabs: { name: 'VTabs', emits: ['update:modelValue'], template: '<div><slot/></div>' }, ArchiveSnapshotHistory: true },
     } })
     mounted.push(wrapper)
     await wrapper.get('input[aria-label="搜索标题或输入 BV 号"]').setValue(bvid)
@@ -162,6 +194,10 @@ describe('主播历史快照', () =>
     expect(api.comments).not.toHaveBeenCalled()
     wrapper.getComponent({ name: 'VTabs' }).vm.$emit('update:modelValue', 'comments')
     await flushPromises()
+    expect(wrapper.find('.video-comments[aria-busy="true"] .skeleton-block').exists()).toBe(true)
+    finishLoad()
+    await flushPromises()
+    expect(wrapper.find('.video-comments .skeleton-block').exists()).toBe(false)
     expect(wrapper.get('.video-detail-header').findAll('a').map(link => link.text())).toEqual(['指标', '评论'])
     expect(wrapper.text()).toContain('已归档 2 条')
     expect(wrapper.text()).toContain('主楼发言')
@@ -176,15 +212,26 @@ describe('主播历史快照', () =>
     expect(message.text()).toContain(exclusive.text)
     await wrapper.get('button[aria-expanded="false"]').trigger('click')
     await flushPromises()
+    expect(wrapper.find('.thread-replies[aria-busy="true"] .skeleton-block').exists()).toBe(true)
+    expect(wrapper.text()).toContain('主楼发言')
+    finishLoad()
+    await flushPromises()
     expect(api.comments).toHaveBeenLastCalledWith('streamer', bvid, 1, '100', expect.any(AbortSignal))
     expect(wrapper.get('.thread-replies .comment-text').text()).toBe('楼内发言[打call]')
     expect(wrapper.get('.thread-replies .analytics-user-action').text()).toBe('访客')
     expect(wrapper.find('.thread-replies .analytics-user-copy').exists()).toBe(false)
+    await wrapper.get('.comment-pagination button:last-child').trigger('click')
+    expect(wrapper.get('.video-comments').attributes('aria-busy')).toBe('true')
+    expect(wrapper.find('.video-comments .skeleton-block').exists()).toBe(false)
+    expect(wrapper.text()).toContain('主楼发言')
     const signal = api.comments.mock.lastCall![4] as AbortSignal
     auth.user!.permissions = [PERMISSIONS.viewArchiveSnapshots]
     await flushPromises()
     expect(signal.aborted).toBe(true)
+    finishLoad()
+    await flushPromises()
     expect(wrapper.text()).not.toContain('楼内发言')
+    expect(wrapper.text()).not.toContain('主楼发言')
     expect(wrapper.findComponent({ name: 'VTabs' }).exists()).toBe(false)
     expect(wrapper.findComponent({ name: 'ArchiveSnapshotHistory' }).exists()).toBe(true)
   })
@@ -228,10 +275,15 @@ describe('主播历史快照', () =>
     expect(first!.get('time').attributes('datetime')).toBe(recorded.publishedAtUtc)
     expect(first!.get('time').text()).toContain(formatDate(recorded.publishedAtUtc))
     expect(first!.get('.archive-video-duration').text()).toBe('02:05')
-    expect(first!.text()).toContain('累计播放 0')
+    const views = first!.get('.archive-video-cover .archive-video-views')
+    expect(views.text()).toBe('0')
+    expect(views.find('[icon="mdi-play"]').exists()).toBe(true)
+    expect(first!.text()).not.toContain(recorded.bvid)
+    const descriptions = first!.attributes('aria-describedby')!.split(' ').map(id => first!.get(`[id="${id}"]`).text())
+    expect(descriptions).toContain('累计播放 0')
     expect(second!.find('img').exists()).toBe(false)
     expect(second!.get('.archive-video-duration').text()).toBe('—')
-    expect(second!.text()).toContain('累计播放 —')
+    expect(second!.get('.archive-video-cover .archive-video-views').text()).toBe('—')
     await first!.get('img').trigger('error')
     expect(first!.find('img').exists()).toBe(false)
     await first!.trigger('click')

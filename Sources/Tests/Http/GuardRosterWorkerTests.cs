@@ -18,17 +18,20 @@ public sealed class GuardRosterWorkerTests
     {
         using var document = JsonDocument.Parse("""
             {"code":0,"data":{"typ":1,"info":{"num":2,"page":1,"now":1},
-             "top3":[{"ruid":7,"rank":1,"accompany":899,"uinfo":{"uid":9007199254740993,"base":{"name":"舰长"},"guard":{"level":3}}}],
-             "list":[{"ruid":7,"rank":1,"accompany":899,"uinfo":{"uid":"9007199254740993","base":{"name":"舰长"},"guard":{"level":3}}},
-                     {"ruid":7,"rank":2,"uinfo":{"uid":42,"base":{"name":"未知"},"guard":{"level":99}}}]}}
+             "top3":[{"ruid":7,"rank":1,"accompany":899,"uinfo":{"uid":9007199254740993,"base":{"name":"舰长","face":"//i0.hdslb.com/bfs/face/guard.jpg"},"guard":{"level":3}}}],
+             "list":[{"ruid":7,"rank":1,"accompany":899,"uinfo":{"uid":"9007199254740993","guard":{"level":3}}},
+                     {"ruid":7,"rank":2,"uinfo":{"uid":42,"base":{"name":"未知","face":"https://outside.example/face.jpg"},"guard":{"level":99}}}]}}
             """);
         var result = GuardRosterParser.Parse(document.RootElement, Lease());
         Assert.Equal("Complete", result.Status);
         Assert.Equal(2, result.Members.Length);
         var known = Assert.Single(result.Members, row => row.Uid == "9007199254740993");
+        Assert.Equal("舰长", known.UserName);
+        Assert.Equal("https://i0.hdslb.com/bfs/face/guard.jpg", known.AvatarUrl);
         Assert.Equal(3, known.GuardLevel);
         Assert.Equal(899, known.AccompanyDays);
         var unknown = Assert.Single(result.Members, row => row.Uid == "42");
+        Assert.Null(unknown.AvatarUrl);
         Assert.Null(unknown.GuardLevel);
         Assert.Null(unknown.AccompanyDays);
     }

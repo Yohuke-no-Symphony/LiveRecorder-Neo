@@ -205,6 +205,10 @@ function duration(task: TaskSummary): string {
   table-layout: fixed;
 }
 
+.task-table {
+  container: task-table / inline-size;
+}
+
 .task-table :deep(th:first-child) {
   width: 170px;
 }
@@ -215,10 +219,6 @@ function duration(task: TaskSummary): string {
 
 .task-table :deep(th:nth-child(3)) {
   width: 150px;
-}
-
-.task-table :deep(th:last-child) {
-  width: 120px;
 }
 
 .task-table :deep(td) {
@@ -273,10 +273,11 @@ a.task-title:hover {
 }
 
 .task-actions-heading {
+  width: 120px;
   text-align: right !important;
 }
 
-@media (max-width: 960px) {
+@container task-table (max-width: 960px) {
   .task-table :deep(thead) {
     display: none;
   }
@@ -324,13 +325,17 @@ a.task-title:hover {
     align-self: center;
   }
 
+  .task-stage-cell:last-child {
+    grid-column: 1 / -1;
+  }
+
   .task-actions {
     grid-column: 2;
     grid-row: 3;
   }
 }
 
-@media (max-width: 600px) {
+@container task-table (max-width: 600px) {
   .task-table :deep(tr) {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -201,20 +201,42 @@ it('主播档案切换页签时保留原头像与标题，平台快照慢请求�
 {
   const viewer = useAuthStore().user!
   viewer.permissions.push('archives.live.view', 'archives.snapshots.view')
-  const directory = vi.spyOn(LiveArchiveAPI, 'streamers').mockResolvedValue([
+  const streamers = deferred<Awaited<ReturnType<typeof LiveArchiveAPI.streamers>>>()
+  const directory = vi.spyOn(LiveArchiveAPI, 'streamers').mockReturnValue(streamers.promise)
+  const rows = [
     {id: 'first', roomId: 42, name: '同一位主播', uid: 12, avatarUrl: ''},
     {id: 'other', roomId: 43, name: '另一位主播', uid: 13, avatarUrl: ''},
-  ])
+  ]
   vi.spyOn(LiveArchiveAPI, 'sessions').mockResolvedValue([])
   const history = deferred<Awaited<ReturnType<typeof ArchiveSnapshotsAPI.snapshots>>>()
   vi.spyOn(ArchiveSnapshotsAPI, 'snapshots').mockReturnValue(history.promise)
   const router = await openApp(async () => ({default: ClipsView}))
   await router.push('/archives/streamers/first/live')
+  await vi.waitFor(() => expect(wrapper.get('.content-loading[aria-label="直播场次"]').findAll('thead th')).toHaveLength(4))
+  await router.push('/archives/streamers/first/overview')
+  expect(wrapper.get('.archive-overview-grid').findAll('.content-card')).toHaveLength(6)
+  await router.push('/archives/streamers/first/audience')
+  expect(wrapper.findAll('.content-loading tbody')).toHaveLength(2)
+  await router.push('/archives/streamers/first/videos')
+  expect(wrapper.get('.media-grid').findAll('.cover')).toHaveLength(4)
+  await router.push('/archives/streamers/first/live')
+  streamers.resolve(rows)
   await vi.waitFor(() => expect(wrapper.get('.streamer-heading h1').text()).toBe('同一位主播'))
   const header = wrapper.get('.streamer-heading').element
   const avatar = wrapper.get('.streamer-heading user-avatar-stub').element
+  const guards = router.getRoutes().find(record => record.name === 'archive-streamer-guards')!
+  const guardChunk = deferred<{default: Component}>()
+  router.addRoute('archive-streamer', {path: 'guards', name: guards.name, meta: guards.meta,
+    props: true, component: routePage(() => guardChunk.promise)})
   await router.push('/archives/streamers/first/guards')
+  expect(wrapper.get('.content-loading[aria-label="大航海"]').findAll('thead th').length).toBeGreaterThan(4)
+  expect(ArchiveSnapshotsAPI.snapshots).not.toHaveBeenCalled()
+  guardChunk.resolve(await import('../src/components/archives/ArchiveGuardSnapshots.vue'))
   await vi.waitFor(() => expect(ArchiveSnapshotsAPI.snapshots).toHaveBeenCalled())
+  const table = wrapper.get('.content-loading[aria-label="大航海"]')
+  expect(table.findAll('tbody tr')).toHaveLength(3)
+  expect(table.find('.skeleton-block').exists()).toBe(true)
+  expect(wrapper.find('.content-spinner').exists()).toBe(false)
   expect(wrapper.get('.streamer-heading').element).toBe(header)
   expect(wrapper.get('.streamer-heading user-avatar-stub').element).toBe(avatar)
   expect(directory).toHaveBeenCalledTimes(1)

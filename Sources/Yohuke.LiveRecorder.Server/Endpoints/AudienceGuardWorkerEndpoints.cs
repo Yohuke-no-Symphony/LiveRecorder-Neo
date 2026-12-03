@@ -12,6 +12,8 @@ namespace Yohuke.LiveRecorder.Server.Endpoints;
 /// <summary>为已认证的分析节点分配公开大航海榜单分页并接收受限结果。</summary>
 public static class AudienceGuardWorkerEndpoints
 {
+    private const int MAX_PAGE_BYTES = 128 * 1024;
+
     /// <summary>映射无平台账号凭据的榜单领取与幂等完成接口。</summary>
     public static void MapAudienceGuardWorkerEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -20,13 +22,13 @@ public static class AudienceGuardWorkerEndpoints
         api.AddEndpointFilter(async (invocation, next) =>
         {
             invocation.HttpContext.Response.Headers.CacheControl = "private, no-store";
-            if (invocation.HttpContext.Request.ContentLength > 64 * 1024)
+            if (invocation.HttpContext.Request.ContentLength > MAX_PAGE_BYTES)
             {
                 return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
             }
             if (invocation.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
             {
-                limit.MaxRequestBodySize = 64 * 1024;
+                limit.MaxRequestBodySize = MAX_PAGE_BYTES;
             }
             return await next(invocation);
         });

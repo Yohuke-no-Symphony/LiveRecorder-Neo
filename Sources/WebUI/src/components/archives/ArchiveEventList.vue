@@ -8,7 +8,9 @@
       </v-btn>
     </div>
     <ContentLoadError v-if="error" :message="error" @retry="load(Boolean(events.length))"/>
-    <ContentLoading v-if="loading && !events.length"/>
+    <ContentLoading v-if="loading && !events.length" :label="t('archives.events')">
+      <ArchiveEventRowsLoading/>
+    </ContentLoading>
     <ul v-else-if="events.length" class="archive-events">
       <li v-for="event in events" :key="event.sequence" :class="{'linked-event': event.sequence === linkedSequence}">
         <EventMessageRow :session-id="session.id" :event="event" :read-only="!canPlayOffset(event.offsetMs)" @seek="play"/>
@@ -36,6 +38,7 @@ import ContentLoadError from '@/components/common/ContentLoadError.vue'
 import ContentLoading from '@/components/common/ContentLoading.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import EventMessageRow from '@/components/events/EventMessageRow.vue'
+import ArchiveEventRowsLoading from './ArchiveEventRowsLoading.vue'
 
 const props = withDefaults(defineProps<{session: LiveArchiveSession; canPlay: boolean; playableRanges?: readonly AnalyticsRange[]}>(), {playableRanges: () => []})
 const route = useRoute()

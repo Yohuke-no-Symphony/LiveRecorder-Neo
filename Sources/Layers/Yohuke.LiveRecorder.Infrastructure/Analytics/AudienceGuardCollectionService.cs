@@ -321,13 +321,25 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
         }
         if (page.Members.Length > 0)
         {
-            var writes = page.Members.Select(member => new UpdateOneModel<AudienceGuardMember>(
-                Builders<AudienceGuardMember>.Filter.Where(row => row.SnapshotId == snapshot.Id && row.Uid == member.Uid),
-                Builders<AudienceGuardMember>.Update.SetOnInsert(row => row.Id, snapshot.Id + ":" + member.Uid)
+            var writes = page.Members.Select(member =>
+            {
+                var update = Builders<AudienceGuardMember>.Update.SetOnInsert(row => row.Id, snapshot.Id + ":" + member.Uid)
                     .SetOnInsert(row => row.SnapshotId, snapshot.Id).SetOnInsert(row => row.Uid, member.Uid)
-                    .SetOnInsert(row => row.UserName, member.UserName).SetOnInsert(row => row.GuardLevel, member.GuardLevel)
+                    .SetOnInsert(row => row.GuardLevel, member.GuardLevel)
                     .SetOnInsert(row => row.AccompanyDays, member.AccompanyDays).SetOnInsert(row => row.Rank, member.Rank)
-                    .SetOnInsert(row => row.CreatedAtUtc, Now)) { IsUpsert = true });
+                    .SetOnInsert(row => row.CreatedAtUtc, Now);
+                if (!string.IsNullOrWhiteSpace(member.UserName))
+                {
+                    update = update.Set(row => row.UserName, member.UserName);
+                }
+                if (member.AvatarUrl is not null)
+                {
+                    update = update.Set(row => row.AvatarUrl, member.AvatarUrl);
+                }
+                return new UpdateOneModel<AudienceGuardMember>(
+                    Builders<AudienceGuardMember>.Filter.Where(row => row.SnapshotId == snapshot.Id && row.Uid == member.Uid),
+                    update) { IsUpsert = true };
+            });
             await Members.BulkWriteAsync(writes, cancellationToken: ct);
         }
         var count = await Members.CountDocumentsAsync(row => row.SnapshotId == snapshot.Id, cancellationToken: ct);
@@ -422,7 +434,8 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
             page.Status != "Complete" && page.Members.Length != 0 ||
             page.Members.Any(row => row is null || !long.TryParse(row.Uid, NumberStyles.None, CultureInfo.InvariantCulture, out var uid) ||
                 uid <= 0 || uid.ToString(CultureInfo.InvariantCulture) != row.Uid || row.UserName is null ||
-                row.UserName.Length > GuardRosterPage.MAX_NAME_LENGTH || row.GuardLevel is < 1 or > 3 || row.AccompanyDays < 0 || row.Rank < 0))
+                row.UserName.Length > GuardRosterPage.MAX_NAME_LENGTH || PlatformImageUrl.Normalize(row.AvatarUrl) != row.AvatarUrl ||
+                row.GuardLevel is < 1 or > 3 || row.AccompanyDays < 0 || row.Rank < 0))
         {
             throw new InfrastructureException(MessageCode.REQUEST_INVALID);
         }

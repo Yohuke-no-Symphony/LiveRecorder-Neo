@@ -3,12 +3,14 @@
     <ContentCard :title="embedded ? undefined : title" :class="{ 'embedded-history': embedded }">
       <template v-if="bvid && !embedded" #suffix>{{ bvid }}</template>
       <ArchiveDateFilter :key="streamerId + kind + (bvid ?? '')" @apply="applyRange">
-        <template v-if="page?.items.length" #before-apply>
-          <v-select v-model="metric" :items="metricOptions" :label="t('archiveData.metric')" density="compact" hide-details/>
+        <template #before-apply>
+          <v-select v-if="page?.items.length" v-model="metric" :items="metricOptions" :label="t('archiveData.metric')" density="compact" hide-details/>
+          <SkeletonBlock v-else-if="loading && !page" class="metric-placeholder" height="40px"/>
         </template>
       </ArchiveDateFilter>
       <ContentLoadError v-if="error" class="mt-3" :message="error" @retry="load(requestedPage)"/>
-      <v-progress-linear v-if="loading" class="mt-3" indeterminate :aria-label="title"/>
+      <ArchiveTableLoading v-if="loading && !page" :kind="kind"/>
+      <v-progress-linear v-else-if="loading" class="mt-3" indeterminate :aria-label="title"/>
       <template v-if="page?.items.length">
         <EChartSurface v-if="metric && chartData.length" :option="chart" :label="title + ' · ' + archiveMetricLabel(metric)" :height="240"/>
         <AnalyticsTable :label="title" density="compact" :max-height="embedded ? undefined : '25rem'">
@@ -61,6 +63,8 @@ import EChartSurface from '@/components/analytics/EChartSurface.vue'
 import { analyticsChartTooltip } from '@/components/analytics/analyticsChartTooltip'
 import ContentCard from '@/components/common/ContentCard.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
+import ArchiveTableLoading from './ArchiveTableLoading.vue'
 import OperationsDataTable from '@/components/operationsAnalytics/OperationsDataTable.vue'
 import { percent } from '@/components/operationsAnalytics/reportDisplay'
 import type { ArchivePage, ArchiveSnapshot, ArchiveSnapshotComparison, ArchiveSnapshotKind } from '@/models/archiveSnapshots'
@@ -185,6 +189,7 @@ onScopeDispose(() => { controller?.abort(); comparisonController?.abort() })
 </script>
 
 <style scoped>
+.metric-placeholder { flex: 1 1 10rem; max-width: min(17rem, 100%); }
 .embedded-history {
   border: 0;
   border-radius: 0;

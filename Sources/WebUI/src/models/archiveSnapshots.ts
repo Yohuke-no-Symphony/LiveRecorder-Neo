@@ -30,6 +30,8 @@ export interface ArchiveSnapshotComparison
 export interface ArchiveSnapshotAudience
 {
   uid: string
+  userName?: string | null
+  avatarUrl?: string | null
   guardLevel?: number | null
   accompanyDays?: number | null
   medalLevel?: number | null

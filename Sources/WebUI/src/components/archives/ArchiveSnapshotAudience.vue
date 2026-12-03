@@ -1,14 +1,23 @@
 <template>
   <ContentCard v-if="allowed" :title="t('archiveData.audience')">
     <ContentLoadError v-if="error" :message="error" @retry="load(requestedPage)"/>
-    <v-progress-linear v-if="loading" indeterminate :aria-label="t('archiveData.audience')"/>
-    <AnalyticsTable v-if="page?.items.length" :label="t('archiveData.audience')" density="compact" max-height="25rem">
-      <thead><tr><th scope="col">{{ t('archiveData.uid') }}</th>
+    <v-progress-linear v-if="loading && page" indeterminate :aria-label="t('archiveData.audience')"/>
+    <AnalyticsTable v-if="page?.items.length || loading && !page" :label="t('archiveData.audience')" :aria-busy="loading"
+                    density="compact" max-height="25rem">
+      <thead><tr><th scope="col">{{ t(kind === 'guards' ? 'archiveData.viewer' : 'archiveData.uid') }}</th>
         <th scope="col">{{ t(kind === 'guards' ? 'operationsAnalytics.guards.level' : 'archiveData.medalLevel') }}</th>
         <th v-if="kind === 'guards'" scope="col">{{ t('operationsAnalytics.guards.accompanyDays') }}</th>
       </tr></thead>
-      <tbody><tr v-for="item in page.items" :key="item.uid">
-        <th scope="row"><AnalyticsUserIdentity :user-id="item.uid" :user-name="''" show-uid/></th>
+      <tbody v-if="!page" aria-hidden="true">
+        <tr v-for="row in 5" :key="row">
+          <th><span class="d-inline-flex align-center ga-2"><SkeletonBlock width="28px" height="28px" rounded="50%"/><SkeletonBlock width="5em"/></span></th>
+          <td><SkeletonBlock width="3em"/></td>
+          <td v-if="kind === 'guards'"><SkeletonBlock width="4em"/></td>
+        </tr>
+      </tbody>
+      <tbody v-else><tr v-for="item in page.items" :key="item.uid">
+        <th scope="row" class="analytics-table-user"><AnalyticsUserIdentity :user-id="item.uid" :user-name="item.userName ?? ''"
+            :avatar-url="item.avatarUrl" :show-uid="kind === 'medals'" :hide-uid-copy="kind === 'guards'"/></th>
         <td>{{ kind === 'guards' ? guardLevelName(item.guardLevel) || '—' : archiveMetricValue(item.medalLevel) }}</td>
         <td v-if="kind === 'guards'">{{ archiveMetricValue(item.accompanyDays) }}</td>
       </tr></tbody>
@@ -32,6 +41,7 @@ import AnalyticsTable from '@/components/analytics/AnalyticsTable.vue'
 import AnalyticsUserIdentity from '@/components/analytics/AnalyticsUserIdentity.vue'
 import ContentCard from '@/components/common/ContentCard.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
+import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import type { ArchivePage, ArchiveSnapshotAudience } from '@/models/archiveSnapshots'
 import { PERMISSIONS } from '@/models/auth'
 import { useAuthStore } from '@/stores/auth'

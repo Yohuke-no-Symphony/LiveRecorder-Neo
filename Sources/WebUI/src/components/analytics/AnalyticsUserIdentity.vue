@@ -28,6 +28,7 @@ defineOptions({inheritAttrs: false})
 const props = defineProps<{
   userId: string
   userName: string
+  avatarUrl?: string | null
   showUid?: boolean
   hideUidCopy?: boolean
   asButton?: boolean
@@ -40,7 +41,7 @@ const profileUrl = computed(() => props.displayOnly || props.asButton ? undefine
 const actionTag = computed(() => !props.displayOnly && props.asButton ? 'button' : profileUrl.value ? 'a' : 'span')
 const avatarSources = computed(() => {
   const avatar = audienceAvatarUrl(props.userId)
-  return avatar ? [avatar] : []
+  return [props.avatarUrl, avatar].filter((url): url is string => Boolean(url))
 })
 </script>
 

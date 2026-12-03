@@ -5,6 +5,9 @@ import { keepSharePassword } from '@/utilities/sharePassword'
 import { refreshRouteSession, sessionRedirect } from './access'
 import { routePage } from './routePage'
 import { archiveSnapshotRoutes } from './archiveSnapshotRoutes'
+import StreamerGridLoading from '@/components/library/StreamerGridLoading.vue'
+import ArchiveStreamerView from '@/views/ArchiveStreamerView.vue'
+import ArchiveSessionLoading from '@/components/archives/ArchiveSessionLoading.vue'
 
 const archiveViewing = [PERMISSIONS.viewLiveArchives, PERMISSIONS.viewArchiveSnapshots]
 const archivesBreadcrumb = {titleKey: 'archives.title', to: '/archives'} as const
@@ -18,9 +21,9 @@ const applicationRoutes: RouteRecordRaw[] = [
   { path: '/oauth/callback/:providerId', component: routePage(() => import('@/views/OAuthCallbackView.vue')), meta: { public: true, titleKey: 'views.oauth.signingIn' } },
   { path: '/access', component: routePage(() => import('@/views/AccessView.vue')), meta: { public: true } },
   { path: '/', component: routePage(() => import('@/views/LibraryView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library' }] } },
-  { path: '/archives', name: 'archives', component: routePage(() => import('@/views/ArchiveLibraryView.vue')), meta: { anyPermission: archiveViewing, breadcrumbs: [archivesBreadcrumb] } },
+  { path: '/archives', name: 'archives', component: routePage(() => import('@/views/ArchiveLibraryView.vue'), StreamerGridLoading), meta: { anyPermission: archiveViewing, breadcrumbs: [archivesBreadcrumb] } },
   {
-    path: '/archives/streamers/:streamerId', name: 'archive-streamer', component: routePage(() => import('@/views/ArchiveStreamerView.vue')),
+    path: '/archives/streamers/:streamerId', name: 'archive-streamer', component: ArchiveStreamerView,
     meta: {anyPermission: archiveViewing, breadcrumbs: [archivesBreadcrumb]},
     redirect: to => ({name: 'archive-streamer-overview', params: to.params, query: to.query, hash: to.hash}),
     children: [
@@ -31,7 +34,7 @@ const applicationRoutes: RouteRecordRaw[] = [
       ...archiveSnapshotRoutes,
     ],
   },
-  { path: '/archives/live/:id', name: 'archive-live-session', component: routePage(() => import('@/views/ArchiveSessionView.vue')), meta: { permissions: [PERMISSIONS.viewLiveArchives], breadcrumbs: [archivesBreadcrumb, {titleKey: 'archives.session'}] } },
+  { path: '/archives/live/:id', name: 'archive-live-session', component: routePage(() => import('@/views/ArchiveSessionView.vue'), ArchiveSessionLoading), meta: { permissions: [PERMISSIONS.viewLiveArchives], breadcrumbs: [archivesBreadcrumb, {titleKey: 'archives.session'}] } },
   { path: '/streamers/:id', component: routePage(() => import('@/views/StreamerView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library', to: '/' }, { titleKey: 'shell.nav.streamerRecordings' }] } },
   { path: '/sessions/:id', component: routePage(() => import('@/views/SessionView.vue')), meta: { permissions: [PERMISSIONS.viewRecordings], breadcrumbs: [{ titleKey: 'shell.nav.library', to: '/' }, { titleKey: 'shell.nav.playRecording' }] } },
   { path: '/clips', component: routePage(() => import('@/views/ClipsView.vue')), meta: { breadcrumbs: [{ titleKey: 'shell.nav.clips' }] } },
