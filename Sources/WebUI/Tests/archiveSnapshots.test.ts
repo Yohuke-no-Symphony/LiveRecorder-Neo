@@ -33,7 +33,10 @@ const select = {
   template: '<label>{{ label }}<select :value="modelValue" :aria-label="label" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="item in items" :value="item.value">{{ item.title }}</option></select></label>',
 }
 const stubs = {
-  VCard: container, VCardText: container, VTable: container, VAlert: container, EChartSurface: true, VProgressLinear: true,
+  VCard: container, VCardText: container, VTable: container, VAlert: { template: '<div><slot /><slot name="append" /></div>' },
+  EChartSurface: true, VProgressLinear: true,
+  VMenu: { template: '<div><slot name="activator" :props="{}" /><slot /></div>' }, VList: container,
+  VListItem: { props: ['title', 'disabled'], template: '<button :disabled="disabled">{{ title }}</button>' },
   UserAvatar: true, VIcon: true, EventAvatar: true, VTextField: field, VDateInput: {
     props: ['modelValue', 'label'], emits: ['update:modelValue'],
     template: '<input :aria-label="label" @input="$emit(\'update:modelValue\', new Date($event.target.value + \'T00:00:00\'))" />',
@@ -170,16 +173,23 @@ describe('主播历史快照', () =>
     await flushPromises()
     expect(wrapper.text()).toContain('累計再生数 0')
   })
-  it('采集任务弹窗补采后刷新最新任务状态', async () =>
+  it('采集任务弹窗从菜单提交可用类型并刷新状态', async () =>
   {
     api.collection.mockResolvedValue({ enabled: true, jobs: [{ kind: 'VideoDirectory', status: 'Queued' }, { kind: 'VideoStatistics', status: 'Queued' }] })
     const wrapper = mount(ArchiveCollectionPanel, { props: { streamerId: 'streamer', title: '采集任务', titleId: 'task-title' }, global: { plugins: [i18n], stubs } })
     mounted.push(wrapper)
     await flushPromises()
-    await wrapper.findAll('button').find(button => button.text().includes('立即采集 · 投稿视频'))!.trigger('click')
+    const buttonByText = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!
+    expect(buttonByText('立即采集').attributes('disabled')).toBeUndefined()
+    const disabled = buttonByText('粉丝牌')
+    expect(disabled.attributes('disabled')).toBeDefined()
+    await disabled.trigger('click')
+    expect(api.refresh).not.toHaveBeenCalled()
+    await buttonByText('投稿视频').trigger('click')
     await flushPromises()
     expect(api.refresh).toHaveBeenCalledWith('streamer', 'videos', expect.any(AbortSignal))
     expect(api.collection).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[role="status"]').text()).toBe('已提交投稿视频采集任务')
     expect(wrapper.text()).toContain('投稿视频指标')
     expect(wrapper.text()).toContain('已排队')
   })

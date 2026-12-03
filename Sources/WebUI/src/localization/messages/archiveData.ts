@@ -3,8 +3,7 @@ import type { MessageSchema } from '@/localization/types'
 export const archiveDataZh = {
   directoryScope: '目录回溯起点', allVideos: '全量投稿', pageTrend: '趋势展示当前页的观测。',
   title: '主播数据档案', collection: '独立数据采集', enabled: '采集主播数据', refresh: '立即采集',
-  collectionHint: '立即采集只针对当前主播。',
-  queued: '采集任务已提交', history: '历史观测', empty: '暂无观测数据', status: '状态', observed: '观测时间',
+  queued: '已提交{kind}采集任务', history: '历史观测', empty: '暂无观测数据', status: '状态', observed: '观测时间',
   apply: '应用筛选', metric: '指标', value: '数值',
   before: '较早观测', after: '较晚观测', compare: '比较两次观测', delta: '变化', comparison: '两时点比较',
   compareInvalid: '请选择同一数据类型的两个不同观测，较早时间须早于较晚时间。',
@@ -44,8 +43,7 @@ export const archiveDataZh = {
 export const archiveDataEn: MessageSchema<typeof archiveDataZh> = {
   directoryScope: 'Directory lookback start', allVideos: 'All published videos', pageTrend: 'The trend shows observations on the current page.',
   title: 'Streamer data archives', collection: 'Independent data collection', enabled: 'Collect streamer data', refresh: 'Collect now',
-  collectionHint: 'Collect now applies only to this streamer.',
-  queued: 'Collection queued', history: 'Historical observations', empty: 'No observations available', status: 'Status', observed: 'Observed at',
+  queued: 'Collection queued for {kind}', history: 'Historical observations', empty: 'No observations available', status: 'Status', observed: 'Observed at',
   apply: 'Apply filters', metric: 'Metric', value: 'Value',
   before: 'Earlier observation', after: 'Later observation', compare: 'Compare observations', delta: 'Change', comparison: 'Two-point comparison',
   compareInvalid: 'Choose two different observations of the same data type, with the earlier time before the later time.',
@@ -85,8 +83,7 @@ export const archiveDataEn: MessageSchema<typeof archiveDataZh> = {
 export const archiveDataJa: MessageSchema<typeof archiveDataZh> = {
   directoryScope: '投稿一覧の遡及開始', allVideos: 'すべての投稿', pageTrend: 'グラフは現在のページの観測を表示します。',
   title: '配信者データのアーカイブ', collection: '独立したデータ収集', enabled: '配信者データを収集', refresh: '今すぐ収集',
-  collectionHint: '今すぐ収集する対象は、この配信者のみです。',
-  queued: '収集を予約しました', history: '過去の観測', empty: '観測データがありません', status: '状態', observed: '観測日時',
+  queued: '{kind}の収集を予約しました', history: '過去の観測', empty: '観測データがありません', status: '状態', observed: '観測日時',
   apply: '絞り込みを適用', metric: '指標', value: '値',
   before: '前の観測', after: '後の観測', compare: '2回の観測を比較', delta: '変化', comparison: '2時点の比較',
   compareInvalid: '同じ種類の異なる観測を選び、前の日時が後の日時より早くなるようにしてください。',

@@ -1,16 +1,31 @@
 <template>
   <ContentCard v-if="allowed" :title="title" :title-id="titleId">
-    <div class="form-stack">
-      <p class="text-body-2 text-medium-emphasis">{{ t('archiveData.collectionHint') }}</p>
-      <v-alert v-if="error" type="error" role="alert">{{ error }}
-        <v-btn variant="text" size="small" :disabled="busy" @click="load">{{ t('core.errors.retry') }}</v-btn>
+    <template #header-actions>
+      <v-menu location="bottom end">
+        <template #activator="{ props: menuProps }">
+          <v-btn v-bind="menuProps" color="primary" variant="tonal" size="small" type="button"
+                 prepend-icon="mdi-playlist-play" append-icon="mdi-menu-down" :loading="busy"
+                 :disabled="busy || !enabledKinds.length">
+            {{ t('archiveData.refresh') }}
+          </v-btn>
+        </template>
+        <v-list density="compact" :aria-label="t('archiveData.refresh')">
+          <v-list-item v-for="kind in ARCHIVE_SNAPSHOT_KINDS" :key="kind" :title="t('archiveData.kinds.' + kind)"
+                       :prepend-icon="kindIcons[kind]" :disabled="busy || !enabledKinds.includes(kind)" @click="refresh(kind)"/>
+        </v-list>
+      </v-menu>
+    </template>
+    <div class="d-flex flex-column ga-3">
+      <v-alert v-if="error" type="error" variant="tonal" density="compact" role="alert">
+        {{ error }}
+        <template #append>
+          <v-btn variant="text" size="small" :disabled="busy || loading" @click="load">{{ t('taskHistory.refresh') }}</v-btn>
+        </template>
+      </v-alert>
+      <v-alert v-if="queuedKind" type="success" variant="tonal" density="compact" role="status">
+        {{ t('archiveData.queued', { kind: t('archiveData.kinds.' + queuedKind) }) }}
       </v-alert>
       <v-progress-linear v-if="loading && !state" indeterminate :aria-label="t('archiveData.collection')"/>
-      <div class="table-toolbar">
-        <v-btn v-for="kind in ARCHIVE_SNAPSHOT_KINDS" :key="kind" variant="tonal" size="small" :disabled="busy || !canRefresh(kind)"
-               @click="refresh(kind)">{{ t('archiveData.refresh') }} · {{ t('archiveData.kinds.' + kind) }}</v-btn>
-      </div>
-      <p v-if="queued" class="text-body-2" role="status">{{ t('archiveData.queued') }}</p>
       <OperationsDataTable v-if="rows.length" :label="t('archiveData.collection')" :headers="headers" :rows="rows" :text-columns="[1, 2, 3, 4]"/>
     </div>
     <template #actions>
@@ -41,7 +56,14 @@ const state = shallowRef<ArchiveCollectionStatus>()
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
-const queued = ref(false)
+const queuedKind = ref<ArchiveSnapshotKind>()
+const kindIcons = {
+  followers: 'mdi-account-multiple-outline',
+  medals: 'mdi-medal-outline',
+  guards: 'mdi-shield-star-outline',
+  videos: 'mdi-video-outline',
+} satisfies Record<ArchiveSnapshotKind, string>
+const enabledKinds = computed(() => ARCHIVE_SNAPSHOT_KINDS.filter(canRefresh))
 const lifetime = new AbortController()
 let controller: AbortController | undefined
 const headers = computed(() => [t('archives.tabs'), t('archiveData.status'), t('archiveData.observed'), t('views.targets.nextCollection'), t('views.targets.collectionError')])
@@ -84,13 +106,17 @@ async function refresh(kind: ArchiveSnapshotKind): Promise<void>
 {
   if (busy.value || !allowed.value || !canRefresh(kind)) { return }
   busy.value = true
-  queued.value = false
+  queuedKind.value = undefined
   error.value = ''
   const id = props.streamerId
   try
   {
     await ArchiveSnapshotsAPI.refresh(id, kind, lifetime.signal)
-    if (!lifetime.signal.aborted && id === props.streamerId && allowed.value) { queued.value = true; await load() }
+    if (!lifetime.signal.aborted && id === props.streamerId && allowed.value)
+    {
+      queuedKind.value = kind
+      await load()
+    }
   }
   catch (cause)
   {
@@ -99,7 +125,7 @@ async function refresh(kind: ArchiveSnapshotKind): Promise<void>
   finally { busy.value = false }
 }
 
-watch([() => props.streamerId, allowed], () => { state.value = undefined; queued.value = false; void load() }, { immediate: true })
+watch([() => props.streamerId, allowed], () => { state.value = undefined; queuedKind.value = undefined; void load() }, { immediate: true })
 watch(busy, active => emit('busy', active))
 usePolling(async () => { if (!busy.value && !loading.value && !error.value) { await load() } }, 5000, false)
 onScopeDispose(() => { controller?.abort(); lifetime.abort(); emit('busy', false) })
