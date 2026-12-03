@@ -19,7 +19,7 @@ public sealed class PlatformCommentWorkerTests
     private const string NAV = """{"code":0,"data":{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}""";
 
     [Fact]
-    public void DeduplicatesPinnedRootAndReturnsOpaqueContinuationWithoutInliningPreviewReplies()
+    public async Task DeduplicatesPinnedRootAndReturnsOpaqueContinuationWithoutInliningPreviewReplies()
     {
         var first = Row(ROOT, "0", "0");
         var reply = new
@@ -30,7 +30,7 @@ public sealed class PlatformCommentWorkerTests
                 replies = new[] { first }, top = new { upper = first, admin = Row("201", "0", "0") }
             }
         };
-        var result = PlatformCollectionParser.Parse(JsonSerializer.SerializeToElement(reply), Lease(VIDEO_COMMENTS), DateTime.UtcNow);
+        var result = await ReadFixtureAsync(Lease(VIDEO_COMMENTS), JsonSerializer.Serialize(reply));
         var page = Assert.IsType<PlatformCommentPage>(result.Comments);
         Assert.True(page.HasMore);
         Assert.Equal("offset:" + OFFSET, page.NextCursor);
@@ -46,7 +46,7 @@ public sealed class PlatformCommentWorkerTests
     }
 
     [Fact]
-    public void BindsNestedReplyToVideoRootAndItsActualParentOnLastPage()
+    public async Task BindsNestedReplyToVideoRootAndItsActualParentOnLastPage()
     {
         var response = new
         {
@@ -54,7 +54,8 @@ public sealed class PlatformCommentWorkerTests
                 replies = new[] { Row("301", ROOT, "300") } }
         };
         var lease = Lease(VIDEO_REPLIES) with { Page = 2 };
-        var result = PlatformCollectionParser.Parse(JsonSerializer.SerializeToElement(response), lease, DateTime.UtcNow);
+        var body = JsonSerializer.Serialize(response);
+        var result = await ReadFixtureAsync(lease, body);
         var page = Assert.IsType<PlatformCommentPage>(result.Comments);
         Assert.False(page.HasMore);
         Assert.Null(page.NextCursor);
@@ -62,14 +63,14 @@ public sealed class PlatformCommentWorkerTests
         Assert.Equal(ROOT, item.RootRpid);
         Assert.Equal("300", item.ParentRpid);
         Assert.Equal(DateTimeKind.Utc, item.PublishedAtUtc.Kind);
-        var mismatched = PlatformCollectionParser.Parse(JsonSerializer.SerializeToElement(response), lease with { RootRpid = "100" }, DateTime.UtcNow);
+        var mismatched = await ReadFixtureAsync(lease with { RootRpid = "100" }, body);
         Assert.Equal("InvalidResponse", mismatched.Error);
     }
 
     [Theory]
     [InlineData(VIDEO_COMMENTS)]
     [InlineData(VIDEO_REPLIES)]
-    public void KeepsOnlyEmoticonsWithPlatformImagesAndMarkersInTheComment(string kind)
+    public async Task KeepsOnlyEmoticonsWithPlatformImagesAndMarkersInTheComment(string kind)
     {
         const string MESSAGE = "你好[打call][UP_42_加油][打call][外站][异常端口][凭据][损坏映射]";
         const string CREATOR_MARKER = "[UP_42_加油]";
@@ -99,7 +100,7 @@ public sealed class PlatformCommentWorkerTests
             }
         };
 
-        var result = PlatformCollectionParser.Parse(JsonSerializer.SerializeToElement(response), Lease(kind), DateTime.UtcNow);
+        var result = await ReadFixtureAsync(Lease(kind), JsonSerializer.Serialize(response));
 
         var page = Assert.IsType<PlatformCommentPage>(result.Comments);
         Assert.Equal(MESSAGE, page.Items[0].Text);
@@ -122,10 +123,9 @@ public sealed class PlatformCommentWorkerTests
     [InlineData(VIDEO_COMMENTS, """{"code":-403}""", "Unavailable", "VisibilityUnavailable")]
     [InlineData(VIDEO_COMMENTS, """{"code":-352}""", "RateLimited", "PlatformCooldown")]
     [InlineData(VIDEO_COMMENTS, """{"code":0,"data":{"v_voucher":"challenge"}}""", "RateLimited", "PlatformCooldown")]
-    public void DistinguishesVerifiedEmptyPagesFromUnavailableOrIncompleteSource(string kind, string body, string status, string? error)
+    public async Task DistinguishesVerifiedEmptyPagesFromUnavailableOrIncompleteSource(string kind, string body, string status, string? error)
     {
-        using var json = JsonDocument.Parse(body);
-        var result = PlatformCollectionParser.Parse(json.RootElement, Lease(kind), DateTime.UtcNow);
+        var result = await ReadFixtureAsync(Lease(kind), body);
         Assert.Equal(status, result.Status);
         Assert.Equal(error, result.Error);
         if (status == "Complete")
@@ -184,6 +184,17 @@ public sealed class PlatformCommentWorkerTests
         Assert.Equal(1, calls);
         Assert.Equal("RateLimited", result.Status);
         Assert.Equal(15, result.RetryAfterSeconds);
+    }
+
+    private static async Task<PlatformCollectionResult> ReadFixtureAsync(PlatformCollectionAssignment assignment, string body)
+    {
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (request, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(request.RequestUri!.AbsolutePath == "/x/web-interface/nav" ? NAV : body)
+            })));
+
+        return await reader.ReadAsync(assignment, new("123", "SESSDATA=fixture"), default);
     }
 
     private static object Row(string rpid, string root, string parent, object? content = null) => new

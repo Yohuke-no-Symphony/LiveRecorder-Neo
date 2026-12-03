@@ -1,73 +1,70 @@
 using System.Globalization;
-using System.Net;
-using System.Text.Json;
 using Yohuke.DanmuCore.Apis;
+using Yohuke.DanmuCore.Apis.Models.Bilibili;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 
 namespace Yohuke.LiveRecorder.Analytics.Worker.Execution;
 
-internal sealed class AudienceMedalWallReader(HttpMessageHandler? handler = null) : IDisposable
+internal sealed class AudienceMedalWallReader : IDisposable
 {
-    private readonly HttpClient client = new(handler ?? new SocketsHttpHandler
+    private readonly HttpClient? client;
+    private readonly BilibiliApi api;
+
+    internal AudienceMedalWallReader(HttpMessageHandler? handler = null)
     {
-        AllowAutoRedirect = false,
-        UseCookies = false,
-        AutomaticDecompression = DecompressionMethods.All,
-        ConnectTimeout = TimeSpan.FromSeconds(10),
-        PooledConnectionLifetime = TimeSpan.FromMinutes(10)
-    })
-    {
-        Timeout = TimeSpan.FromSeconds(20),
-        MaxResponseContentBufferSize = 4 * 1024 * 1024
-    };
+        client = handler is null ? null : new(handler);
+        api = new(timeout: TimeSpan.FromSeconds(20), httpClient: client);
+    }
 
     internal async Task<AudienceMedalWorkerResult> ReadAsync(string uid, AudienceMedalCredentials credentials, CancellationToken ct)
     {
-        if (!long.TryParse(uid, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ||
-            value <= 0 || value.ToString(CultureInfo.InvariantCulture) != uid)
+        if (!long.TryParse(uid, NumberStyles.None, CultureInfo.InvariantCulture, out var targetUid) || targetUid <= 0 ||
+            targetUid.ToString(CultureInfo.InvariantCulture) != uid)
         {
             throw new InvalidDataException("The coordinator returned an invalid audience UID.");
         }
-        if (string.IsNullOrWhiteSpace(credentials.Cookie) || credentials.Cookie.Contains('\r') || credentials.Cookie.Contains('\n'))
+
+        long? accountUid = long.TryParse(credentials.AccountUid, NumberStyles.None, CultureInfo.InvariantCulture, out var account) &&
+            account > 0 && account.ToString(CultureInfo.InvariantCulture) == credentials.AccountUid ? account : null;
+        var result = await api.GetAudienceMedalWallAsync(targetUid, accountUid, credentials.Cookie, cancellationToken: ct);
+        if (result.Status == BilibiliReadStatus.AuthenticationRequired)
         {
             return new("AccountUnavailable", []);
         }
-        using var request = new HttpRequestMessage(HttpMethod.Get,
-            "https://api.live.bilibili.com/xlive/web-ucenter/user/MedalWall?target_id=" + uid);
-        request.Headers.Referrer = new Uri("https://live.bilibili.com/");
-        request.Headers.Add("Origin", "https://live.bilibili.com");
-        request.Headers.TryAddWithoutValidation("Cookie", credentials.Cookie);
-        request.Headers.UserAgent.ParseAdd(BaseApi.DEFAULT_USER_AGENT);
-        try
+        if (result.Status == BilibiliReadStatus.RateLimited && result.ApiCode != -429)
         {
-            using var response = await client.SendAsync(request, ct);
-            if (response.StatusCode == HttpStatusCode.Unauthorized)
-            {
-                return new("AccountUnavailable", []);
-            }
-            if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.PreconditionFailed)
-            {
-                var retry = response.Headers.RetryAfter;
-                var delay = retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow);
-                return new("RateLimited", [], RetryAfterSeconds: delay is null ? null :
-                    (int)Math.Clamp(Math.Ceiling(delay.Value.TotalSeconds), 0, int.MaxValue));
-            }
-            if (!response.IsSuccessStatusCode)
-            {
-                return new("Failed", [], "HttpError");
-            }
-            using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-            return AudienceMedalWallParser.Parse(body.RootElement, uid, credentials.AccountUid);
+            return new("RateLimited", [], RetryAfterSeconds: result.RetryAfter is { } retry
+                ? (int)Math.Clamp(Math.Ceiling(retry.TotalSeconds), 0, int.MaxValue) : null);
         }
-        catch (JsonException)
+        if (result.Data is not { } wall)
         {
-            return new("Failed", [], "InvalidResponse");
+            var error = result switch
+            {
+                { Status: BilibiliReadStatus.RequestFailed } => "RequestFailed",
+                { Status: BilibiliReadStatus.HttpError } => "HttpError",
+                { InvalidField: "data.visibility" } => "VisibilityUnknown",
+                { InvalidField: "data" } or { ApiCode: not (null or 0) } => "ApiError",
+                _ => "InvalidResponse"
+            };
+            return new("Failed", [], error);
         }
-        catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or IOException or OperationCanceledException)
+
+        var badges = wall.Medals.Select(medal => new AudienceMedalWorkerBadge(
+            medal.StreamerUid.ToString(CultureInfo.InvariantCulture), medal.StreamerName, medal.Name, medal.Level, medal.IsWearing))
+            .ToArray();
+        var status = wall switch
         {
-            return new("Failed", [], "RequestFailed");
-        }
+            { IsHidden: true } => "Hidden",
+            { IsWornOnly: true } => "WornOnly",
+            { IsPartial: true } => "Partial",
+            _ => "Complete"
+        };
+        return new(status, badges);
     }
 
-    public void Dispose() => client.Dispose();
+    public void Dispose()
+    {
+        api.Dispose();
+        client?.Dispose();
+    }
 }

@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Text.Json;
 using Xunit;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Analytics.Worker.Execution;
@@ -14,15 +13,14 @@ namespace Yohuke.LiveRecorder.Http.Tests;
 public sealed class GuardRosterWorkerTests
 {
     [Fact]
-    public void PreservesLargeUidsAndUnknownValuesAndDeduplicatesRepeatedTopThree()
+    public async Task PreservesLargeUidsAndUnknownValuesAndDeduplicatesRepeatedTopThree()
     {
-        using var document = JsonDocument.Parse("""
+        var result = await ReadPageAsync("""
             {"code":0,"data":{"typ":1,"info":{"num":2,"page":1,"now":1},
              "top3":[{"ruid":7,"rank":1,"accompany":899,"uinfo":{"uid":9007199254740993,"base":{"name":"舰长","face":"//i0.hdslb.com/bfs/face/guard.jpg"},"guard":{"level":3}}}],
              "list":[{"ruid":7,"rank":1,"accompany":899,"uinfo":{"uid":"9007199254740993","guard":{"level":3}}},
                      {"ruid":7,"rank":2,"uinfo":{"uid":42,"base":{"name":"未知","face":"https://outside.example/face.jpg"},"guard":{"level":99}}}]}}
             """);
-        var result = GuardRosterParser.Parse(document.RootElement, Lease());
         Assert.Equal("Complete", result.Status);
         Assert.Equal(2, result.Members.Length);
         var known = Assert.Single(result.Members, row => row.Uid == "9007199254740993");
@@ -46,10 +44,9 @@ public sealed class GuardRosterWorkerTests
     [InlineData("""{"code":-352,"message":"private platform error"}""", "RateLimited")]
     [InlineData("""{"code":-101}""", "Failed")]
     [InlineData("""[]""", "Failed")]
-    public void DistinguishesValidEmptyRostersFromIncompleteAndWrongScopeResponses(string json, string status)
+    public async Task DistinguishesValidEmptyRostersFromIncompleteAndWrongScopeResponses(string json, string status)
     {
-        using var document = JsonDocument.Parse(json);
-        var result = GuardRosterParser.Parse(document.RootElement, Lease());
+        var result = await ReadPageAsync(json);
         Assert.Equal(status, result.Status);
         Assert.Empty(result.Members);
     }
@@ -110,6 +107,14 @@ public sealed class GuardRosterWorkerTests
         using var redirects = new GuardRosterReader(new AiWorkerTestHttpHandler(respond: (_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.Redirect))));
         Assert.Equal("Failed", (await redirects.ReadAsync(Lease(), default)).Status);
+    }
+
+    private static async Task<GuardRosterPage> ReadPageAsync(string body)
+    {
+        using var reader = new GuardRosterReader(new AiWorkerTestHttpHandler(respond: (_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) })));
+
+        return await reader.ReadAsync(Lease(), default);
     }
 
     private static GuardRosterAssignment Lease() => new("snapshot", 100, "7", 1, "token", DateTime.UtcNow.AddMinutes(2), 0.1);

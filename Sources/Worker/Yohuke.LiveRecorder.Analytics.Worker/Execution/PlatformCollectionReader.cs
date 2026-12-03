@@ -1,8 +1,9 @@
 using System.Globalization;
 using System.Net;
-using System.Text.Json;
 using Yohuke.DanmuCore.Apis;
+using Yohuke.DanmuCore.Apis.Models.Bilibili;
 using Yohuke.LiveRecorder.Analytics.Contracts;
+using static Yohuke.LiveRecorder.Analytics.Contracts.PlatformCollectionAssignment;
 
 namespace Yohuke.LiveRecorder.Analytics.Worker.Execution;
 
@@ -10,7 +11,7 @@ internal sealed class PlatformCollectionReader : IDisposable
 {
     private readonly PlatformCollectionRateHandler requests;
     private readonly HttpClient client;
-    private readonly BilibiliWbiSigner signer;
+    private readonly BilibiliApi api;
     private readonly SemaphoreSlim readGate = new(1, 1);
 
     internal PlatformCollectionReader(HttpMessageHandler? handler = null)
@@ -23,19 +24,19 @@ internal sealed class PlatformCollectionReader : IDisposable
             ConnectTimeout = TimeSpan.FromSeconds(10),
             PooledConnectionLifetime = TimeSpan.FromMinutes(10)
         });
-        client = new(requests) { Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize = 2 * 1024 * 1024 };
-        signer = new(Timeout.InfiniteTimeSpan, client);
+        client = new(requests) { Timeout = Timeout.InfiniteTimeSpan };
+        api = new(timeout: Timeout.InfiniteTimeSpan, httpClient: client);
     }
 
     internal async Task<PlatformCollectionResult> ReadAsync(PlatformCollectionAssignment assignment,
         AudienceMedalCredentials? credentials, CancellationToken ct, Action<string>? log = null)
     {
-        Validate(assignment);
+        var uid = Validate(assignment);
         await readGate.WaitAsync(ct);
         try
         {
             requests.Configure(assignment.RequestIntervalSeconds, assignment.LeaseUntilUtc);
-            return await ReadCoreAsync(assignment, credentials, ct, log);
+            return await ReadCoreAsync(assignment, uid, credentials?.Cookie, ct, log);
         }
         finally
         {
@@ -43,147 +44,164 @@ internal sealed class PlatformCollectionReader : IDisposable
         }
     }
 
-    private async Task<PlatformCollectionResult> ReadCoreAsync(PlatformCollectionAssignment assignment,
-        AudienceMedalCredentials? credentials, CancellationToken ct, Action<string>? log)
+    private async Task<PlatformCollectionResult> ReadCoreAsync(PlatformCollectionAssignment assignment, long uid,
+        string? cookie, CancellationToken ct, Action<string>? log)
     {
-        var observed = DateTime.UtcNow;
-        var stage = "read";
+        var started = DateTime.UtcNow;
+        if (assignment.Kind is VIDEO_DIRECTORY or VIDEO_COMMENTS or VIDEO_REPLIES &&
+            (string.IsNullOrWhiteSpace(cookie) || cookie.Contains('\r') || cookie.Contains('\n')))
+        {
+            return new("Failed", assignment.Kind, started, Error: "AccountUnavailable");
+        }
+
         try
         {
-            var comments = assignment.Kind is PlatformCollectionAssignment.VIDEO_COMMENTS or PlatformCollectionAssignment.VIDEO_REPLIES;
-            var needsAccount = comments || assignment.Kind == PlatformCollectionAssignment.VIDEO_DIRECTORY;
-            if (needsAccount && (credentials is null || string.IsNullOrWhiteSpace(credentials.Cookie) ||
-                credentials.Cookie.Contains('\r') || credentials.Cookie.Contains('\n')))
+            return assignment.Kind switch
             {
-                return Failed(assignment, observed, "AccountUnavailable");
-            }
-            string uri;
-            switch (assignment.Kind)
-            {
-                case PlatformCollectionAssignment.FOLLOWERS:
-                    uri = "https://api.bilibili.com/x/web-interface/card?mid=" + assignment.StreamerUid;
-                    break;
-                case PlatformCollectionAssignment.VIDEO_DIRECTORY:
-                    stage = "WBI signing keys";
-                    uri = await SignedUriAsync("https://api.bilibili.com/x/space/wbi/arc/search", new()
-                    {
-                        ["mid"] = assignment.StreamerUid,
-                        ["pn"] = assignment.Page,
-                        ["ps"] = assignment.PageSize,
-                        ["tid"] = 0,
-                        ["order"] = "pubdate",
-                        ["platform"] = "web",
-                        ["web_location"] = "1550101"
-                    }, ct);
-                    break;
-                case PlatformCollectionAssignment.VIDEO_STATISTICS:
-                    uri = "https://api.bilibili.com/x/web-interface/view?bvid=" + Uri.EscapeDataString(assignment.Bvid!);
-                    break;
-                case PlatformCollectionAssignment.VIDEO_COMMENTS:
-                    stage = "WBI signing keys";
-                    uri = await SignedUriAsync("https://api.bilibili.com/x/v2/reply/wbi/main",
-                        PlatformCommentParser.RootParameters(assignment), ct);
-                    break;
-                case PlatformCollectionAssignment.VIDEO_REPLIES:
-                    uri = FormattableString.Invariant($"https://api.bilibili.com/x/v2/reply/reply?type=1&oid={assignment.Aid}&root={assignment.RootRpid}&pn={assignment.Page}&ps={assignment.PageSize}");
-                    break;
-                default:
-                    throw new InvalidDataException("Unsupported platform collection kind.");
-            }
-            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-            request.Headers.Referrer = comments ? new("https://www.bilibili.com/video/" + assignment.Bvid) :
-                new("https://space.bilibili.com/" + assignment.StreamerUid);
-            request.Headers.UserAgent.ParseAdd(BaseApi.DEFAULT_USER_AGENT);
-            if (needsAccount)
-            {
-                request.Headers.TryAddWithoutValidation("Cookie", ApiCookieHelper.CreateBilibiliCookie(credentials!.Cookie));
-            }
-            stage = "data response";
-            observed = DateTime.UtcNow;
-            using var response = await client.SendAsync(request, ct);
-            observed = DateTime.UtcNow;
-            if (!response.IsSuccessStatusCode)
-            {
-                log?.Invoke($"Platform collection ({assignment.Kind}, {stage}): HTTP {(int)response.StatusCode}.");
-            }
-            if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.PreconditionFailed)
-            {
-                return new("RateLimited", assignment.Kind, observed, Error: "PlatformCooldown", RetryAfterSeconds: requests.RetryAfterSeconds);
-            }
-            if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone && assignment.Kind == PlatformCollectionAssignment.VIDEO_STATISTICS)
-            {
-                return new("Unavailable", assignment.Kind, observed, Error: "VideoUnavailable");
-            }
-            if (comments && response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone or HttpStatusCode.Forbidden)
-            {
-                return new("Unavailable", assignment.Kind, observed, Error: "VisibilityUnavailable");
-            }
-            if (!response.IsSuccessStatusCode)
-            {
-                return Failed(assignment, observed, "HttpError");
-            }
-            using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-            string? invalidField = null;
-            var result = PlatformCollectionParser.Parse(document.RootElement, assignment, observed, field => invalidField = field);
-            if (result.Status is "Failed" or "RateLimited" or "Unavailable")
-            {
-                var code = PlatformCollectionJson.Number(document.RootElement, "code")?.ToString(CultureInfo.InvariantCulture) ?? "missing";
-                var fieldDetail = invalidField is null ? "" : $" (field: {invalidField})";
-                log?.Invoke($"Platform collection ({assignment.Kind}, {stage}): API code {code}, {result.Error}{fieldDetail}.");
-            }
-            return result;
-        }
-        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.PreconditionFailed)
-        {
-            log?.Invoke($"Platform collection ({assignment.Kind}, {stage}): HTTP {(int)error.StatusCode.Value}.");
-            return new("RateLimited", assignment.Kind, observed, Error: "PlatformCooldown", RetryAfterSeconds: requests.RetryAfterSeconds);
+                FOLLOWERS => Finish(await api.GetFollowerCountAsync(uid, cancellationToken: ct),
+                    (value, observed) => new("Complete", assignment.Kind, observed, FollowerCount: value.Count), assignment, started, log),
+                VIDEO_DIRECTORY => Finish(await api.GetVideoSubmissionsAsync(uid, assignment.Page, assignment.PageSize, cookie!, cancellationToken: ct),
+                    (value, observed) => Directory(value, assignment.Kind, observed), assignment, started, log),
+                VIDEO_STATISTICS => Finish(await api.GetVideoDetailsAsync(assignment.Bvid!, uid, cancellationToken: ct),
+                    (value, observed) => Video(value, assignment, uid, observed), assignment, started, log),
+                VIDEO_COMMENTS => Finish(await api.GetVideoCommentsAsync(assignment.Bvid!, ParseId(assignment.Aid!), assignment.Page,
+                        assignment.PageSize, assignment.CommentCursor, cookie!, cancellationToken: ct),
+                    (value, observed) => Comments(value, assignment.Kind, observed), assignment, started, log),
+                VIDEO_REPLIES => Finish(await api.GetVideoRepliesAsync(assignment.Bvid!, ParseId(assignment.Aid!),
+                        ParseId(assignment.RootRpid!), assignment.Page, assignment.PageSize, cookie!, cancellationToken: ct),
+                    (value, observed) => Comments(value, assignment.Kind, observed), assignment, started, log),
+                _ => throw new InvalidDataException("Unsupported platform collection kind.")
+            };
         }
         catch (TimeoutException)
         {
-            return Failed(assignment, observed, "RequestIntervalExceedsLease");
-        }
-        catch (Exception error) when (error is JsonException or Newtonsoft.Json.JsonException or InvalidOperationException)
-        {
-            log?.Invoke($"Platform collection ({assignment.Kind}, {stage}): {error.GetType().Name}.");
-            return Failed(assignment, observed, "InvalidResponse");
-        }
-        catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or IOException or OperationCanceledException)
-        {
-            return Failed(assignment, observed, "RequestFailed");
+            return new("Failed", assignment.Kind, started, Error: "RequestIntervalExceedsLease");
         }
     }
 
-    private async Task<string> SignedUriAsync(string endpoint, Dictionary<string, object?> values, CancellationToken ct)
+    private PlatformCollectionResult Finish<T>(BilibiliReadResult<T> read, Func<T, DateTime, PlatformCollectionResult> map,
+        PlatformCollectionAssignment assignment, DateTime started, Action<string>? log) where T : class
     {
-        // The WBI digest includes the encoded query, including the JSON pagination offset.
-        var encoded = values.ToDictionary(pair => pair.Key, pair => (object?)Uri.EscapeDataString(
-            Convert.ToString(pair.Value, CultureInfo.InvariantCulture) ?? ""));
-        var parameters = await signer.FillAsync(encoded, ct);
-        return endpoint + "?" + string.Join("&", parameters.Select(pair =>
-            Uri.EscapeDataString(pair.Key) + "=" + Convert.ToString(pair.Value, CultureInfo.InvariantCulture)));
+        var observed = read.DuringWbiSigning ? started : read.ResponseReceivedAtUtc?.UtcDateTime ?? started;
+        var kind = assignment.Kind;
+        var result = read.Data is { } data && read.Status is BilibiliReadStatus.Success or BilibiliReadStatus.IncompletePage
+            ? map(data, observed)
+            : Failure(read, kind, observed);
+        var stage = read.DuringWbiSigning ? "WBI signing keys" : "data response";
+        if (read.HttpStatus is { } httpStatus && (int)httpStatus is < 200 or >= 300)
+        {
+            log?.Invoke($"Platform collection ({kind}, {stage}): HTTP {(int)httpStatus}.");
+        }
+        else if (result.Status != "Complete" && result.Error != "RequestFailed")
+        {
+            var code = read.ApiCode?.ToString(CultureInfo.InvariantCulture) ?? "missing";
+            var field = read.InvalidField != null && (kind == VIDEO_DIRECTORY || kind is VIDEO_COMMENTS or VIDEO_REPLIES && read.InvalidField != "data")
+                ? $" (field: {read.InvalidField})" : "";
+            log?.Invoke($"Platform collection ({kind}, {stage}): API code {code}, {result.Error}{field}.");
+        }
+
+        return result;
     }
 
-    private static PlatformCollectionResult Failed(PlatformCollectionAssignment assignment, DateTime observed, string error) =>
-        new("Failed", assignment.Kind, observed, Error: error);
-
-    private static void Validate(PlatformCollectionAssignment assignment)
+    private PlatformCollectionResult Failure<T>(BilibiliReadResult<T> read, string kind, DateTime observed) => read switch
     {
-        if (!long.TryParse(assignment.StreamerUid, NumberStyles.None, CultureInfo.InvariantCulture, out var uid) || uid <= 0 ||
-            uid.ToString(CultureInfo.InvariantCulture) != assignment.StreamerUid || assignment.Page < 1 ||
-            assignment.PageSize is < 1 or > PlatformCollectionAssignment.MAX_PAGE_SIZE ||
+        { Status: BilibiliReadStatus.RateLimited } => new("RateLimited", kind, observed, Error: "PlatformCooldown",
+            RetryAfterSeconds: requests.RetryAfterSeconds),
+        { Status: BilibiliReadStatus.VideoUnavailable } => new("Unavailable", kind, observed, Error: "VideoUnavailable"),
+        { Status: BilibiliReadStatus.VisibilityUnavailable } => new("Unavailable", kind, observed, Error: "VisibilityUnavailable"),
+        { Status: BilibiliReadStatus.CommentsClosed } => new("Unavailable", kind, observed, Error: "CommentsClosed"),
+        { Status: BilibiliReadStatus.RequestFailed } => new("Failed", kind, observed, Error: "RequestFailed"),
+        { HttpStatus: { } status } when (int)status is < 200 or >= 300 =>
+            new("Failed", kind, observed, Error: read.DuringWbiSigning ? "RequestFailed" : "HttpError"),
+        { Status: BilibiliReadStatus.AuthenticationRequired, ApiCode: -101 } =>
+            new("Failed", kind, observed, Error: kind == VIDEO_DIRECTORY ? "AccountUnavailable" : "AuthenticationRequired"),
+        { Status: BilibiliReadStatus.ApiError } or { Status: BilibiliReadStatus.AuthenticationRequired, ApiCode: -111 } =>
+            new("Failed", kind, observed, Error: "ApiError"),
+        { Status: BilibiliReadStatus.IncompletePage } => new("Failed", kind, observed, Error: "IncompleteDirectory"),
+        { InvalidField: "data.replies.item.content.message" } => new("Failed", kind, observed, Error: "CommentTooLong"),
+        _ => new("Failed", kind, observed, Error: "InvalidResponse")
+    };
+
+    private static PlatformCollectionResult Directory(BilibiliVideoSubmissionPage data, string kind, DateTime observed)
+    {
+        var priorPagesSize = (data.Page - 1L) * data.PageSize;
+        if (data.TotalCount == 0 && data.Videos.Count != 0 || data.Videos.Count == 0 && priorPagesSize < data.TotalCount)
+        {
+            return new("Failed", kind, observed, Error: "IncompleteDirectory");
+        }
+
+        var uid = data.Uid.ToString(CultureInfo.InvariantCulture);
+        var items = data.Videos.Select(video => new PlatformVideoDirectoryItem(video.Bvid,
+            video.Aid.ToString(CultureInfo.InvariantCulture), uid, video.Title, video.PublishedAtUtc.UtcDateTime,
+            video.CoverUrl, video.DurationSeconds)).ToArray();
+        return new("Complete", kind, observed, Directory: new(data.Page, data.PageSize, data.TotalCount, items));
+    }
+
+    private static PlatformCollectionResult Video(BilibiliVideoDetails data, PlatformCollectionAssignment assignment, long uid, DateTime observed)
+    {
+        if (data.AuthorUid != uid && !data.CollaboratorUids.Contains(uid) || data.ViewCount is null && data.LikeCount is null &&
+            data.CoinCount is null && data.FavoriteCount is null && data.CommentCount is null)
+        {
+            return new("Failed", assignment.Kind, observed, Error: "InvalidResponse");
+        }
+
+        return new("Complete", assignment.Kind, observed, Video: new(data.Bvid, data.Aid.ToString(CultureInfo.InvariantCulture),
+            assignment.StreamerUid, data.ViewCount, data.LikeCount, data.CoinCount, data.FavoriteCount, data.CommentCount));
+    }
+
+    private static PlatformCollectionResult Comments(BilibiliCommentPage data, string kind, DateTime observed)
+    {
+        var items = data.Items.Select(item => new PlatformCommentItem(item.Rpid.ToString(CultureInfo.InvariantCulture),
+            item.Uid.ToString(CultureInfo.InvariantCulture), item.Name, item.Text, item.PublishedAtUtc.UtcDateTime,
+            item.RootRpid?.ToString(CultureInfo.InvariantCulture), item.ParentRpid?.ToString(CultureInfo.InvariantCulture),
+            item.Likes, item.ReplyCount, item.Emoticons?.Select(image => new PlatformCommentEmoticon(image.Text, image.Url)).ToArray())).ToArray();
+        return new("Complete", kind, observed, Comments: new(data.Aid.ToString(CultureInfo.InvariantCulture),
+            data.RootRpid?.ToString(CultureInfo.InvariantCulture), data.Page, data.PageSize, data.HasMore, items, data.NextCursor));
+    }
+
+    private static long Validate(PlatformCollectionAssignment assignment)
+    {
+        if (!TryReadId(assignment.StreamerUid, out var uid) || assignment.Page < 1 ||
+            assignment.PageSize is < 1 or > MAX_PAGE_SIZE ||
             !double.IsFinite(assignment.RequestIntervalSeconds) || assignment.RequestIntervalSeconds is < 0.1 or > 86400 ||
-            assignment.Kind is not (PlatformCollectionAssignment.FOLLOWERS or PlatformCollectionAssignment.VIDEO_DIRECTORY or
-                PlatformCollectionAssignment.VIDEO_STATISTICS or PlatformCollectionAssignment.VIDEO_COMMENTS or PlatformCollectionAssignment.VIDEO_REPLIES) ||
-            assignment.Kind is PlatformCollectionAssignment.VIDEO_COMMENTS or PlatformCollectionAssignment.VIDEO_REPLIES && !PlatformCommentParser.ValidAssignment(assignment) ||
-            assignment.Kind == PlatformCollectionAssignment.VIDEO_STATISTICS && !PlatformCollectionJson.IsBvid(assignment.Bvid))
+            assignment.Kind is not (FOLLOWERS or VIDEO_DIRECTORY or VIDEO_STATISTICS or VIDEO_COMMENTS or VIDEO_REPLIES) ||
+            assignment.Kind is VIDEO_COMMENTS or VIDEO_REPLIES && !ValidCommentAssignment(assignment) ||
+            assignment.Kind == VIDEO_STATISTICS && !IsBvid(assignment.Bvid))
         {
             throw new InvalidDataException("The coordinator returned an invalid platform collection assignment.");
         }
+
+        return uid;
     }
+
+    private static bool ValidCommentAssignment(PlatformCollectionAssignment assignment)
+    {
+        if (!IsBvid(assignment.Bvid) || !TryReadId(assignment.Aid, out _))
+        {
+            return false;
+        }
+
+        if (assignment.Kind == VIDEO_REPLIES)
+        {
+            return TryReadId(assignment.RootRpid, out _) && assignment.CommentCursor is null && assignment.PageSize == COMMENT_PAGE_SIZE;
+        }
+
+        return assignment.RootRpid is null && assignment.PageSize == COMMENT_ROOT_PAGE_SIZE &&
+            (assignment.Page == 1 ? assignment.CommentCursor is null : BilibiliCommentPage.IsValidCursor(assignment.CommentCursor));
+    }
+
+    private static bool IsBvid(string? value) => value is { Length: 12 } && value.StartsWith("BV", StringComparison.Ordinal) &&
+        value.All(char.IsAsciiLetterOrDigit);
+
+    private static bool TryReadId(string? value, out long id) =>
+        long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out id) && id > 0 &&
+        id.ToString(CultureInfo.InvariantCulture) == value;
+
+    private static long ParseId(string value) => long.Parse(value, CultureInfo.InvariantCulture);
 
     public void Dispose()
     {
-        signer.Dispose();
+        api.Dispose();
         client.Dispose();
         readGate.Dispose();
     }

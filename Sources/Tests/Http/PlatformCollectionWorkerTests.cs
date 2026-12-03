@@ -26,10 +26,10 @@ public sealed class PlatformCollectionWorkerTests
         """;
 
     [Fact]
-    public void ReadsExactFollowerZeroAndKeepsUidAsString()
+    public async Task ReadsExactFollowerZeroAndKeepsUidAsString()
     {
-        using var body = JsonDocument.Parse("""{"code":0,"data":{"card":{"mid":"9007199254740993"},"follower":0}}""");
-        var result = PlatformCollectionParser.Parse(body.RootElement, Lease(PlatformCollectionAssignment.FOLLOWERS), DateTime.UtcNow);
+        var result = await ReadFixtureAsync(Lease(PlatformCollectionAssignment.FOLLOWERS),
+            """{"code":0,"data":{"card":{"mid":"9007199254740993"},"follower":0}}""");
         Assert.Equal("Complete", result.Status);
         Assert.Equal(0, result.FollowerCount);
         Assert.Null(result.Directory);
@@ -37,10 +37,9 @@ public sealed class PlatformCollectionWorkerTests
     }
 
     [Fact]
-    public void ParsesDirectoryMetadataAndPreservesPositiveLargeAuthorUid()
+    public async Task ParsesDirectoryMetadataAndPreservesPositiveLargeAuthorUid()
     {
-        using var body = JsonDocument.Parse(DIRECTORY);
-        var result = PlatformCollectionParser.Parse(body.RootElement, Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY), DateTime.UtcNow);
+        var result = await ReadFixtureAsync(Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY), DIRECTORY);
         Assert.Equal("Complete", result.Status);
         var page = Assert.IsType<PlatformVideoDirectory>(result.Directory);
         var video = Assert.Single(page.Videos);
@@ -53,15 +52,13 @@ public sealed class PlatformCollectionWorkerTests
     }
 
     [Fact]
-    public void KeepsJointSubmissionsInTheCollaboratingStreamersDirectory()
+    public async Task KeepsJointSubmissionsInTheCollaboratingStreamersDirectory()
     {
-        using var body = JsonDocument.Parse("""
+        var assignment = Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY) with { Page = 2 };
+        var result = await ReadFixtureAsync(assignment, """
             {"code":0,"data":{"page":{"pn":2,"ps":30,"count":31},"list":{"vlist":[
               {"aid":170001,"bvid":"BV17x411w7KC","mid":7,"is_union_video":1,"title":"联合投稿","created":1730000000}]}}}
             """);
-        var assignment = Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY) with { Page = 2 };
-
-        var result = PlatformCollectionParser.Parse(body.RootElement, assignment, DateTime.UtcNow);
 
         Assert.Equal("Complete", result.Status);
         var page = Assert.IsType<PlatformVideoDirectory>(result.Directory);
@@ -74,10 +71,10 @@ public sealed class PlatformCollectionWorkerTests
     }
 
     [Fact]
-    public void AcceptsAnExplicitlyEmptyDirectoryWithANullVideoList()
+    public async Task AcceptsAnExplicitlyEmptyDirectoryWithANullVideoList()
     {
-        using var body = JsonDocument.Parse("""{"code":0,"data":{"page":{"pn":1,"ps":30,"count":0},"list":{"vlist":null}}}""");
-        var result = PlatformCollectionParser.Parse(body.RootElement, Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY), DateTime.UtcNow);
+        var result = await ReadFixtureAsync(Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY),
+            """{"code":0,"data":{"page":{"pn":1,"ps":30,"count":0},"list":{"vlist":null}}}""");
         Assert.Equal("Complete", result.Status);
         var page = Assert.IsType<PlatformVideoDirectory>(result.Directory);
         Assert.Equal(0, page.TotalCount);
@@ -85,13 +82,12 @@ public sealed class PlatformCollectionWorkerTests
     }
 
     [Fact]
-    public void SeparatesCoinCountFromLikesAndFavoritesAndRetainsUnknownCounters()
+    public async Task SeparatesCoinCountFromLikesAndFavoritesAndRetainsUnknownCounters()
     {
-        using var body = JsonDocument.Parse("""
+        var result = await ReadFixtureAsync(Lease(PlatformCollectionAssignment.VIDEO_STATISTICS), """
             {"code":0,"data":{"aid":170001,"bvid":"BV17x411w7KC","owner":{"mid":9007199254740993},
               "stat":{"view":"--","like":0,"coin":2,"favorite":3,"reply":null}}}
             """);
-        var result = PlatformCollectionParser.Parse(body.RootElement, Lease(PlatformCollectionAssignment.VIDEO_STATISTICS), DateTime.UtcNow);
         Assert.Equal("Complete", result.Status);
         var video = Assert.IsType<PlatformVideoStatistics>(result.Video);
         Assert.Null(video.ViewCount);
@@ -102,14 +98,12 @@ public sealed class PlatformCollectionWorkerTests
     }
 
     [Fact]
-    public void ReadsStatisticsWhenTheStreamerIsListedAsACollaborator()
+    public async Task ReadsStatisticsWhenTheStreamerIsListedAsACollaborator()
     {
-        using var body = JsonDocument.Parse("""
+        var result = await ReadFixtureAsync(Lease(PlatformCollectionAssignment.VIDEO_STATISTICS), """
             {"code":0,"data":{"aid":170001,"bvid":"BV17x411w7KC","owner":{"mid":7},
               "staff":[{"mid":7},{"mid":9007199254740993}],"stat":{"view":42,"like":11,"coin":7,"favorite":5,"reply":13}}}
             """);
-
-        var result = PlatformCollectionParser.Parse(body.RootElement, Lease(PlatformCollectionAssignment.VIDEO_STATISTICS), DateTime.UtcNow);
 
         Assert.Equal("Complete", result.Status);
         Assert.Equal(new PlatformVideoStatistics(BVID, "170001", OWNER, 42, 11, 7, 5, 13), result.Video);
@@ -133,10 +127,9 @@ public sealed class PlatformCollectionWorkerTests
     [InlineData("VideoStatistics", """{"code":62002}""", "Unavailable", "VideoUnavailable")]
     [InlineData("VideoStatistics", """{"code":0,"data":{"aid":170001,"bvid":"BV17x411w7KC","owner":{"mid":7},"stat":{"view":1}}}""", "Failed", "InvalidResponse")]
     [InlineData("VideoStatistics", """{"code":0,"data":{"aid":170001,"bvid":"BV17x411w7KC","owner":{"mid":7},"staff":[{"mid":7},{"mid":8}],"stat":{"view":1}}}""", "Failed", "InvalidResponse")]
-    public void RejectsMissingAndCrossScopeDataWithoutInventingZerosOrDeletedState(string kind, string json, string status, string error)
+    public async Task RejectsMissingAndCrossScopeDataWithoutInventingZerosOrDeletedState(string kind, string json, string status, string error)
     {
-        using var body = JsonDocument.Parse(json);
-        var result = PlatformCollectionParser.Parse(body.RootElement, Lease(kind), DateTime.UtcNow);
+        var result = await ReadFixtureAsync(Lease(kind), json);
         Assert.Equal(status, result.Status);
         Assert.Equal(error, result.Error);
         Assert.Null(result.FollowerCount);
@@ -392,6 +385,17 @@ public sealed class PlatformCollectionWorkerTests
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => heartbeat);
             await runtime.StopAsync();
         }
+    }
+
+    private static async Task<PlatformCollectionResult> ReadFixtureAsync(PlatformCollectionAssignment assignment, string body)
+    {
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (request, _) =>
+            Task.FromResult(Json(request.RequestUri!.AbsolutePath == "/x/web-interface/nav" ? NAV : body))));
+        var credentials = assignment.Kind == PlatformCollectionAssignment.VIDEO_DIRECTORY
+            ? new AudienceMedalCredentials("123", "SESSDATA=fixture")
+            : null;
+
+        return await reader.ReadAsync(assignment, credentials, default);
     }
 
     private static PlatformCollectionAssignment Lease(string kind) =>

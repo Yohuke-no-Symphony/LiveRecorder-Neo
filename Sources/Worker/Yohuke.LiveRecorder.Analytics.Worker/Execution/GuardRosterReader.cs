@@ -1,25 +1,20 @@
 using System.Globalization;
-using System.Net;
-using System.Text.Json;
 using Yohuke.DanmuCore.Apis;
+using Yohuke.DanmuCore.Apis.Models.Bilibili;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 
 namespace Yohuke.LiveRecorder.Analytics.Worker.Execution;
 
-internal sealed class GuardRosterReader(HttpMessageHandler? handler = null) : IDisposable
+internal sealed class GuardRosterReader : IDisposable
 {
-    private readonly HttpClient client = new(handler ?? new SocketsHttpHandler
+    private readonly HttpClient? client;
+    private readonly BilibiliApi api;
+
+    internal GuardRosterReader(HttpMessageHandler? handler = null)
     {
-        AllowAutoRedirect = false,
-        UseCookies = false,
-        AutomaticDecompression = DecompressionMethods.All,
-        ConnectTimeout = TimeSpan.FromSeconds(10),
-        PooledConnectionLifetime = TimeSpan.FromMinutes(10)
-    })
-    {
-        Timeout = TimeSpan.FromSeconds(20),
-        MaxResponseContentBufferSize = 1024 * 1024
-    };
+        client = handler is null ? null : new(handler);
+        api = new(timeout: TimeSpan.FromSeconds(20), httpClient: client);
+    }
 
     internal async Task<GuardRosterPage> ReadAsync(GuardRosterAssignment assignment, CancellationToken ct)
     {
@@ -29,37 +24,34 @@ internal sealed class GuardRosterReader(HttpMessageHandler? handler = null) : ID
         {
             throw new InvalidDataException("The coordinator returned an invalid guard roster assignment.");
         }
-        var uri = string.Create(CultureInfo.InvariantCulture,
-            $"https://api.live.bilibili.com/xlive/app-room/v2/guardTab/topListNew?roomid={assignment.RoomId}&ruid={assignment.StreamerUid}&page={assignment.Page}&typ=1&page_size={GuardRosterAssignment.PAGE_SIZE}");
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        request.Headers.Referrer = new("https://live.bilibili.com/");
-        request.Headers.UserAgent.ParseAdd(BaseApi.DEFAULT_USER_AGENT);
-        try
+
+        var result = await api.GetGuardRosterAsync(assignment.RoomId, uid, assignment.Page, GuardRosterAssignment.PAGE_SIZE,
+            cancellationToken: ct);
+        if (result.Status == BilibiliReadStatus.RateLimited)
         {
-            using var response = await client.SendAsync(request, ct);
-            if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.PreconditionFailed)
-            {
-                var retry = response.Headers.RetryAfter;
-                var delay = retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow);
-                return new("RateLimited", assignment.Page, null, null, [], RetryAfterSeconds: delay is null ? null :
-                    (int)Math.Clamp(Math.Ceiling(delay.Value.TotalSeconds), 0, 86400));
-            }
-            if (!response.IsSuccessStatusCode)
-            {
-                return new("Failed", assignment.Page, null, null, [], "HttpError");
-            }
-            using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-            return GuardRosterParser.Parse(body.RootElement, assignment);
+            return new("RateLimited", assignment.Page, null, null, [],
+                RetryAfterSeconds: result.RetryAfter is { } retry ? (int)Math.Clamp(Math.Ceiling(retry.TotalSeconds), 0, 86400) : null);
         }
-        catch (JsonException)
+        if (result.HttpStatus is { } status && (int)status is < 200 or >= 300)
         {
-            return new("Failed", assignment.Page, null, null, [], "InvalidResponse");
+            return new("Failed", assignment.Page, null, null, [], "HttpError");
         }
-        catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or IOException or OperationCanceledException)
+        if (result.Data is not { } page || page.TotalPages > GuardRosterAssignment.MAX_PAGES ||
+            page.TotalCount > GuardRosterAssignment.MAX_PAGES * GuardRosterAssignment.PAGE_SIZE + 3 ||
+            page.Members.Any(member => member.UserName.Length > GuardRosterPage.MAX_NAME_LENGTH))
         {
-            return new("Failed", assignment.Page, null, null, [], "RequestFailed");
+            return new("Failed", assignment.Page, null, null, [],
+                result.Status == BilibiliReadStatus.RequestFailed ? "RequestFailed" : "InvalidResponse");
         }
+
+        return new("Complete", assignment.Page, page.TotalPages, (int)page.TotalCount,
+            page.Members.Select(member => new GuardRosterMember(member.Uid.ToString(CultureInfo.InvariantCulture), member.UserName,
+                member.GuardLevel, member.AccompanyDays, member.Rank, member.AvatarUrl)).ToArray());
     }
 
-    public void Dispose() => client.Dispose();
+    public void Dispose()
+    {
+        api.Dispose();
+        client?.Dispose();
+    }
 }

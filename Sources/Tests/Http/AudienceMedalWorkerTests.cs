@@ -170,10 +170,13 @@ public sealed class AudienceMedalWorkerTests
     [InlineData("""{"code":0,"data":{"only_show_wearing":1,"close_space_medal":0,"list":[{"medal_info":{"target_id":2,"medal_name":"hidden","level":10,"wearing_status":0}}]}}""", true, "WornOnly", null)]
     [InlineData("""{"code":-101}""", false, "AccountUnavailable", null)]
     [InlineData("""{"code":-352}""", false, "RateLimited", null)]
-    public void RespectsVisibilityAndReportsIncompleteOrUnavailableWalls(string json, bool ownWall, string status, string? error)
+    public async Task RespectsVisibilityAndReportsIncompleteOrUnavailableWalls(string json, bool ownWall, string status, string? error)
     {
-        using var document = JsonDocument.Parse(json);
-        var result = AudienceMedalWallParser.Parse(document.RootElement, "42", ownWall ? "42" : "123");
+        using var reader = new AudienceMedalWallReader(new AiWorkerTestHttpHandler(respond: (_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) })));
+
+        var result = await reader.ReadAsync("42", new(ownWall ? "42" : "123", "SESSDATA=fixture"), default);
+
         Assert.Equal(status, result.Status);
         Assert.Equal(error, result.Error);
         Assert.Empty(result.Medals);
