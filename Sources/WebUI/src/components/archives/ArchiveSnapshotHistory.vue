@@ -145,7 +145,7 @@ async function load(number: number): Promise<void>
     {
       page.value = result
       observations.value = new Map([...observations.value, ...result.items.map(item => [item.id, item] as const)])
-      if (!metricKeys.value.includes(metric.value)) { metric.value = metricKeys.value[0] ?? '' }
+      if (metricKeys.value.length && !metricKeys.value.includes(metric.value)) { metric.value = metricKeys.value[0]! }
     }
   }
   catch (cause) { if (!signal.aborted) { error.value = cause instanceof Error ? cause.message : t('components.common.operationFailed') } }
@@ -191,6 +191,7 @@ watch([() => props.streamerId, () => props.kind, () => props.bvid, canReadArchiv
   comparisonController?.abort()
   comparing.value = false
   page.value = comparison.value = undefined
+  if (props.kind === 'guards') { metric.value = 'memberCount' }
   observations.value = new Map()
   beforeId.value = afterId.value = audienceId.value = ''
   applied.value = {}

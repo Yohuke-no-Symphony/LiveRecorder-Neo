@@ -112,6 +112,24 @@ describe('主播历史快照', () =>
     await wrapper.get('select[aria-label="指标"]').setValue('likes')
     expect(wrapper.getComponent({ name: 'EChartSurface' }).props('option').series[0].data[0][1]).toBeNull()
   })
+  it('大航海默认显示在舰总人数，筛选后保留手选指标', async () =>
+  {
+    const item = { ...observations[0], metrics: { governor: 1, captain: 5, memberCount: 7 } }
+    api.snapshots.mockResolvedValue({ items: [item], page: 1, pageSize: 30, total: 1 })
+    const wrapper = mount(ArchiveSnapshotHistory, { props: { streamerId: 'streamer', kind: 'guards' }, global: { plugins: [i18n], stubs } })
+    mounted.push(wrapper)
+    await flushPromises()
+    const selectMetric = wrapper.get<HTMLSelectElement>('select[aria-label="指标"]')
+    expect(selectMetric.element.selectedOptions[0]?.text).toBe('在舰总人数')
+    expect(wrapper.getComponent({ name: 'EChartSurface' }).props('option').series[0].data[0][1]).toBe(7)
+    await selectMetric.setValue('captain')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(selectMetric.element.value).toBe('captain')
+    await wrapper.setProps({ streamerId: 'another' })
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('select[aria-label="指标"]').element.value).toBe('memberCount')
+  })
   it('两时点比较由服务端返回差值，日期范围按本地日历的半开区间提交', async () =>
   {
     api.compare.mockResolvedValue({ before: observations[0], after: observations[1], delta: { followers: 2, likes: null } })

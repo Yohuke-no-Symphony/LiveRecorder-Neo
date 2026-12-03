@@ -205,6 +205,8 @@ public sealed class PlatformArchiveHttpTests
         await browser.LoginAsync(reader.Email, HttpServerFixture.USER_PASSWORD);
 
         var path = $"/api/archives/streamers/{streamer.Id}/snapshots";
+        var guards = await browser.Client.GetFromJsonAsync<PlatformArchivePage<PlatformArchivePoint>>(path + "?kind=guards");
+        Assert.Equal(guard.MemberCount, Assert.Single(guards!.Items).Metrics["memberCount"]);
         var compare = await browser.Client.GetFromJsonAsync<PlatformArchiveComparison>(
             path + $"/compare?kind=followers&beforeId={before.Id}&afterId={after.Id}");
         Assert.Equal(-25, compare!.Delta["followers"]);

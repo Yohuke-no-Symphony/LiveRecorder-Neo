@@ -25,7 +25,7 @@ const columns = {
   live: ['12ch', '6ch', '15ch', '6ch'],
   followers: ['15ch', '6ch', '6ch', '5ch'],
   medals: ['15ch', '6ch', '5ch', '5ch', '5ch', '5ch', '6ch'],
-  guards: ['15ch', '6ch', '5ch', '5ch', '5ch', '5ch', '6ch', '5ch', '6ch'],
+  guards: ['15ch', '6ch', '6ch', '5ch', '5ch', '5ch', '5ch', '6ch', '5ch', '6ch'],
   videos: ['15ch', '6ch', '6ch', '4ch', '4ch', '4ch', '4ch', '5ch'],
 }
 const widths = computed(() => columns[props.kind])

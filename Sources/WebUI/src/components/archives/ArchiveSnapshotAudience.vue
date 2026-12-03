@@ -2,7 +2,7 @@
   <ContentCard v-if="allowed" :title="t('archiveData.audience')">
     <ContentLoadError v-if="error" :message="error" @retry="load"/>
     <v-data-table-server v-else v-model:page="requestedPage" v-model:items-per-page="pageSize" v-model:sort-by="sortBy"
-                         class="audience-table" density="compact" fixed-header :mobile="false"
+                         density="compact" :mobile="false"
                          :aria-label="t('archiveData.audience')" :aria-busy="loading" :loading="loading"
                          :headers="headers" :items="page?.items ?? []" :items-length="page?.total ?? 0" item-value="uid"
                          :no-data-text="t('archiveData.audienceEmpty')">
@@ -89,9 +89,3 @@ watch(scope, () =>
 watch([scope, requestedPage, pageSize, sortBy], load, { immediate: true })
 onScopeDispose(() => controller?.abort())
 </script>
-
-<style scoped>
-.audience-table :deep(.v-table__wrapper) {
-  max-height: 25rem;
-}
-</style>

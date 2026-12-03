@@ -231,6 +231,7 @@ public sealed partial class PlatformArchiveService(IMongoContext context, Audien
         }
         return new(batch.Id, batch.FinishedAtUtc!.Value, batch.State, new Dictionary<string, decimal?>
         {
+            ["memberCount"] = batch.MemberCount,
             ["governor"] = counts[1], ["admiral"] = counts[2], ["captain"] = counts[3], ["unknown"] = counts[0],
             ["accompanyDaysAverage"] = daySamples == 0 ? null : (decimal)days / daySamples
         }, batch.ExpectedCount is > 0 ? (decimal)counts.Sum() / batch.ExpectedCount.Value : null);
