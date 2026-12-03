@@ -24,9 +24,9 @@ public sealed class ArtworkMaintenanceWorker(IMongoContext context, IBootstrapSt
             {
                 if (bootstrap.IsReady)
                 {
-                    var filter = (LibraryService.AvailableMedia | SessionArchiveService.Captured) & Builders<BroadcastSession>.Filter.Where(x =>
-                        !x.IsHidden && (x.CoverRelativePath == null || x.CoverRelativePath == "") &&
-                        (x.MediaState == SessionMediaState.Available || x.CoverUrl != ""));
+                    var archiveCovers = SessionArchiveService.Captured & Builders<BroadcastSession>.Filter.Where(x => x.CoverUrl != "");
+                    var filter = (LibraryService.AvailableMedia | archiveCovers) & Builders<BroadcastSession>.Filter.Where(x =>
+                        !x.IsHidden && (x.CoverRelativePath == null || x.CoverRelativePath == ""));
                     if (coverCursor is not null)
                     {
                         filter &= Builders<BroadcastSession>.Filter.Gt(x => x.Id, coverCursor);

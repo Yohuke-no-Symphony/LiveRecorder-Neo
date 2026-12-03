@@ -16,7 +16,7 @@ export const archivesZh = {
   purgeConfirm: '永久移除本场的直播事件和可重算缓存。可用录像仍可播放，其他场次使用的源文件会保留。',
   captureMode: '录制模式', captureVideo: '录制录像', captureDataOnly: '仅录数据',
   captureModeHint: '采集端同步设置后，从下一场直播开始使用新模式。',
-  videoRetentionHint: '直播数据继续保存在档案库。',
+  videoRetentionHint: '直播数据和已保存的封面继续保存在档案库。',
 } as const
 
 export const archivesEn = {
@@ -37,7 +37,7 @@ export const archivesEn = {
   purgeConfirm: 'Permanently remove this session’s events and rebuildable caches. Available recordings stay playable. Files used by other sessions are retained.',
   captureMode: 'Capture mode', captureVideo: 'Record video', captureDataOnly: 'Data only',
   captureModeHint: 'The new mode starts with the next broadcast after the recorder receives the setting.',
-  videoRetentionHint: 'Live data stays in the archives.',
+  videoRetentionHint: 'Live data and saved covers stay in the archives.',
 } as const
 
 export const archivesJa = {
@@ -58,5 +58,5 @@ export const archivesJa = {
   purgeConfirm: 'この配信のイベントと再生成できるキャッシュを完全に削除します。利用可能な録画は引き続き再生でき、他の配信が使用するファイルは保持されます。',
   captureMode: '記録モード', captureVideo: '映像を録画', captureDataOnly: 'データのみ',
   captureModeHint: '録画ノードが設定を受信した後、次の配信から適用されます。',
-  videoRetentionHint: '配信データはアーカイブに残ります。',
+  videoRetentionHint: '配信データと保存済みのカバー画像はアーカイブに残ります。',
 } as const

@@ -46,6 +46,8 @@ public sealed class SessionArchiveHttpTests
         using var browser = fixture.NewBrowser();
         await browser.LoginAsync(account.Email, HttpServerFixture.USER_PASSWORD);
         var coverPath = $"{ARCHIVES}/{session.Id}/cover";
+        using var restrict = await fixture.Admin.SendAsync(HttpMethod.Put, $"/api/admin/users/{account.Id}/permissions", Array.Empty<string>());
+        restrict.EnsureSuccessStatusCode();
         using var denied = await browser.Client.GetAsync(coverPath);
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         using var grant = await fixture.Admin.SendAsync(HttpMethod.Put, $"/api/admin/users/{account.Id}/permissions",

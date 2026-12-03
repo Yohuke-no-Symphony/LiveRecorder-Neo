@@ -35,6 +35,30 @@ public sealed class SessionCoverTests
     }
 
     [Theory]
+    [InlineData(SessionMediaState.None)]
+    [InlineData(SessionMediaState.Purged)]
+    public async Task ArchivePersistsOriginalCoverWithoutMedia(SessionMediaState mediaState)
+    {
+        await using var fixture = await JobTestContext.CreateAsync();
+        var (session, _) = await fixture.SeedSessionAsync();
+        await fixture.Mongo.Collection<BroadcastSession>("sessions").UpdateOneAsync(item => item.Id == session.Id,
+            Builders<BroadcastSession>.Update.Set(item => item.MediaState, mediaState)
+                .Set(item => item.ArchiveState, SessionArchiveState.Available)
+                .Set(item => item.CoverUrl, "https://i0.hdslb.com/archive.png"));
+        using var http = new AudienceArtworkHttpHandler();
+        var frames = new SessionCoverTestFrameExtractor();
+        using var service = CreateService(fixture, http, frames);
+
+        var path = await service.GetArchiveAsync(session.Id);
+
+        Assert.NotNull(path);
+        Assert.Equal(path, await service.GetArchiveAsync(session.Id));
+        Assert.Single(http.Requests);
+        Assert.Empty(frames.Requests);
+        await AssertPersistedAsync(fixture, session, path);
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("https://i0.hdslb.com/unavailable.png")]
     public async Task MissingOriginalFallsBackOnceAcrossConcurrentRequests(string source)
@@ -255,8 +279,8 @@ public sealed class SessionCoverTests
     }
 
     private static SessionCoverService CreateService(JobTestContext fixture, AudienceArtworkHttpHandler http, SessionCoverTestFrameExtractor frames) =>
-        new(fixture.Mongo, new LibraryService(fixture.Mongo, TimeProvider.System), new ArtworkCache(http, fixture.Paths),
-            frames, fixture.Paths, NullLogger<SessionCoverService>.Instance);
+        new(fixture.Mongo, new LibraryService(fixture.Mongo, TimeProvider.System), new SessionArchiveService(fixture.Mongo, TimeProvider.System),
+            new ArtworkCache(http, fixture.Paths), frames, fixture.Paths, NullLogger<SessionCoverService>.Instance);
 
     private static Task<BroadcastSession> ReadSessionAsync(JobTestContext fixture, string id) =>
         fixture.Mongo.Collection<BroadcastSession>("sessions").Find(item => item.Id == id).SingleAsync();

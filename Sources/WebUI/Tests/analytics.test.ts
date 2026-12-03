@@ -362,7 +362,7 @@ describe('指定录播分析导航', () =>
     expect(sessions).toHaveBeenLastCalledWith({ streamerId: 'streamer1', search: undefined, before: undefined, take: 50 })
     expect(wrapper.get('.picker-context').text()).toContain('测试主播')
     const picker = wrapper.getComponent(SessionPickerLibrary)
-    expect(picker.get('v-img-stub[src="/api/live-archives/archived/cover"]').exists()).toBe(true)
+    expect(picker.find('v-img-stub[src="/api/live-archives/archived/cover"]').exists()).toBe(true)
     expect(picker.get('button.session-link[disabled]').text()).toContain('测试直播 missing')
     await picker.get('button.session-link:not([disabled])').trigger('click')
     await flushPromises()
