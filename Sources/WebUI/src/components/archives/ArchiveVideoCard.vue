@@ -1,6 +1,6 @@
 <template>
   <v-card class="archive-video-card" :class="{ 'is-selected': selected }">
-    <button type="button" class="archive-video-button" :aria-pressed="selected"
+    <button type="button" class="archive-video-button" aria-haspopup="dialog" :aria-pressed="selected"
             :aria-labelledby="titleId" :aria-describedby="`${detailsId} ${durationId}`" @click="emit('select', video.bvid, $event.currentTarget as HTMLButtonElement)">
       <span class="archive-video-cover">
         <img v-if="imageSource" :src="imageSource" alt="" width="320" height="180"

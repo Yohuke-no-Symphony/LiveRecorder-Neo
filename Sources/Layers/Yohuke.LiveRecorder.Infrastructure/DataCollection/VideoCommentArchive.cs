@@ -34,10 +34,16 @@ public sealed class VideoCommentArchive(IMongoContext context)
         var writes = new List<WriteModel<VideoCommentVersion>>();
         foreach (var item in items)
         {
+            previous.TryGetValue(item.Rpid, out var prior);
+            var emoticons = item.Emoticons?.OrderBy(emoticon => emoticon.Text, StringComparer.Ordinal).ToArray();
+            if (emoticons is null && prior is not null && prior.Text == item.Text)
+            {
+                emoticons = prior.Emoticons;
+            }
             var comment = new ArchivedVideoComment(job.StreamerId, bvid, job.VideoTitle ?? bvid, item.Rpid,
                 item.RootRpid, item.ParentRpid, item.Uid, item.Name, item.Text, item.PublishedAtUtc, observedAtUtc,
-                item.Likes, item.ReplyCount);
-            if (previous.TryGetValue(item.Rpid, out var prior) && (prior with { ObservedAtUtc = observedAtUtc }) == comment)
+                item.Likes, item.ReplyCount, emoticons);
+            if (prior is not null && SameVersion(prior, comment))
             {
                 continue;
             }
@@ -52,6 +58,10 @@ public sealed class VideoCommentArchive(IMongoContext context)
         }
         await IndexPageAuthorsAsync(job.StreamerId, scope, ct);
     }
+
+    private static bool SameVersion(ArchivedVideoComment prior, ArchivedVideoComment comment) =>
+        (prior with { ObservedAtUtc = comment.ObservedAtUtc, Emoticons = comment.Emoticons }) == comment &&
+        (prior.Emoticons ?? []).SequenceEqual(comment.Emoticons ?? []);
 
     private async Task IndexPageAuthorsAsync(string streamerId, FilterDefinition<VideoCommentVersion> page, CancellationToken ct)
     {

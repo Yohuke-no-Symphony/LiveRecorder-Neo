@@ -45,11 +45,15 @@ public sealed class PlatformArchiveService(IMongoContext context, AudienceMedalS
         return new(before, after, Difference(before.Metrics, after.Metrics));
     }
 
-    /// <summary>按标题筛选已发布的稿件目录，并返回采集状态。</summary>
+    /// <summary>按标题或 BV 号筛选已发布的稿件目录，并返回采集状态。</summary>
     public async Task<PlatformArchiveVideos> VideosAsync(string streamerId, int page, DateTime asOfUtc, CancellationToken ct,
-        bool showCurrentState = true, string? query = null)
+        bool showCurrentState = true, string? query = null, string? bvid = null)
     {
         EnsurePage(page);
+        if (bvid is not null && !IsBvid(bvid))
+        {
+            throw Invalid();
+        }
         await StreamerAsync(streamerId, ct);
         var directory = await collection.ReadPublishedDirectoryAsync(streamerId, ct, asOfUtc);
         var state = showCurrentState ? (await collection.ReadStatusAsync(streamerId, ct)).Kinds
@@ -61,6 +65,10 @@ public sealed class PlatformArchiveService(IMongoContext context, AudienceMedalS
         var videos = context.Collection<PlatformVideo>(PlatformVideo.COLLECTION);
         var filter = Builders<PlatformVideo>.Filter.Eq(item => item.DirectoryJobId, directory.Id) &
                      Builders<PlatformVideo>.Filter.Eq(item => item.StreamerId, streamerId);
+        if (bvid is not null)
+        {
+            filter &= Builders<PlatformVideo>.Filter.Eq(item => item.Bvid, bvid);
+        }
         if (!string.IsNullOrWhiteSpace(query))
         {
             var literal = Regex.Escape(query.Trim()).Replace("\0", "\\x00");
@@ -410,12 +418,14 @@ public sealed class PlatformArchiveService(IMongoContext context, AudienceMedalS
     {
         EnsurePage(page);
         if (kind is not ("followers" or "videos" or "medals" or "guards") || from >= to ||
-            (kind == "videos" ? bvid is not { Length: 12 } || !bvid.StartsWith("BV", StringComparison.Ordinal) ||
-                !bvid.All(char.IsAsciiLetterOrDigit) : bvid is not null))
+            (kind == "videos" ? !IsBvid(bvid) : bvid is not null))
         {
             throw Invalid();
         }
     }
+
+    private static bool IsBvid(string? bvid) => bvid is { Length: 12 } &&
+        bvid.StartsWith("BV", StringComparison.Ordinal) && bvid.All(char.IsAsciiLetterOrDigit);
 
     private static void EnsurePage(int page)
     {

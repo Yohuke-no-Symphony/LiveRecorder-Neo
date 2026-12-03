@@ -1,5 +1,5 @@
 <template>
-  <div class="form-stack video-directory" :style="bvid ? { paddingBottom: `calc(${dockHeight}px + var(--dock-edge) + env(safe-area-inset-bottom))` } : undefined">
+  <div class="form-stack">
     <ContentCard :title="t('archiveData.videos')">
       <template v-if="page?.observedAtUtc" #header-actions>
         <div class="directory-scope text-caption text-medium-emphasis">
@@ -21,7 +21,7 @@
       <p v-if="page?.directoryComplete === false && page.status !== 'Partial'" class="text-body-2 text-medium-emphasis mb-3">{{ archiveStatusLabel('Partial') }}</p>
       <ul v-if="page?.items.length" class="media-grid archive-video-grid" role="list" :aria-label="t('archiveData.videos')">
         <li v-for="video in page.items" :key="video.bvid">
-          <ArchiveVideoCard :video="video" :selected="bvid === video.bvid" @select="selectVideo"/>
+          <ArchiveVideoCard :video="video" :selected="detailOpen && bvid === video.bvid" @select="selectVideo"/>
         </li>
       </ul>
       <p v-else-if="page && !loading && !error" class="text-body-2 text-medium-emphasis">{{ t(titleQuery ? 'archiveData.noMatchingVideos' : 'archiveData.empty') }}</p>
@@ -33,29 +33,35 @@
                :disabled="loading || page.nextPage == null" @click="load(page.nextPage ?? page.page)"/>
       </template>
     </ContentCard>
-    <section v-if="bvid" ref="historyRegion" class="video-detail-dock" tabindex="-1"
-             :aria-label="t('archiveData.videoTrend', { bvid })" @keydown.esc="closeVideo">
-      <CardHeader :title="t('archiveData.kinds.videos')">
-        <template #suffix><span class="text-body-2 text-medium-emphasis">{{ bvid }}</span></template>
-        <template #actions>
-          <v-btn type="button" icon="mdi-close" size="small" variant="text" :aria-label="t('views.common.close')" @click="closeVideo"/>
-        </template>
-      </CardHeader>
-      <v-tabs v-if="canReadComments" v-model="detailTab" density="compact">
-        <v-tab value="metrics">{{ t('archiveData.metric') }}</v-tab>
-        <v-tab value="comments">{{ t('archiveData.comments.tab') }}</v-tab>
-      </v-tabs>
-      <div ref="historyBody" class="video-detail-body">
-        <ArchiveVideoComments v-if="canReadComments && detailTab === 'comments'" :key="'comments:' + streamerId + ':' + bvid" :streamer-id="streamerId" :bvid="bvid"/>
-        <ArchiveSnapshotHistory v-else :key="streamerId + ':' + bvid" :streamer-id="streamerId" kind="videos" :bvid="bvid" embedded/>
-      </div>
-    </section>
-    <p v-else class="text-body-2 text-medium-emphasis">{{ t('archiveData.selectVideo') }}</p>
+    <p class="text-body-2 text-medium-emphasis">{{ t('archiveData.selectVideo') }}</p>
+    <v-dialog :model-value="detailOpen" class="video-detail-dialog" max-width="1440" height="calc(100dvh - 48px)" scrollable
+              :aria-labelledby="videoTitle ? `${titleId} ${bvidId}` : titleId"
+              @update:model-value="!$event && closeVideo()" @after-leave="restoreFocus">
+      <v-card class="video-detail">
+        <CardHeader :title="videoTitle || bvid" :title-id="titleId" class="video-detail-header">
+          <template v-if="videoTitle" #suffix><span :id="bvidId" class="text-body-2 text-medium-emphasis">{{ bvid }}</span></template>
+          <template #actions>
+            <v-tabs v-if="canReadComments" v-model="detailTab" class="video-detail-tabs" density="compact">
+              <v-tab value="metrics">{{ t('archiveData.metric') }}</v-tab>
+              <v-tab value="comments">{{ t('archiveData.comments.tab') }}</v-tab>
+            </v-tabs>
+            <v-btn class="video-detail-close" type="button" icon="mdi-close" size="small" variant="text"
+                   :aria-label="t('views.common.close')" @click="closeVideo"/>
+          </template>
+        </CardHeader>
+        <v-card-text :key="`${bvid}:${detailTab}`" class="video-detail-body">
+          <template v-if="detailOpen">
+            <ArchiveVideoComments v-if="showComments" :key="bvid" :streamer-id="streamerId" :bvid="bvid"/>
+            <ArchiveSnapshotHistory v-else :key="bvid" :streamer-id="streamerId" kind="videos" :bvid="bvid" embedded/>
+          </template>
+        </v-card-text>
+      </v-card>
+    </v-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, useId, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { PERMISSIONS } from '@/models/auth'
 import ArchiveVideoComments from './ArchiveVideoComments.vue'
@@ -75,25 +81,28 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const canReadComments = computed(() => auth.hasPermission(PERMISSIONS.viewArchiveSnapshots) && auth.hasPermission(PERMISSIONS.viewArchiveSnapshotAudience))
 const detailTab = ref<'metrics' | 'comments'>('metrics')
+const showComments = computed(() => canReadComments.value && detailTab.value === 'comments')
 watch(canReadComments, allowed => { if (!allowed) { detailTab.value = 'metrics' } })
+const detailOpen = ref(false)
+const titleId = useId()
+const bvidId = useId()
 const page = shallowRef<ArchiveVideoDirectory>()
 const bvid = ref('')
+const videoTitle = ref('')
 const searchText = ref('')
 const titleQuery = ref('')
-const historyRegion = ref<HTMLElement>()
-const historyBody = ref<HTMLElement>()
 const searchForm = ref<HTMLFormElement>()
-const dockHeight = ref(0)
 let returnFocus: HTMLElement | null = null
 const isBvid = computed(() => /^BV[0-9A-Za-z]{10}$/.test(searchText.value.trim()))
 const requestedPage = ref(1)
 const loading = ref(false)
 const error = ref('')
 let controller: AbortController | undefined
+let titleController: AbortController | undefined
 function submitSearch(): void
 {
   const term = searchText.value.trim()
-  if (isBvid.value) { void selectVideo(term); return }
+  if (isBvid.value) { selectVideo(term); return }
   if (titleQuery.value !== term) { page.value = undefined }
   titleQuery.value = term
   void load(1)
@@ -103,19 +112,31 @@ function updateSearch(value: string | null): void
   searchText.value = value ?? ''
   if (!searchText.value && titleQuery.value) { submitSearch() }
 }
-async function selectVideo(id: string, button?: HTMLButtonElement): Promise<void>
+function selectVideo(id: string, button?: HTMLButtonElement): void
 {
+  titleController?.abort()
   returnFocus = button ?? searchForm.value?.querySelector('input') ?? null
   bvid.value = id
-  await nextTick()
-  if (historyBody.value) { historyBody.value.scrollTop = 0 }
-  historyRegion.value?.focus({ preventScroll: true })
-}
-async function closeVideo(): Promise<void>
-{
-  bvid.value = ''
+  videoTitle.value = page.value?.items.find(video => video.bvid === id)?.title ?? ''
   detailTab.value = 'metrics'
-  await nextTick()
+  detailOpen.value = true
+  if (!videoTitle.value) { void loadVideoTitle(id) }
+}
+async function loadVideoTitle(id: string): Promise<void>
+{
+  titleController = new AbortController()
+  const { signal } = titleController
+  const result = await ArchiveSnapshotsAPI.video(props.streamerId, id, signal).catch(() => undefined)
+  if (!signal.aborted && result) { videoTitle.value = result.title }
+}
+function closeVideo(): void
+{
+  titleController?.abort()
+  detailOpen.value = false
+}
+function restoreFocus(): void
+{
+  if (detailOpen.value) { return }
   const target = returnFocus?.isConnected ? returnFocus : searchForm.value?.querySelector('input')
   target?.focus({ preventScroll: true })
   returnFocus = null
@@ -136,51 +157,65 @@ async function load(number: number): Promise<void>
   catch (cause) { if (!signal.aborted) { error.value = cause instanceof Error ? cause.message : t('components.common.operationFailed') } }
   finally { if (!signal.aborted) { loading.value = false } }
 }
-watch(() => props.streamerId, () => { page.value = undefined; bvid.value = searchText.value = titleQuery.value = ''; void load(1) }, { immediate: true })
-onScopeDispose(() => controller?.abort())
-watch(historyRegion, (panel, _, onCleanup) => {
-  if (!panel) { dockHeight.value = 0; return }
-  const measure = () => { dockHeight.value = panel.offsetHeight }
-  measure()
-  if (typeof ResizeObserver !== 'undefined') {
-    const observer = new ResizeObserver(measure)
-    observer.observe(panel)
-    onCleanup(() => observer.disconnect())
-  }
+watch(() => props.streamerId, () => {
+  closeVideo()
+  page.value = undefined
+  searchText.value = titleQuery.value = ''
+  void load(1)
+}, { immediate: true })
+onScopeDispose(() => {
+  controller?.abort()
+  titleController?.abort()
 })
 </script>
 
 <style scoped>
-.video-directory {
-  --dock-edge: 16px;
+.video-detail-dialog {
+  padding-inline-end: 0;
 }
 
-.video-detail-dock {
-  position: fixed;
-  z-index: 5;
-  left: calc(var(--v-layout-left, 0px) + var(--dock-edge));
-  right: calc(var(--v-layout-right, 0px) + var(--dock-edge));
-  bottom: calc(var(--v-layout-bottom, 0px) + env(safe-area-inset-bottom) + var(--dock-edge));
-  max-width: calc(1600px - 2 * var(--dock-edge));
-  margin-inline: auto;
-  display: flex;
-  flex-direction: column;
-  max-height: min(58dvh, 40rem);
-  border: 1px solid rgba(var(--v-theme-on-surface), .16);
-  border-radius: 16px;
-  background: rgb(var(--v-theme-surface));
-  box-shadow: 0 6px 24px rgba(0, 0, 0, .2);
+.video-detail {
   overflow: hidden;
+}
+
+.video-detail-header {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto 1fr;
+  justify-content: stretch;
+  flex-shrink: 0;
+}
+
+.video-detail-header :deep(.card-header-actions) {
+  display: contents;
+}
+
+.video-detail-tabs {
+  width: max-content;
+  max-width: 100%;
+}
+
+.video-detail-close {
+  grid-column: -2 / -1;
+  justify-self: end;
 }
 
 .video-detail-body {
   min-height: 0;
+  padding: 0;
+  scrollbar-gutter: stable;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
 @media (max-width: 600px) {
-  .video-directory { --dock-edge: 8px; }
+  .video-detail-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .video-detail-tabs {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
 }
 
 .directory-scope {

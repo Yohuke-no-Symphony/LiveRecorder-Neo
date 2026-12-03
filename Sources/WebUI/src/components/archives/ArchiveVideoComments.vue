@@ -13,7 +13,9 @@
             <AnalyticsUserIdentity :user-id="item.uid" :user-name="item.name || item.uid" show-uid/>
             <time class="text-caption text-medium-emphasis" :datetime="item.publishedAtUtc">{{ formatDate(item.publishedAtUtc) }}</time>
           </div>
-          <p class="comment-text">{{ item.text }}</p>
+          <p class="comment-text">
+            <InlineEmoticons :content="item.text" :emoticons="item.emoticons" :resolve-source="commentEmoticonSource"/>
+          </p>
           <div class="comment-meta">
             <span v-if="item.likes != null" class="text-caption text-medium-emphasis">
               <v-icon icon="mdi-thumb-up-outline" size="small" :aria-label="t('archiveData.metrics.likes')" role="img"/>
@@ -46,6 +48,7 @@ import { useI18n } from 'vue-i18n'
 import { ArchiveSnapshotsAPI } from '@/apis/ArchiveSnapshotsAPI'
 import AnalyticsUserIdentity from '@/components/analytics/AnalyticsUserIdentity.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
+import InlineEmoticons from '@/components/events/InlineEmoticons.vue'
 import type { ArchiveVideoCommentPage } from '@/models/archiveSnapshots'
 import { formatDate, formatNumber } from '@/utilities/format'
 
@@ -57,6 +60,19 @@ const requestedPage = ref(1)
 const loading = ref(false)
 const error = ref('')
 let controller: AbortController | undefined
+
+function commentEmoticonSource(value: string): string | undefined
+{
+  try
+  {
+    const url = new URL(value)
+    if (url.protocol === 'https:' && url.hostname.endsWith('.hdslb.com') && !url.port && !url.username && !url.password)
+    {
+      return url.href
+    }
+  }
+  catch { return undefined }
+}
 
 async function load(number: number): Promise<void>
 {

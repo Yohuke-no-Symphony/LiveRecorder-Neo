@@ -19,12 +19,16 @@ const props = defineProps<{
   emoticons?: unknown;
   sessionId?: string;
   sequence?: number;
+  resolveSource?: (url: string) => string | undefined;
   sticker?: boolean
 }>()
-const tokens = computed(() => tokenizeEventEmoticons(props.content, props.emoticons).map(token => ({
-  ...token,
-  source: token.url ? eventEmoticonUrl(props.sessionId, props.sequence, token.emoticonIndex) : undefined
-})))
+const tokens = computed(() => tokenizeEventEmoticons(props.content, props.emoticons).map(token => {
+  if (!token.url) { return { ...token, source: undefined } }
+  const source = props.resolveSource
+    ? props.resolveSource(token.url)
+    : eventEmoticonUrl(props.sessionId, props.sequence, token.emoticonIndex)
+  return { ...token, source }
+}))
 const dimension = (value?: number) => value && Number.isFinite(value) && value > 0 ? Math.min(128, Math.round(value)) : undefined
 </script>
 

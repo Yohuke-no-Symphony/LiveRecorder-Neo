@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { defineComponent, h, watch } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import ArchiveSnapshotHistory from '../src/components/archives/ArchiveSnapshotHistory.vue'
@@ -17,7 +18,7 @@ import { useAuthStore } from '../src/stores/auth'
 import { formatDate } from '../src/utilities/format'
 import { i18n } from '../src/plugins/i18n'
 
-const api = vi.hoisted(() => ({ snapshots: vi.fn(), compare: vi.fn(), audience: vi.fn(), videos: vi.fn(), comments: vi.fn(),
+const api = vi.hoisted(() => ({ snapshots: vi.fn(), compare: vi.fn(), audience: vi.fn(), videos: vi.fn(), video: vi.fn(), comments: vi.fn(),
   collection: vi.fn(), setCollection: vi.fn(), refresh: vi.fn() }))
 const operationsApi = vi.hoisted(() => ({ sources: vi.fn() }))
 vi.mock('../src/apis/ArchiveSnapshotsAPI', () => ({ ArchiveSnapshotsAPI: api }))
@@ -32,8 +33,23 @@ const select = {
   props: ['modelValue', 'items', 'label'], emits: ['update:modelValue'],
   template: '<label>{{ label }}<select :value="modelValue" :aria-label="label" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="item in items" :value="item.value">{{ item.title }}</option></select></label>',
 }
+const dialog = defineComponent({
+  props: { modelValue: Boolean },
+  emits: ['update:modelValue', 'after-leave'],
+  setup(props, { emit, slots }) {
+    watch(() => props.modelValue, (opened, wasOpen) => {
+      if (!opened && wasOpen) { emit('after-leave') }
+    }, { flush: 'post' })
+    return () => props.modelValue ? h('div', {
+      role: 'dialog',
+      onKeydown: (event: KeyboardEvent) => {
+        if (event.key === 'Escape') { emit('update:modelValue', false) }
+      },
+    }, slots.default?.()) : null
+  },
+})
 const stubs = {
-  VCard: container, VCardText: container, VTable: container, VAlert: { template: '<div><slot /><slot name="append" /></div>' },
+  VCard: container, VCardText: container, VDialog: dialog, VTable: container, VAlert: { template: '<div><slot /><slot name="append" /></div>' },
   EChartSurface: true, VProgressLinear: true,
   VMenu: { template: '<div><slot name="activator" :props="{}" /><slot /></div>' }, VList: container,
   VListItem: { props: ['title', 'disabled'], template: '<button :disabled="disabled">{{ title }}</button>' },
@@ -66,6 +82,7 @@ beforeEach(() =>
   api.audience.mockResolvedValue({ items: [], page: 1, pageSize: 20, total: 0 })
   api.collection.mockResolvedValue({ enabled: false, jobs: [] })
   api.videos.mockResolvedValue({ items: [], page: 1, pageSize: 20, total: 0, status: 'Complete' })
+  api.video.mockResolvedValue(undefined)
 })
 afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); i18n.global.locale.value = 'zh-CN' })
 
@@ -125,9 +142,15 @@ describe('主播历史快照', () =>
     const auth = useAuthStore()
     const bvid = 'BV1xx411c7mD'
     const base = { uid: '9000000000000001', name: '评论用户', publishedAtUtc: observations[0]!.observedAtUtc, likes: 0 }
+    const normal = { text: '[打call]', url: 'https://i0.hdslb.com/bfs/emote/call.png' }
+    const exclusive = { text: '[UP_623441612_打call]', url: 'https://i0.hdslb.com/bfs/emote/up-call.png' }
+    const invalid = { text: '[缺图]', url: 'https://outside.example/image.png' }
     api.comments.mockImplementation((_streamer: string, _bvid: string, _page: number, root?: string) => Promise.resolve({
       coverage: 'Complete', archivedCount: 2, archivedReplies: root ? {} : { '100': 1 }, page: 1, pageSize: 30, total: 1,
-      items: [{ ...base, rpid: root ? '101' : '100', text: root ? '楼内发言' : '主楼发言', replyCount: root ? 0 : 1 }],
+      items: root ? [{ ...base, rpid: '101', text: '楼内发言[打call]', replyCount: 0 }] : [{
+        ...base, rpid: '100', text: '主楼发言' + normal.text + normal.text + exclusive.text + invalid.text,
+        replyCount: 1, emoticons: [normal, exclusive, invalid],
+      }],
     }))
     const wrapper = mount(ArchiveVideoSnapshots, { props: { streamerId: 'streamer' }, global: {
       plugins: [i18n], stubs: { ...stubs, VTabs: { name: 'VTabs', emits: ['update:modelValue'], template: '<div><slot/></div>' }, ArchiveSnapshotHistory: true },
@@ -139,12 +162,20 @@ describe('主播历史快照', () =>
     expect(api.comments).not.toHaveBeenCalled()
     wrapper.getComponent({ name: 'VTabs' }).vm.$emit('update:modelValue', 'comments')
     await flushPromises()
+    expect(wrapper.get('.video-detail-header').findAll('a').map(link => link.text())).toEqual(['指标', '评论'])
     expect(wrapper.text()).toContain('已归档 2 条')
     expect(wrapper.text()).toContain('主楼发言')
+    const message = wrapper.get('.comment-text')
+    const images = message.findAll('img')
+    expect(images.map(img => [img.attributes('alt'), img.attributes('src')]))
+      .toEqual([normal, normal, exclusive].map(emoticon => [emoticon.text, emoticon.url]))
+    expect(message.text()).toContain(invalid.text)
+    await images[2]!.trigger('error')
+    expect(message.text()).toContain(exclusive.text)
     await wrapper.get('button[aria-expanded="false"]').trigger('click')
     await flushPromises()
     expect(api.comments).toHaveBeenLastCalledWith('streamer', bvid, 1, '100', expect.any(AbortSignal))
-    expect(wrapper.text()).toContain('楼内发言')
+    expect(wrapper.get('.thread-replies .comment-text').text()).toBe('楼内发言[打call]')
     const signal = api.comments.mock.lastCall![4] as AbortSignal
     auth.user!.permissions = [PERMISSIONS.viewArchiveSnapshots]
     await flushPromises()
@@ -153,14 +184,20 @@ describe('主播历史快照', () =>
     expect(wrapper.findComponent({ name: 'VTabs' }).exists()).toBe(false)
     expect(wrapper.findComponent({ name: 'ArchiveSnapshotHistory' }).exists()).toBe(true)
   })
-  it('视频目录为空时仍可按BV号查看历史指标', async () =>
+  it('按 BV 号打开当前页以外的视频并补齐标题', async () =>
   {
+    const bvid = 'BV1xx411c7mD'
+    api.video.mockResolvedValue({ bvid, title: '当前页以外的视频' })
     const wrapper = mount(ArchiveVideoSnapshots, { props: { streamerId: 'streamer' }, global: { plugins: [i18n], stubs: { ...stubs, ArchiveSnapshotHistory: true } } })
     mounted.push(wrapper)
     await flushPromises()
-    await wrapper.get('input[aria-label="搜索标题或输入 BV 号"]').setValue('BV1xx411c7mD')
+    await wrapper.get('input[aria-label="搜索标题或输入 BV 号"]').setValue(bvid)
     await wrapper.get('form').trigger('submit')
-    expect(wrapper.getComponent({ name: 'ArchiveSnapshotHistory' }).props()).toMatchObject({ bvid: 'BV1xx411c7mD', kind: 'videos', streamerId: 'streamer' })
+    expect(wrapper.getComponent({ name: 'ArchiveSnapshotHistory' }).props()).toMatchObject({ bvid, kind: 'videos', streamerId: 'streamer' })
+    expect(api.video).toHaveBeenCalledWith('streamer', bvid, expect.any(AbortSignal))
+    await flushPromises()
+    expect(wrapper.get('[role="dialog"] h2').text()).toBe('当前页以外的视频')
+    expect(wrapper.get('.video-detail-header').text()).toContain(bvid)
   })
   it('投稿卡片区分零值和缺失，保留翻页并把选择传给趋势', async () =>
   {
@@ -196,23 +233,24 @@ describe('主播历史快照', () =>
     await first!.trigger('click')
     expect(first!.attributes('aria-pressed')).toBe('true')
     expect(wrapper.getComponent({ name: 'ArchiveSnapshotHistory' }).props()).toMatchObject({ bvid: recorded.bvid, kind: 'videos' })
-    expect(document.activeElement).toBe(wrapper.get('section[tabindex="-1"]').element)
+    const detail = wrapper.get('[role="dialog"]')
+    const labels = detail.attributes('aria-labelledby')!.split(' ').map(id => detail.get(`[id="${id}"]`).text())
+    expect(labels).toEqual([recorded.title, recorded.bvid])
+    expect(api.video).not.toHaveBeenCalled()
     await wrapper.get('button[aria-label="关闭"]').trigger('click')
-    expect(wrapper.find('.video-detail-dock').exists()).toBe(false)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
     expect(document.activeElement).toBe(first!.element)
     expect(first!.attributes('aria-pressed')).toBe('false')
-    await first!.trigger('click')
     await second!.trigger('click')
     expect(wrapper.getComponent({ name: 'ArchiveSnapshotHistory' }).props('bvid')).toBe(missing.bvid)
-    await wrapper.get('.video-detail-dock').trigger('keydown', { key: 'Escape' })
-    expect(wrapper.find('.video-detail-dock').exists()).toBe(false)
-    await first!.trigger('click')
+    await wrapper.get('[role="dialog"]').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(second!.element)
     await wrapper.get('button[aria-label="' + i18n.global.t('operationsAnalytics.nextPage') + '"]').trigger('click')
     await flushPromises()
     expect(api.videos).toHaveBeenLastCalledWith('streamer', 2, '', expect.any(AbortSignal))
     expect(wrapper.get('button[aria-pressed]').text()).toContain('下一页的稿件')
     expect(wrapper.get('.archive-video-duration').text()).toBe('00:00')
-    expect(wrapper.getComponent({ name: 'ArchiveSnapshotHistory' }).props('bvid')).toBe(recorded.bvid)
     i18n.global.locale.value = 'en-US'
     await flushPromises()
     expect(wrapper.text()).toContain('Total views 0')

@@ -42,6 +42,7 @@ public sealed class PlatformCommentWorkerTests
         Assert.Null(root.Likes);
         Assert.Equal(11, root.ReplyCount);
         Assert.Equal("一条评论", root.Text);
+        Assert.Null(root.Emoticons);
     }
 
     [Fact]
@@ -63,6 +64,51 @@ public sealed class PlatformCommentWorkerTests
         Assert.Equal(DateTimeKind.Utc, item.PublishedAtUtc.Kind);
         var mismatched = PlatformCollectionParser.Parse(JsonSerializer.SerializeToElement(response), lease with { RootRpid = "100" }, DateTime.UtcNow);
         Assert.Equal("InvalidResponse", mismatched.Error);
+    }
+
+    [Theory]
+    [InlineData(VIDEO_COMMENTS)]
+    [InlineData(VIDEO_REPLIES)]
+    public void KeepsOnlyEmoticonsWithPlatformImagesAndMarkersInTheComment(string kind)
+    {
+        const string MESSAGE = "你好[打call][UP_42_加油][打call][外站][异常端口][凭据][损坏映射]";
+        const string CREATOR_MARKER = "[UP_42_加油]";
+        var root = kind == VIDEO_REPLIES ? ROOT : "0";
+        var emote = new Dictionary<string, object>
+        {
+            ["[打call]"] = new { url = "http://i0.hdslb.com/bfs/emote/wave.png" },
+            [CREATOR_MARKER] = new { url = "//i1.hdslb.com/bfs/emote/creator.png" },
+            ["[未出现]"] = new { url = "https://i0.hdslb.com/bfs/emote/unused.png" },
+            ["[外站]"] = new { url = "https://i0.hdslb.com.example.test/emote.png" },
+            ["[异常端口]"] = new { url = "https://i0.hdslb.com:444/emote.png" },
+            ["[凭据]"] = new { url = "https://user@i0.hdslb.com/emote.png" },
+            ["[损坏映射]"] = "unexpected",
+            ["你好"] = new { url = "https://i0.hdslb.com/emote.png" }
+        };
+        var response = new
+        {
+            code = 0,
+            data = new
+            {
+                cursor = new { is_end = true }, page = new { num = 1, size = 10, count = 2 },
+                replies = new[]
+                {
+                    Row("301", root, root, new { message = MESSAGE, emote }),
+                    Row("302", root, root, new { message = "无表情", emote = new { } })
+                }
+            }
+        };
+
+        var result = PlatformCollectionParser.Parse(JsonSerializer.SerializeToElement(response), Lease(kind), DateTime.UtcNow);
+
+        var page = Assert.IsType<PlatformCommentPage>(result.Comments);
+        Assert.Equal(MESSAGE, page.Items[0].Text);
+        Assert.Equal(new PlatformCommentEmoticon[]
+        {
+            new(CREATOR_MARKER, "https://i1.hdslb.com/bfs/emote/creator.png"),
+            new("[打call]", "https://i0.hdslb.com/bfs/emote/wave.png")
+        }, page.Items[0].Emoticons);
+        Assert.Empty(page.Items[1].Emoticons!);
     }
 
     [Theory]
@@ -140,10 +186,10 @@ public sealed class PlatformCommentWorkerTests
         Assert.Equal(15, result.RetryAfterSeconds);
     }
 
-    private static object Row(string rpid, string root, string parent) => new
+    private static object Row(string rpid, string root, string parent, object? content = null) => new
     {
         rpid, oid = 170001, mid = "9007199254740995", root, parent, ctime = 1730000000, rcount = 11,
-        member = new { mid = "9007199254740995", uname = "观众" }, content = new { message = "一条评论" },
+        member = new { mid = "9007199254740995", uname = "观众" }, content = content ?? new { message = "一条评论" },
         replies = new[] { new { rpid = 301 } }
     };
 

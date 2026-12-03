@@ -55,6 +55,52 @@ public sealed class VideoCommentArchiveHttpTests
     }
 
     [MongoHttpFact]
+    public async Task CommentResamplingEnrichesLegacyDocumentsAndIgnoresEquivalentEmoticonMaps()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        var archive = fixture.App.Services.GetRequiredService<VideoCommentArchive>();
+        var versions = fixture.Context.Collection<VideoCommentVersion>(VideoCommentVersion.COLLECTION);
+        const string STREAMER = "s1";
+        var url = $"/api/archives/streamers/{STREAMER}/videos/{BVID}/comments";
+        var initialObservation = DateTime.UnixEpoch.AddDays(20000);
+        var root = new PlatformCommentItem("11", "121", "根楼作者", "[打call][UP_121_打call][打call]",
+            initialObservation.AddHours(-1), null, null, 0, 0);
+        var page = new PlatformCommentPage("17", null, 1, 20, false, [root]);
+        var publicEmoticon = new PlatformCommentEmoticon("[打call]", "https://i0.hdslb.com/bfs/emote/public.png");
+        var creatorEmoticon = new PlatformCommentEmoticon("[UP_121_打call]", "https://i1.hdslb.com/bfs/emote/creator.png");
+
+        await archive.WritePageAsync(Job(STREAMER, false), page, initialObservation, default);
+        await versions.UpdateOneAsync(row => row.Comment.Rpid == root.Rpid,
+            Builders<VideoCommentVersion>.Update.Unset(row => row.Comment.Emoticons));
+        var legacy = Assert.Single((await fixture.Admin.Client.GetFromJsonAsync<ArchiveVideoCommentPage>(url))!.Items);
+        Assert.Equal(root.Text, legacy.Text);
+        Assert.Null(legacy.Emoticons);
+
+        var enriched = root with { Emoticons = [publicEmoticon, creatorEmoticon] };
+        var enrichedJob = Job(STREAMER, false);
+        await archive.WritePageAsync(enrichedJob, page with { Items = [enriched] }, initialObservation.AddMinutes(1), default);
+        await archive.WritePageAsync(enrichedJob, page with { Items = [enriched] }, initialObservation.AddMinutes(1), default);
+        var reordered = enriched with { Emoticons = [creatorEmoticon with { }, publicEmoticon with { }] };
+        await archive.WritePageAsync(Job(STREAMER, false), page with { Items = [reordered] }, initialObservation.AddMinutes(2), default);
+        Assert.Equal(2, await versions.CountDocumentsAsync(row => row.Comment.Rpid == root.Rpid));
+
+        var updatedByOldWorker = root with { Likes = 2 };
+        await archive.WritePageAsync(Job(STREAMER, false), page with { Items = [updatedByOldWorker] }, initialObservation.AddMinutes(3), default);
+        var updated = Assert.Single((await fixture.Admin.Client.GetFromJsonAsync<ArchiveVideoCommentPage>(url))!.Items);
+        Assert.Equal(2, updated.Likes);
+        Assert.Equal(root.Text, updated.Text);
+        Assert.Equal(new[] { creatorEmoticon, publicEmoticon }, updated.Emoticons);
+
+        await archive.WritePageAsync(Job(STREAMER, false), page with { Items = [updatedByOldWorker with { Emoticons = [] }] },
+            initialObservation.AddMinutes(4), default);
+        var cleared = Assert.Single((await fixture.Admin.Client.GetFromJsonAsync<ArchiveVideoCommentPage>(url))!.Items);
+        Assert.Empty(cleared.Emoticons!);
+        Assert.Equal(4, await versions.CountDocumentsAsync(row => row.Comment.Rpid == root.Rpid));
+    }
+
+    [MongoHttpFact]
     public async Task CoverageSeparatesZeroPartialAndUnavailableAndRevocationProtectsDirectLinks()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();

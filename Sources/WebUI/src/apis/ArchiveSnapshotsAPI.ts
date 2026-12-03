@@ -20,6 +20,8 @@ export const ArchiveSnapshotsAPI = {
     request<ArchiveSnapshotComparison>(streamerPath(id) + '/snapshots/compare' + query({ kind, beforeId, afterId, bvid }), { signal }),
   videos: (id: string, page: number, titleQuery: string, signal?: AbortSignal) =>
     request<ArchiveVideoDirectory>(streamerPath(id) + '/videos' + query({ page, query: titleQuery }), { signal }),
+  video: async (id: string, bvid: string, signal?: AbortSignal) =>
+    (await request<ArchiveVideoDirectory>(streamerPath(id) + '/videos' + query({ bvid }), { signal })).items[0],
   comments: (id: string, bvid: string, page: number, rootRpid?: string, signal?: AbortSignal) =>
     request<ArchiveVideoCommentPage>(streamerPath(id) + '/videos/' + encodeURIComponent(bvid) + '/comments'
       + query({ page, rootRpid }), { signal }),

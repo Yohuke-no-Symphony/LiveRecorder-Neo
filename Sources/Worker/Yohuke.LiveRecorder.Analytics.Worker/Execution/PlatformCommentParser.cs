@@ -11,6 +11,7 @@ internal static class PlatformCommentParser
     private const string OFFSET_PREFIX = "offset:";
     private const string NEXT_PREFIX = "next:";
     private const int MAX_CURSOR_LENGTH = 2048;
+    private const int MAX_EMOTICON_JSON_BYTES = 16 * 1024;
 
     internal static bool ValidAssignment(PlatformCollectionAssignment lease)
     {
@@ -110,8 +111,8 @@ internal static class PlatformCommentParser
             var member = Object(row, "member");
             var uid = Id(row, "mid");
             var name = member is { } author ? Text(author, "uname") ?? "" : "";
-            var content = Object(row, "content");
-            var text = content is { } body ? Text(body, "message") : null;
+            var content = Object(row, "content") ?? default;
+            var text = Text(content, "message");
             var root = Id(row, "root");
             var parent = Id(row, "parent");
             if (rpid is null || uid is null || Id(row, "oid") != lease.Aid || name.Length > 128 ||
@@ -127,7 +128,7 @@ internal static class PlatformCommentParser
                 return new("Failed", lease.Kind, observed, Error: "CommentTooLong");
             }
             items.TryAdd(rpid, new(rpid, uid, name, text, DateTimeOffset.FromUnixTimeSeconds(timestamp).UtcDateTime,
-                root, parent, Count(row, "like"), Count(row, "rcount") ?? Count(row, "count")));
+                root, parent, Count(row, "like"), Count(row, "rcount") ?? Count(row, "count"), ParseEmoticons(content, text)));
         }
         if (items.Count > lease.PageSize + (lease.Kind == VIDEO_COMMENTS && lease.Page == 1 ? MAX_PINNED_COMMENTS : 0))
         {
@@ -145,6 +146,36 @@ internal static class PlatformCommentParser
             reportInvalid?.Invoke(field);
             return new("Failed", lease.Kind, observed, Error: "InvalidResponse");
         }
+    }
+
+    private static PlatformCommentEmoticon[]? ParseEmoticons(JsonElement content, string message)
+    {
+        if (Object(content, "emote") is not { } emote)
+        {
+            return null;
+        }
+        var images = new SortedDictionary<string, PlatformCommentEmoticon>(StringComparer.Ordinal);
+        foreach (var property in emote.EnumerateObject())
+        {
+            var marker = property.Name;
+            if (PlatformCommentEmoticon.IsMarker(marker) && message.Contains(marker, StringComparison.Ordinal) &&
+                PlatformCommentEmoticon.NormalizeUrl(Text(property.Value, "url")) is { } url)
+            {
+                images.TryAdd(marker, new(marker, url));
+            }
+        }
+        var result = new List<PlatformCommentEmoticon>();
+        var remainingBytes = MAX_EMOTICON_JSON_BYTES;
+        foreach (var image in images.Values.Take(PlatformCommentEmoticon.MAX_COUNT))
+        {
+            remainingBytes -= JsonSerializer.SerializeToUtf8Bytes(image).Length + 1;
+            if (remainingBytes < 0)
+            {
+                break;
+            }
+            result.Add(image);
+        }
+        return result.ToArray();
     }
 
     private static IEnumerable<JsonElement> Rows(JsonElement data, JsonElement replies, bool includePinned)

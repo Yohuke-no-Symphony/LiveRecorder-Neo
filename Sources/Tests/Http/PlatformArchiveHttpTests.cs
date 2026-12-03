@@ -129,6 +129,9 @@ public sealed class PlatformArchiveHttpTests
         Assert.Equal(1, byTitle!.Total);
         Assert.Null(byTitle.NextPage);
         Assert.Equal(last, Assert.Single(byTitle.Items));
+        var byBvid = await fixture.Admin.Client.GetFromJsonAsync<PlatformArchiveVideos>(path + "?bvid=" + last.Bvid);
+        Assert.Equal(1, byBvid!.Total);
+        Assert.Equal(last, Assert.Single(byBvid.Items));
         var empty = await fixture.Admin.Client.GetFromJsonAsync<PlatformArchiveVideos>(path + "?query=.%2A");
         Assert.Equal(0, empty!.Total);
         Assert.Empty(empty.Items);

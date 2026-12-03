@@ -81,6 +81,7 @@ export interface ArchivedVideoComment
   observedAtUtc: string
   likes: number | null
   replyCount: number | null
+  emoticons?: { text: string; url: string }[] | null
 }
 
 export interface ArchiveVideoCommentPage extends ArchivePage<ArchivedVideoComment>

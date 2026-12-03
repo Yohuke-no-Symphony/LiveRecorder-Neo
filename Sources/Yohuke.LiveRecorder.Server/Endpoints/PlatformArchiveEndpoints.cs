@@ -42,8 +42,9 @@ public static class PlatformArchiveEndpoints
             VideoCommentArchive comments, TimeProvider clock, CancellationToken ct) =>
             Results.Ok(await comments.ThreadAsync(streamerId, bvid, rootRpid, page ?? 1, clock.GetUtcNow().UtcDateTime, ct)))
             .RequireAuthorization(UserPermissionNames.VIEW_ARCHIVE_SNAPSHOT_AUDIENCE);
-        snapshots.MapGet("/videos", async (string streamerId, int? page, string? query, PlatformArchiveService archives, TimeProvider clock, CancellationToken ct) =>
-            Results.Ok(await archives.VideosAsync(streamerId, page ?? 1, clock.GetUtcNow().UtcDateTime, ct, query: query)));
+        snapshots.MapGet("/videos", async (string streamerId, int? page, string? query, string? bvid,
+            PlatformArchiveService archives, TimeProvider clock, CancellationToken ct) =>
+            Results.Ok(await archives.VideosAsync(streamerId, page ?? 1, clock.GetUtcNow().UtcDateTime, ct, query: query, bvid: bvid)));
 
         var management = api.MapGroup("/collection").RequireAuthorization(UserPermissionNames.MANAGE_ARCHIVE_COLLECTION);
         management.MapGet("", ReadAsync);

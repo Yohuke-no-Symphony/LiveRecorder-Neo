@@ -11,7 +11,7 @@
       <v-progress-linear v-if="loading" class="mt-3" indeterminate :aria-label="title"/>
       <template v-if="page?.items.length">
         <EChartSurface v-if="metric && chartData.length" :option="chart" :label="title + ' · ' + archiveMetricLabel(metric)" :height="240"/>
-        <AnalyticsTable :label="title" density="compact" max-height="25rem">
+        <AnalyticsTable :label="title" density="compact" :max-height="embedded ? undefined : '25rem'">
           <thead><tr><th scope="col">{{ t('archiveData.observed') }}</th><th scope="col">{{ t('archiveData.status') }}</th>
             <th v-for="key in metricKeys" :key="key" scope="col" class="text-end">{{ archiveMetricLabel(key) }}</th>
             <th scope="col" class="text-end">{{ t('archiveData.coverage') }}</th>

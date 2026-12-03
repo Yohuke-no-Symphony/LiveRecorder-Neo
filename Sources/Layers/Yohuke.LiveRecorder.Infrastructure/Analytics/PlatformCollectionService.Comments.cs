@@ -163,6 +163,23 @@ public sealed partial class PlatformCollectionService
                 item.Rpid != item.ParentRpid && item.Rpid != item.RootRpid) &&
             item.Name is { Length: <= 128 } && item.Text is { Length: <= 4096 } &&
             item.PublishedAtUtc.Kind == DateTimeKind.Utc && item.PublishedAtUtc >= DateTime.UnixEpoch &&
-            item.Likes is not < 0 && item.ReplyCount is not < 0);
+            item.Likes is not < 0 && item.ReplyCount is not < 0 && ValidCommentEmoticons(item));
+    }
+
+    private static bool ValidCommentEmoticons(PlatformCommentItem item)
+    {
+        if (item.Emoticons is not { } emoticons)
+        {
+            return true;
+        }
+        if (emoticons.Length > PlatformCommentEmoticon.MAX_COUNT)
+        {
+            return false;
+        }
+        var markers = new HashSet<string>(StringComparer.Ordinal);
+        return emoticons.All(emoticon => emoticon is { Url: { Length: > 0 } } &&
+            PlatformCommentEmoticon.IsMarker(emoticon.Text) && markers.Add(emoticon.Text) &&
+            item.Text.Contains(emoticon.Text, StringComparison.Ordinal) &&
+            PlatformCommentEmoticon.NormalizeUrl(emoticon.Url) == emoticon.Url);
     }
 }
