@@ -23,18 +23,23 @@ public static class CollectionManagementEndpoints
             invocation.HttpContext.Response.Headers.CacheControl = "private, no-store";
             return next(invocation);
         });
-        api.MapGet("/targets", async (IMongoContext context, CancellationToken ct) =>
+        api.MapGet("/targets", async (IMongoContext context, ISettingsStore store, CancellationToken ct) =>
         {
             var streamers = await context.Collection<Streamer>("streamers")
                 .Find(Builders<Streamer>.Filter.Ne(target => target.IsMonitored, false) |
                       Builders<Streamer>.Filter.Eq(target => target.DataCollectionEnabled, true))
                 .SortBy(target => target.Name).ToListAsync(ct);
-            return Results.Ok(streamers.Select(CollectionTargetResponse.From));
+            var defaultLiveData = (await store.GetAsync(ct)).RecordDanmu;
+            return Results.Ok(streamers.Select(target => CollectionTargetResponse.From(target, defaultLiveData)));
         });
+        api.MapPatch("/targets/{id}/capture", CollectionTargetCapture.UpdateAsync);
         api.MapGet("/settings", async (ISettingsStore store, CancellationToken ct) =>
             Results.Ok((await store.GetAsync(ct)).EffectiveDataCollection()));
         api.MapGet("/schedule-context", async (ISettingsStore store, CancellationToken ct) =>
-            Results.Ok(new { (await store.GetAsync(ct)).TimeZone }));
+        {
+            var settings = await store.GetAsync(ct);
+            return Results.Ok(new { settings.TimeZone, DefaultLiveDataEnabled = settings.RecordDanmu });
+        });
         api.MapPost("/refresh", async (string? kind, PlatformCollectionService service, ClaimsPrincipal user, CancellationToken ct) =>
             Results.Ok(await service.RefreshAllAsync(ct,
                 TaskProvenance.User(user.FindFirstValue(ClaimTypes.NameIdentifier)!, user.Identity?.Name ?? ""), kind)));

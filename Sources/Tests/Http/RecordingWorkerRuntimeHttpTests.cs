@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -11,6 +12,7 @@ using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Playback;
 using Yohuke.LiveRecorder.Infrastructure.Recording;
 using Yohuke.LiveRecorder.Media;
+using Yohuke.LiveRecorder.Recording.Contracts;
 using Yohuke.LiveRecorder.Recording.Worker;
 using Yohuke.LiveRecorder.Transcoding.Contracts;
 using Yohuke.LiveRecorder.Transcoding.Worker.Configuration;
@@ -23,6 +25,9 @@ public sealed class RecordingWorkerRuntimeHttpTests
     /// <summary>The node keeps an open broadcast local, then uploads playable media, index and events after capture ends.</summary>
     [MongoHttpFact]
     public Task RecordingUploadsOnlyAfterCaptureStops() => RunAsync(tls: false);
+
+    [MongoHttpFact]
+    public Task LiveSwitchKeepsOneBroadcastAndPreservesEventsBetweenVideoSegments() => RunAsync(tls: false, switchVideo: true);
 
     /// <summary>The same recording flow supports pinned TLS control and HTTPS transfers.</summary>
     [MongoHttpFact]
@@ -136,7 +141,8 @@ public sealed class RecordingWorkerRuntimeHttpTests
         }
     }
 
-    private static async Task RunAsync(bool tls, bool restartWorker = false, int roomCount = 1, bool localOverride = false)
+    private static async Task RunAsync(bool tls, bool restartWorker = false, int roomCount = 1, bool localOverride = false,
+        bool switchVideo = false)
     {
         using var certificate = new TranscodingTestCertificate();
         var arguments = new[]
@@ -153,6 +159,10 @@ public sealed class RecordingWorkerRuntimeHttpTests
         await fixture.App.Services.GetServices<IHostedService>().OfType<RecordingSupervisor>().Single().StopAsync(CancellationToken.None);
         var globalSettings = (await fixture.Admin.Client.GetFromJsonAsync<JsonObject>("/api/settings"))!;
         globalSettings["minimumFreeBytes"] = 0;
+        if (switchVideo)
+        {
+            globalSettings["monitorIntervalSeconds"] = 5;
+        }
         using (var saved = await fixture.Admin.SendAsync(HttpMethod.Put, "/api/settings", globalSettings))
         {
             Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
@@ -198,10 +208,10 @@ public sealed class RecordingWorkerRuntimeHttpTests
                 Configuration = configuration with { UploadBytesPerSecond = 1024 * 1024 }
             }, CancellationToken.None);
         }
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(switchVideo ? 150 : 90));
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
         var logs = new ConcurrentQueue<string>();
-        var captureSource = new RecordingRuntimeTestSource();
+        var captureSource = new RecordingRuntimeTestSource(includePaidEvents: switchVideo);
         Task StartWorker() => new RecordingWorkerRuntime(options, settings, logs.Enqueue, () => captureSource,
             _ => new FlvMediaRecorder(sourceClient, Options.Create(new MediaToolOptions()), new RecordingRuntimeTestSettings())).RunAsync(lifetime.Token);
         var running = StartWorker();
@@ -260,15 +270,53 @@ public sealed class RecordingWorkerRuntimeHttpTests
                 await AssertCaptureQueuedAsync(fixture, resumed, configuration.TempDirectory, id, timeout.Token);
             }
 
+            if (switchVideo)
+            {
+                var endpoint = $"/api/collection/targets/{target.Id}/capture";
+                var snapshots = fixture.Context.Collection<RecordingSessionTaskSnapshot>("recordingSessionTasks");
+                using var pauseVideo = await fixture.Admin.SendAsync(HttpMethod.Patch, endpoint, new { videoEnabled = false });
+                pauseVideo.EnsureSuccessStatusCode();
+                await WaitUntilAsync(() => snapshots.Find(row => row.TargetId == target.Id && !row.Descriptor.IsClosed &&
+                    row.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly && row.CapturedDurationMs > 1500).AnyAsync(timeout.Token), running, logs, timeout.Token);
+                using var resumeVideo = await fixture.Admin.SendAsync(HttpMethod.Patch, endpoint, new { videoEnabled = true });
+                resumeVideo.EnsureSuccessStatusCode();
+                await WaitUntilAsync(() => snapshots.Find(row => row.TargetId == target.Id && row.Id != captured.Id && !row.Descriptor.IsClosed &&
+                    row.Descriptor.CaptureMode == RecordingCaptureMode.Video && row.CapturedDurationMs > 1500).AnyAsync(timeout.Token), running, logs, timeout.Token);
+            }
             await StopTargetAsync(fixture, target);
             var archived = await WaitForArchiveAsync(fixture, captured, configuration.TempDirectory, id,
                 running, logs, timeout.Token);
-            Assert.Null(archived.EndedAtUtc);
-            Assert.Equal("Waiting", archived.State);
+            Assert.NotNull(archived.EndedAtUtc);
+            Assert.Equal("Completed", archived.State);
             var segments = await fixture.Context.Collection<RecordingSegment>("segments")
                 .Find(value => value.SessionId == archived.Id).SortBy(value => value.StartOffsetMs).ToListAsync(timeout.Token);
             Assert.NotEmpty(segments);
             Assert.All(segments, value => Assert.True(value.IsClosed));
+            if (switchVideo)
+            {
+                Assert.Single(await fixture.Context.Collection<BroadcastSession>("sessions").Find(row => row.StreamerId == target.Id).ToListAsync());
+                Assert.True(segments.Count >= 2);
+                Assert.Equal(3, archived.EventSources.Count);
+                var eventIds = new HashSet<string>();
+                foreach (var source in archived.EventSources)
+                {
+                    Assert.Equal(0, source.StartOffsetMs);
+                    var path = Path.Combine(fixture.StoragePath, source.DirectoryPath, "弹幕", "事件.jsonl");
+                    var kinds = new HashSet<string>();
+                    foreach (var line in await File.ReadAllLinesAsync(path, timeout.Token))
+                    {
+                        var item = JsonSerializer.Deserialize<RecordedEventEnvelope>(line, JsonSerializerOptions.Web)!;
+                        if (item.EventId.StartsWith("recording-http-", StringComparison.Ordinal))
+                        {
+                            Assert.True(eventIds.Add(item.EventId));
+                            kinds.Add(item.Kind);
+                            Assert.InRange(Math.Abs(item.OffsetMs - (item.ReceivedAtUtc - archived.StartedAtUtc).TotalMilliseconds), 0, 1);
+                        }
+                    }
+                    Assert.Equal(new[] { "Danmu", "Guard", "SuperChat" }, kinds.Order().ToArray());
+                }
+                Assert.Equal(1, captureSource.Subscriptions);
+            }
             if (restartWorker)
             {
                 Assert.True(segments.Count >= 2);

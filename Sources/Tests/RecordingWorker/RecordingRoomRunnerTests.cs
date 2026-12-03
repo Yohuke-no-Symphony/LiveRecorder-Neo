@@ -10,9 +10,9 @@ namespace Yohuke.LiveRecorder.Recording.Worker.Tests;
 /// <summary>Verifies persistent capture lifetime independently of the coordinator transport.</summary>
 public sealed class RecordingRoomRunnerTests
 {
-    /// <summary>Captures events without resolving video and retains the mode through an assignment revision.</summary>
+    /// <summary>Switches a data capture to video without replacing its logical identity or reconnecting events.</summary>
     [Fact]
-    public async Task DataOnlyCapturePinsItsModeUntilTheBroadcastEnds()
+    public async Task DataOnlyCaptureSwitchesItsPhysicalModeWithinTheSameBroadcast()
     {
         using var fixture = new RecordingWorkerFixture();
         using var spool = fixture.Spool();
@@ -34,20 +34,19 @@ public sealed class RecordingRoomRunnerTests
             await source.EmitAsync("LIVE", clock.GetUtcNow().UtcDateTime);
             await WaitAsync(() => spool.Sessions().Single().State.Events?.ThroughSequence == 1);
             var sessionId = Assert.Single(spool.Sessions()).State.Descriptor.SessionId;
-            runner.Update(assignment with { CaptureMode = RecordingCaptureMode.Video, ConfigurationRevision = 2 });
-            await source.EventsStopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var queries = source.Queries;
-            clock.Advance(TimeSpan.FromMinutes(2));
-            await WaitAsync(() => source.Queries > queries);
+            clock.Advance(TimeSpan.FromSeconds(10));
+            runner.Update(assignment with { CaptureMode = RecordingCaptureMode.Video, RecordDanmu = true, ConfigurationRevision = 2 });
+            await recorder.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await WaitAsync(() => spool.Sessions().Count == 2 && spool.Sessions().Any(row => row.State.Descriptor.IsClosed));
 
-            var active = Assert.Single(spool.Sessions());
-            Assert.Equal(sessionId, active.State.Descriptor.SessionId);
-            Assert.Equal(RecordingCaptureMode.DataOnly, active.State.Descriptor.CaptureMode);
+            var active = Assert.Single(spool.Sessions(), row => !row.State.Descriptor.IsClosed);
+            Assert.Equal(sessionId, active.State.Descriptor.LogicalSessionId);
+            Assert.Equal(RecordingCaptureMode.Video, active.State.Descriptor.CaptureMode);
             Assert.True(active.State.Descriptor.HasDanmu);
             Assert.False(active.State.Descriptor.IsClosed);
-            Assert.Empty(spool.Commits(active.DirectoryPath));
-            Assert.Equal(0, source.StreamResolutions);
-            Assert.False(recorder.Started.Task.IsCompleted);
+            Assert.Equal(1, source.Subscriptions);
+            Assert.False(source.EventsStopped.Task.IsCompleted);
+            Assert.True(source.StreamResolutions > 0);
         }
         finally
         {
@@ -131,7 +130,8 @@ public sealed class RecordingRoomRunnerTests
         await source.EventsStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var sessionId = Assert.Single(spool.Sessions()).State.Descriptor.SessionId;
 
-        runner.Update(fixture.Assignment with { ConfigurationRevision = 2, RecordDanmu = false });
+        runner.Update(fixture.Assignment with { ConfigurationRevision = 2, RecordDanmu = false,
+            Accounts = [new() { AccountId = "rotated", Uid = 7, Cookie = "SESSDATA=rotated" }] });
         await recorder.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await source.EventsStopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
 

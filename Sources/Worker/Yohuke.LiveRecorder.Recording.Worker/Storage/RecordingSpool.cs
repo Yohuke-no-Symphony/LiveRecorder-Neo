@@ -203,7 +203,8 @@ internal sealed class RecordingSpool : IDisposable
                     + Math.Min(session.State.Events?.IndexCommittedBytes ?? 0, receipt.Events?.IndexCommittedBytes ?? 0));
                 var draft = Path.GetFileName(Path.GetDirectoryName(session.DirectoryPath)) == "drafts";
                 var descriptor = session.State.Descriptor;
-                var capturedDuration = descriptor.CaptureMode == RecordingCaptureMode.DataOnly
+                var capturedDuration = descriptor.CaptureMode == RecordingCaptureMode.DataOnly ||
+                    descriptor.Lifecycle?.SupportsIndependentCapture == true && descriptor.HasDanmu
                     ? Math.Max(0, ((descriptor.EndedAtUtc ?? session.State.LastCapturedAtUtc ?? descriptor.StartedAtUtc)
                         - descriptor.StartedAtUtc).TotalMilliseconds)
                     : commits.Sum(value => value.DurationMs);

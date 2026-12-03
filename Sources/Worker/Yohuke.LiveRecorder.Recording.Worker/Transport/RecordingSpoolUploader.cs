@@ -207,7 +207,8 @@ internal sealed class RecordingSpoolUploader(RecordingSpool spool, RecordingFile
             return;
         }
         var commits = spool.Commits(session.DirectoryPath);
-        if (session.State.Descriptor.CaptureMode == RecordingCaptureMode.Video && !commits.Any(commit => commit.DurationMs > 0))
+        if (session.State.Descriptor.CaptureMode == RecordingCaptureMode.Video &&
+            session.State.Descriptor.Lifecycle?.SupportsIndependentCapture != true && !commits.Any(commit => commit.DurationMs > 0))
         {
             if (session.State.Descriptor.IsClosed)
             {

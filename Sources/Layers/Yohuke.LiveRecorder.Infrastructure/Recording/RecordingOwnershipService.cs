@@ -1,6 +1,7 @@
 using System.Globalization;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Application;
+using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Infrastructure.Configuration;
 using Yohuke.LiveRecorder.Infrastructure.Jobs;
@@ -25,18 +26,46 @@ public sealed class RecordingOwnershipService(IMongoContext context, IAppPaths p
     public async Task<RecordingOwnership?> GetAsync(long roomId, CancellationToken cancellationToken = default) =>
         await Rooms.Find(value => value.Id == RoomKey(roomId)).FirstOrDefaultAsync(cancellationToken);
 
+    /// <summary>在读取目标和计算双开关组合前锁住房间，与录制归属和模式写入共用同一把锁。</summary>
+    public Task<FileStream> LockTargetAsync(long roomId, CancellationToken ct) =>
+        MediaJobExecutionLock.AcquireAsync(paths, RoomKey(roomId), ct);
+
+    /// <summary>校验已持有目标锁时的新采集组合，防止旧节点接受无法应用的本场切换。</summary>
+    public async Task RequireLiveCaptureChangeUnderLockAsync(Streamer target, bool video, bool liveData,
+        bool defaultLiveData, CancellationToken ct)
+    {
+        var owner = await GetAsync(target.RoomId, ct);
+        if (owner is not { OwnerKind: "Worker", State: not "Released" } || !video && !liveData)
+        {
+            return;
+        }
+        var worker = await context.Collection<TranscodeWorker>("transcodeWorkers")
+            .Find(row => row.Id == owner.OwnerId && row.Kind == "Recording").FirstOrDefaultAsync(ct);
+        var version = worker?.Capabilities.RecordingVersion ?? 0;
+        if (!video && liveData && version < RecordingAssignment.DATA_ONLY_WORKER_VERSION)
+        {
+            throw new InfrastructureException(MessageCode.RECORDING_CAPTURE_CHANGE_REQUIRES_UPGRADE, 409);
+        }
+        var (currentVideo, currentData) = target.GetLiveCapture(defaultLiveData);
+        var active = currentVideo || currentData;
+        if (active && (currentVideo != video || currentData != liveData) && version < RecordingAssignment.LIVE_CAPTURE_SWITCH_VERSION)
+        {
+            throw new InfrastructureException(MessageCode.RECORDING_CAPTURE_CHANGE_REQUIRES_UPGRADE, 409);
+        }
+    }
+
     /// <summary>Prevents an incompatible remote reservation from racing a room mode change.</summary>
     public async Task<FileStream> LockCaptureModeChangeAsync(Streamer target, RecordingCaptureMode captureMode,
         CancellationToken cancellationToken)
     {
-        var roomLock = await MediaJobExecutionLock.AcquireAsync(paths, RoomKey(target.RoomId), cancellationToken);
+        var roomLock = await LockTargetAsync(target.RoomId, cancellationToken);
         try
         {
             var current = await GetAsync(target.RoomId, cancellationToken);
             if (captureMode == RecordingCaptureMode.DataOnly && current is { OwnerKind: "Worker", State: not "Released" }
                 && !await SupportsDataOnlyAsync(current.OwnerId, cancellationToken))
             {
-                throw new InfrastructureException("请升级持有此直播间的录像节点，或等待该节点完成停止并释放直播间后，再启用仅数据模式。", 409);
+                throw new InfrastructureException(MessageCode.RECORDING_CAPTURE_CHANGE_REQUIRES_UPGRADE, 409);
             }
             return roomLock;
         }
@@ -118,8 +147,10 @@ public sealed class RecordingOwnershipService(IMongoContext context, IAppPaths p
     public async Task<TranscodeWorker?> FindReadyWorkerAsync(CancellationToken cancellationToken, Streamer? target = null)
     {
         var recent = DateTime.UtcNow.AddSeconds(-15);
-        var version = target is not null && await RequiresDataOnlyAsync(target, cancellationToken)
-            ? RecordingAssignment.DATA_ONLY_WORKER_VERSION : 2;
+        var version = target is not null && await RequiresLiveCaptureSwitchAsync(target, cancellationToken)
+            ? RecordingAssignment.LIVE_CAPTURE_SWITCH_VERSION
+            : target is not null && await RequiresDataOnlyAsync(target, cancellationToken)
+                ? RecordingAssignment.DATA_ONLY_WORKER_VERSION : 2;
         var workers = await context.Collection<TranscodeWorker>("transcodeWorkers").Find(value => value.Kind == "Recording"
             && value.Enabled && value.LastSeenAtUtc > recent && value.Capabilities.RecordingVersion >= version
             && value.ConfigurationError == null).ToListAsync(cancellationToken);
@@ -205,6 +236,11 @@ public sealed class RecordingOwnershipService(IMongoContext context, IAppPaths p
             {
                 return null;
             }
+            if (await RequiresLiveCaptureSwitchAsync(persisted, cancellationToken) &&
+                !await SupportsLiveCaptureSwitchAsync(ownerId, cancellationToken))
+            {
+                return null;
+            }
         }
         var token = TranscodeWorkerService.NewSecret();
         var assignment = new RecordingAssignmentRecord
@@ -249,6 +285,14 @@ public sealed class RecordingOwnershipService(IMongoContext context, IAppPaths p
         context.Collection<TranscodeWorker>("transcodeWorkers")
             .Find(value => value.Id == workerId && value.Capabilities.RecordingVersion >= RecordingAssignment.DATA_ONLY_WORKER_VERSION)
             .AnyAsync(cancellationToken);
+
+    private Task<bool> RequiresLiveCaptureSwitchAsync(Streamer target, CancellationToken ct) =>
+        context.Collection<BroadcastSession>("sessions").Find(row => row.StreamerId == target.Id && row.EndedAtUtc == null
+            && !row.IsHidden && !row.IsTrashed && row.ProjectionReady && row.Lifecycle != null && row.Lifecycle.SupportsIndependentCapture).AnyAsync(ct);
+
+    private Task<bool> SupportsLiveCaptureSwitchAsync(string workerId, CancellationToken ct) =>
+        context.Collection<TranscodeWorker>("transcodeWorkers").Find(row => row.Id == workerId &&
+            row.Capabilities.RecordingVersion >= RecordingAssignment.LIVE_CAPTURE_SWITCH_VERSION).AnyAsync(ct);
     private static bool IsReady(TranscodeWorker worker) => worker.AppliedConfigurationRevision == worker.ConfigurationRevision
         && !string.IsNullOrWhiteSpace(worker.Configuration.TempDirectory)
         && worker.Telemetry.FreeBytes >= worker.Configuration.MinimumFreeBytes

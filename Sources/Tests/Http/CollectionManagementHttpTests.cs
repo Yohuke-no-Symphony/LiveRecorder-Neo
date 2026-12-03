@@ -111,8 +111,10 @@ public sealed class CollectionManagementHttpTests
         var manager = await ManagerAsync(fixture);
         var store = fixture.App.Services.GetRequiredService<ISettingsStore>();
         var before = await store.GetAsync();
-        var scheduleContext = await manager.Client.GetFromJsonAsync<JsonObject>("/api/collection/schedule-context");
-        Assert.Equal(before.TimeZone, Assert.Single(scheduleContext!).Value!.GetValue<string>());
+        var scheduleContext = (await manager.Client.GetFromJsonAsync<JsonObject>("/api/collection/schedule-context"))!;
+        Assert.Equal(new[] { "defaultLiveDataEnabled", "timeZone" }, scheduleContext.Select(pair => pair.Key).Order());
+        Assert.Equal(before.TimeZone, scheduleContext["timeZone"]!.GetValue<string>());
+        Assert.Equal(before.RecordDanmu, scheduleContext["defaultLiveDataEnabled"]!.GetValue<bool>());
         Assert.Equal("0 0 * * *", before.EffectiveDataCollection().FollowerCron);
         var partial = before.EffectiveDataCollection() with { RequestIntervalSeconds = 2.5, VideosEnabled = true, FollowerCron = "*/15 8-16 * * 1-5" };
         using var saved = await manager.SendAsync(HttpMethod.Put, "/api/collection/settings", partial);

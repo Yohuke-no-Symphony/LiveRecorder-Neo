@@ -7,9 +7,10 @@ import { i18n } from '../src/plugins/i18n'
 import type { BilibiliRoomSearchPage } from '../src/models/bilibili'
 import type { Streamer } from '../src/models/media'
 
-const { searchRooms, createStreamer } = vi.hoisted(() => ({ searchRooms: vi.fn(), createStreamer: vi.fn() }))
+const { searchRooms, createStreamer, scheduleContext } = vi.hoisted(() => ({ searchRooms: vi.fn(), createStreamer: vi.fn(), scheduleContext: vi.fn() }))
 vi.mock('../src/apis/AuthAPI', () => ({ AuthAPI: { searchBilibiliRooms: searchRooms } }))
 vi.mock('../src/apis/MediaAPI', () => ({ MediaAPI: { createStreamer } }))
+vi.mock('../src/apis/CollectionManagementAPI', () => ({ CollectionManagementAPI: { scheduleContext } }))
 
 const mounted: VueWrapper[] = []
 const container = { template: '<div><slot /></div>' }
@@ -41,8 +42,8 @@ function open(monitoredRoomIds: string[] = []): VueWrapper
           props: ['modelValue', 'label', 'name', 'disabled'], emits: ['update:modelValue'],
           template: '<label>{{ label }}<input :name="name" :value="modelValue" :disabled="disabled" @input="$emit(\'update:modelValue\', $event.target.value)" /></label>',
         },
-        VSelect: { name: 'VSelect', props: ['modelValue', 'label', 'items'], template: '<label>{{ label }}</label>' },
-        VSwitch: { name: 'VSwitch', props: ['modelValue', 'label'], template: '<label>{{ label }}</label>' },
+        VSelect: { name: 'VSelect', props: ['modelValue', 'label', 'items'], emits: ['update:modelValue'], template: '<label>{{ label }}</label>' },
+        VSwitch: { name: 'VSwitch', props: ['modelValue', 'label'], emits: ['update:modelValue'], template: '<label>{{ label }}</label>' },
         VAlert: { template: '<div role="alert"><slot /></div>' },
       },
     },
@@ -56,6 +57,7 @@ beforeEach(() =>
   i18n.global.locale.value = 'zh-CN'
   searchRooms.mockReset().mockResolvedValue(result)
   createStreamer.mockReset().mockResolvedValue(target)
+  scheduleContext.mockReset().mockResolvedValue({timeZone: 'Asia/Shanghai', defaultLiveDataEnabled: true})
 })
 afterEach(() =>
 {
@@ -65,16 +67,17 @@ afterEach(() =>
 
 describe('直播间双 Tab 添加弹窗', () =>
 {
-  it('搜索添加时可以选择仅录数据', async () =>
+  it('搜索添加时可单独关闭录像，保留直播数据继承与平台采集', async () =>
   {
     const wrapper = open()
-    wrapper.findAllComponents({ name: 'VSelect' })[1]!.vm.$emit('update:modelValue', 'DataOnly')
+    await flushPromises()
+    wrapper.findAllComponents({ name: 'VSwitch' })[0]!.vm.$emit('update:modelValue', false)
     await wrapper.get('input[name="roomSearch"]').setValue('主播')
     await wrapper.get('form.room-search-form').trigger('submit')
     await flushPromises()
     await wrapper.get('button[aria-label="添加 主播"]').trigger('click')
     await flushPromises()
-    expect(createStreamer).toHaveBeenCalledWith({ roomId: 21573665, accountId: null, enabled: true, captureMode: 'DataOnly' })
+    expect(createStreamer).toHaveBeenCalledWith({ roomId: 21573665, accountId: null, videoEnabled: false, dataCollectionEnabled: true })
   })
 
   it('默认自动搜索，双 Tab 和共用设置支持三语且打开不请求平台', async () =>
@@ -96,7 +99,7 @@ describe('直播间双 Tab 添加弹窗', () =>
     }
   })
 
-  it('手动添加使用共享账号和录制开关，成功后提交结果并关闭', async () =>
+  it('手动添加使用共享账号和独立采集开关，成功后提交结果并关闭', async () =>
   {
     const wrapper = open()
     wrapper.findComponent({ name: 'VTabs' }).vm.$emit('update:modelValue', 'manual')
@@ -106,7 +109,7 @@ describe('直播间双 Tab 添加弹窗', () =>
     await wrapper.get('input[name="roomId"]').setValue('21573665')
     await wrapper.get('form.manual-room-form').trigger('submit')
     await flushPromises()
-    expect(createStreamer).toHaveBeenCalledWith({ roomId: 21573665, accountId: 'account-1', enabled: false })
+    expect(createStreamer).toHaveBeenCalledWith({ roomId: 21573665, accountId: 'account-1', videoEnabled: false, dataCollectionEnabled: true })
     expect(wrapper.emitted('added')).toEqual([[target]])
     expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
   })
@@ -114,6 +117,7 @@ describe('直播间双 Tab 添加弹窗', () =>
   it('无效房号不会请求添加，切换 Tab 保留手动草稿', async () =>
   {
     const wrapper = open()
+    await flushPromises()
     await wrapper.get('input[name="roomId"]').setValue('9007199254740993')
     await wrapper.get('form.manual-room-form').trigger('submit')
     expect(createStreamer).not.toHaveBeenCalled()
@@ -136,7 +140,7 @@ describe('直播间双 Tab 添加弹窗', () =>
     expect(wrapper.text()).toContain('直播标题')
     await wrapper.get('button[aria-label="添加 主播"]').trigger('click')
     await flushPromises()
-    expect(createStreamer).toHaveBeenCalledWith({ roomId: 21573665, accountId: null, enabled: true })
+    expect(createStreamer).toHaveBeenCalledWith({ roomId: 21573665, accountId: null, videoEnabled: true, dataCollectionEnabled: true })
     expect(wrapper.emitted('added')).toEqual([[target]])
   })
 
@@ -156,6 +160,7 @@ describe('直播间双 Tab 添加弹窗', () =>
   {
     createStreamer.mockRejectedValueOnce(new Error('上游暂不可用'))
     const wrapper = open()
+    await flushPromises()
     await wrapper.get('input[name="roomId"]').setValue('21573665')
     await wrapper.get('form.manual-room-form').trigger('submit')
     await flushPromises()
@@ -166,6 +171,52 @@ describe('直播间双 Tab 添加弹窗', () =>
     await flushPromises()
     expect(createStreamer).toHaveBeenCalledTimes(2)
     expect(wrapper.emitted('added')).toEqual([[target]])
+  })
+
+  it('新增时显示服务器直播数据默认值，未触碰时保持继承', async () =>
+  {
+    scheduleContext.mockResolvedValue({timeZone: 'UTC', defaultLiveDataEnabled: false})
+    const wrapper = open()
+    await flushPromises()
+    const switches = wrapper.findAllComponents({name: 'VSwitch'})
+    expect(switches.map(item => item.props('modelValue'))).toEqual([true, false, true])
+    await wrapper.get('input[name="roomId"]').setValue('42')
+    await wrapper.get('form.manual-room-form').trigger('submit')
+    await flushPromises()
+    expect(createStreamer).toHaveBeenCalledExactlyOnceWith({roomId: 42, accountId: null, videoEnabled: true, dataCollectionEnabled: true})
+  })
+
+  it('三个开关可分别设置，明确操作直播数据后发送实际布尔值', async () =>
+  {
+    const wrapper = open()
+    await flushPromises()
+    const switches = wrapper.findAllComponents({name: 'VSwitch'})
+    switches[0]!.vm.$emit('update:modelValue', false)
+    switches[1]!.vm.$emit('update:modelValue', false)
+    await nextTick()
+    switches[1]!.vm.$emit('update:modelValue', true)
+    switches[2]!.vm.$emit('update:modelValue', false)
+    await nextTick()
+    await wrapper.get('input[name="roomId"]').setValue('42')
+    await wrapper.get('form.manual-room-form').trigger('submit')
+    await flushPromises()
+    expect(createStreamer).toHaveBeenCalledWith({roomId: 42, accountId: null, videoEnabled: false, liveDataEnabled: true, dataCollectionEnabled: false})
+  })
+
+  it('默认值加载失败时阻止提交，可重试并保留房间草稿', async () =>
+  {
+    scheduleContext.mockRejectedValueOnce(new Error('读取默认设置失败'))
+    const wrapper = open()
+    await flushPromises()
+    await wrapper.get('input[name="roomId"]').setValue('42')
+    await wrapper.get('form.manual-room-form').trigger('submit')
+    expect(createStreamer).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('读取默认设置失败')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    await wrapper.get('form.manual-room-form').trigger('submit')
+    await flushPromises()
+    expect(createStreamer).toHaveBeenCalledWith({roomId: 42, accountId: null, videoEnabled: true, dataCollectionEnabled: true})
   })
 
   it('关注登录提示随语言切换更新，不重新请求平台', async () =>

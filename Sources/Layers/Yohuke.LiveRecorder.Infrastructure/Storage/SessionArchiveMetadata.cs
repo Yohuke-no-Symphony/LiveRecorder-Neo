@@ -58,7 +58,12 @@ internal static class SessionArchiveMetadata
         }
 
         session.ArchiveDurationMs = duration;
-        if (preserveMediaTimeline && session.MediaState == SessionMediaState.Available)
+        if (session.Lifecycle?.SupportsIndependentCapture == true && session.ArchiveState == SessionArchiveState.Available)
+        {
+            session.ArchiveAnalysisDurationMs = duration;
+            session.ArchiveAnalysisGaps = [];
+        }
+        else if (preserveMediaTimeline && session.MediaState == SessionMediaState.Available)
         {
             var timeline = SessionTimeline.Build(session,
                 segments.Where(segment => segment.Revision == session.MediaRevision), end);

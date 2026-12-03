@@ -73,24 +73,29 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
     /// <summary>独立开启或关闭该主播的平台采集，保留已发布资料。</summary>
     public async Task<PlatformCollectionStatus> SetEnabledAsync(string streamerId, bool enabled, CancellationToken ct)
     {
-        await using (await CommandLockAsync(ct))
-        {
-            var updated = await Streamers.UpdateOneAsync(row => row.Id == streamerId,
-                Builders<Streamer>.Update.Set(row => row.DataCollectionEnabled, enabled), cancellationToken: ct);
-            if (updated.MatchedCount == 0)
-            {
-                throw Missing();
-            }
-            if (!enabled)
-            {
-                var cancelledAt = Now;
-                await Jobs.UpdateManyAsync(row => row.StreamerId == streamerId && row.IsActive,
-                    JobUpdate.Set(row => row.IsActive, false).Set(row => row.State, "Cancelled").Set(row => row.FinishedAtUtc, cancelledAt),
-                    cancellationToken: ct);
-                await CancelStatisticsDispatchAsync(streamerId, cancelledAt, ct);
-            }
-        }
+        await UpdateTargetCollectionAsync(streamerId, enabled, null, ct);
         return await ReadStatusAsync(streamerId, ct);
+    }
+
+    /// <summary>在恢复采集目标时原子保存平台开关和主播配置，并处理已有平台队列。</summary>
+    public async Task<Streamer> UpdateTargetCollectionAsync(string streamerId, bool enabled,
+        UpdateDefinition<Streamer>? targetUpdate, CancellationToken ct)
+    {
+        await using var command = await CommandLockAsync(ct);
+        var fields = Builders<Streamer>.Update;
+        var platform = fields.Set(row => row.DataCollectionEnabled, enabled);
+        var target = await Streamers.FindOneAndUpdateAsync(row => row.Id == streamerId,
+            targetUpdate is null ? platform : fields.Combine(targetUpdate, platform),
+            new FindOneAndUpdateOptions<Streamer> { ReturnDocument = ReturnDocument.After }, ct) ?? throw Missing();
+        if (!enabled)
+        {
+            var cancelledAt = Now;
+            await Jobs.UpdateManyAsync(row => row.StreamerId == streamerId && row.IsActive,
+                JobUpdate.Set(row => row.IsActive, false).Set(row => row.State, "Cancelled").Set(row => row.FinishedAtUtc, cancelledAt),
+                cancellationToken: ct);
+            await CancelStatisticsDispatchAsync(streamerId, cancelledAt, ct);
+        }
+        return target;
     }
 
     /// <summary>修改单个采集项的自动触发偏好。</summary>

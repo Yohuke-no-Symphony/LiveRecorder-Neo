@@ -8,9 +8,9 @@ namespace Yohuke.LiveRecorder.Recording.Tests;
 /// <summary>验证本地采集暂停、事件观察和持久截止时间共享同一个逻辑直播。</summary>
 public sealed class RecordingLocalSessionTests
 {
-    /// <summary>禁用再启用只更换物理采集，不拆分还未下播或超时的逻辑直播。</summary>
+    /// <summary>明确停止全部采集会结束场次，之后重新启用会创建新场次。</summary>
     [RecordingFact]
-    public async Task DisableAndResumeKeepOneLogicalSessionAndIndependentCaptures()
+    public async Task DisableAndResumeSealsTheOriginalSessionBeforeStartingAnother()
     {
         await using var fixture = await RecordingFixture.CreateAsync(30);
         var (target, room) = await fixture.AddRoomAsync(100);
@@ -21,18 +21,17 @@ public sealed class RecordingLocalSessionTests
         await fixture.Context.Collection<Streamer>("streamers").UpdateOneAsync(value => value.Id == target.Id,
             Builders<Streamer>.Update.Set(value => value.Enabled, false));
         await RecordingFixture.WaitUntilAsync(async () => room.ActiveStreams == 0 && room.ActiveSubscriptions == 0
-            && (await fixture.SessionsAsync()).All(value => value.State == "Waiting"), "disabled capture is drained");
-        Assert.Null(Assert.Single(await fixture.SessionsAsync()).EndedAtUtc);
+            && (await fixture.SessionsAsync()).All(value => value.State == "Completed"), "explicitly stopped capture is sealed");
+        Assert.Equal(RecordingSessionEndReason.MonitoringStopped, Assert.Single(await fixture.SessionsAsync()).Lifecycle!.EndReason);
         room.LiveStartedAtUtc = room.LiveStartedAtUtc.AddHours(1);
         await fixture.Context.Collection<Streamer>("streamers").UpdateOneAsync(value => value.Id == target.Id,
             Builders<Streamer>.Update.Set(value => value.Enabled, true));
         await RecordingFixture.WaitUntilAsync(async () => room.ActiveStreams == 1 && room.Connections == 2
-            && (await fixture.SessionsAsync()).All(value => value.State == "Recording"), "same logical broadcast resumes");
+            && (await fixture.SessionsAsync()).Any(value => value.Id != original.Id && value.State == "Recording"), "a new logical broadcast starts");
 
-        var resumed = Assert.Single(await fixture.SessionsAsync());
-        Assert.Equal(original.Id, resumed.Id);
+        var resumed = Assert.Single(await fixture.SessionsAsync(), value => value.Id != original.Id);
         Assert.Null(resumed.EndedAtUtc);
-        Assert.Equal(2, await fixture.Context.Collection<RecordingCaptureBinding>("recordingCaptureBindings")
+        Assert.Equal(1, await fixture.Context.Collection<RecordingCaptureBinding>("recordingCaptureBindings")
             .CountDocumentsAsync(value => value.LogicalSessionId == original.Id));
         await fixture.StopSupervisorAsync();
         await fixture.AssertCommittedFilesAsync(true);
@@ -93,6 +92,7 @@ public sealed class RecordingLocalSessionTests
         await using var fixture = await RecordingFixture.CreateAsync(30, timeProvider: clock);
         var settings = await fixture.Settings.GetAsync();
         settings.StreamDisconnectTimeoutMinutes = 1;
+        settings.RecordDanmu = false;
         await fixture.Settings.SaveAsync(settings);
         var (_, room) = await fixture.AddRoomAsync(100);
         await fixture.StartSupervisorAsync();

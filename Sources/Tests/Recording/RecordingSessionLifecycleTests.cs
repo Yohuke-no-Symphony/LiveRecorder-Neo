@@ -29,6 +29,29 @@ public sealed class RecordingSessionLifecycleTests
         Assert.Equal(StartedAtUtc.AddHours(2).AddMinutes(2).UtcDateTime, recovered.State.EndedAtUtc);
     }
 
+    /// <summary>关闭媒体截止期限可以跨重启，恢复仅视频时重新计时并保留有效媒体事实。</summary>
+    [Fact]
+    public void IndependentMediaTimeoutResumesFromTheNewAnchor()
+    {
+        var clock = new RecordingLifecycleTimeProvider(StartedAtUtc);
+        var lifecycle = new RecordingSessionLifecycle(new(), clock, 2, 1, mediaCaptureEnabled: true);
+        lifecycle.ReportMedia(clock.GetUtcNow().UtcDateTime);
+        lifecycle.ConfigureMediaCapture(false);
+        clock.Advance(TimeSpan.FromHours(2));
+        var recovered = new RecordingSessionLifecycle(lifecycle.State, clock, 2, 1);
+        Assert.Equal(RecordingSessionEndReason.None, recovered.Evaluate());
+        Assert.True(recovered.State.SupportsIndependentCapture);
+        Assert.Equal(StartedAtUtc.UtcDateTime, recovered.State.LastMediaReceivedAtUtc);
+
+        recovered.ConfigureMediaCapture(true);
+        var secondRestart = new RecordingSessionLifecycle(recovered.State, clock, 2, 1);
+        clock.Advance(TimeSpan.FromSeconds(59));
+        Assert.Equal(RecordingSessionEndReason.None, secondRestart.Evaluate());
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(RecordingSessionEndReason.MediaTimeout, secondRestart.Evaluate());
+        Assert.Equal(StartedAtUtc.AddHours(2).AddMinutes(1).UtcDateTime, secondRestart.State.EndedAtUtc);
+    }
+
     /// <summary>离线查询和重复准备消息只记录第一次离线时刻。</summary>
     [Fact]
     public void OfflineObservationsPreserveTheOriginalGraceDeadline()

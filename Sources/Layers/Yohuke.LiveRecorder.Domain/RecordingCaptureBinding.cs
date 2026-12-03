@@ -8,6 +8,7 @@ public sealed class RecordingCaptureBinding : Entity
     public int Generation { get; set; }
     public string DirectoryPath { get; set; } = "";
     public DateTime StartedAtUtc { get; set; }
+    public DateTime? EventOffsetOriginUtc { get; set; }
     public bool IsClosed { get; set; }
     public bool IsLocal { get; set; }
     public bool HasDanmu { get; set; }

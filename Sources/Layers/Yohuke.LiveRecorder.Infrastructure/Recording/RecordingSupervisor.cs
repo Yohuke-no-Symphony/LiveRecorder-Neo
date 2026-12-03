@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Net;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using Microsoft.Extensions.Hosting;
@@ -158,19 +157,132 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
     private async Task TrackAsync(string id, CancellationToken cancellationToken)
     {
         BroadcastSession? session = null;
-        SessionEventCapture? eventCapture = null;
+        LocalSessionEventCapture? events = null;
         RecordingInactivityMonitor? inactivity = null;
         RecordingSessionLifecycle? lifecycle = null;
         LocalRecordingCapture? capture = null;
+        TaskCompletionSource? firstArchivedEvent = null;
         LiveRoomSnapshot? pendingRoom = null;
+        LiveRoomSnapshot? lastRoom = null;
         Streamer? target = null;
         var sessionPublished = false;
+        var captureRegistered = false;
+        var archiveProjectionPending = false;
         var publicationPending = false;
         var retrySeconds = 2;
         var retryDelay = TimeSpan.Zero;
         var defaults = new ServerSettings();
         var monitorIntervalSeconds = defaults.MonitorIntervalSeconds;
         var timeoutMinutes = defaults.StreamDisconnectTimeoutMinutes;
+        var archiveEnabled = false;
+        using var eventGate = new SemaphoreSlim(1);
+        var targets = context.Collection<Streamer>("streamers");
+
+        async Task ConfigureEventsAsync(Streamer current, bool? desiredArchive, CancellationToken token)
+        {
+            await eventGate.WaitAsync(token);
+            try
+            {
+                var archive = desiredArchive ?? archiveEnabled;
+                var initializeArchive = archive && !session!.HasDanmu;
+                if (initializeArchive)
+                {
+                    session!.HasDanmu = true;
+                    session.ArchiveState = SessionArchiveState.Available;
+                }
+                if (events is { IsCompleted: true })
+                {
+                    await StopEventCaptureAsync(events);
+                    events = null;
+                }
+                if (events is null && (archive || sessionPublished))
+                {
+                    var observedSession = session!;
+                    var observedCapture = capture!;
+                    var observedLifecycle = lifecycle!;
+                    var directory = MediaPaths.Resolve(paths.RecordsDirectory, observedCapture.DirectoryPath);
+                    events = new(directory, archive, firstArchivedEvent!,
+                        (writer, stop) => CaptureEventsAsync(observedSession, current, writer, observedLifecycle, observedCapture.StartedAtUtc, stop),
+                        cancellationToken);
+                }
+                else if (events is not null && archiveEnabled != archive)
+                {
+                    await events.ConfigureAsync(archive, token);
+                }
+                archiveEnabled = archive;
+                if (initializeArchive && sessionPublished)
+                {
+                    if (!captureRegistered)
+                    {
+                        await RegisterCaptureAsync(session!, capture!, token);
+                        captureRegistered = true;
+                    }
+                    archiveProjectionPending = true;
+                    await projections.PublishLocalAsync(session!, [], capture!.Id, false, token);
+                    archiveProjectionPending = false;
+                }
+            }
+            finally
+            {
+                eventGate.Release();
+            }
+        }
+
+        async Task PublishArchiveAsync(Streamer current, LiveRoomSnapshot room, CancellationToken token)
+        {
+            if (!sessionPublished || !captureRegistered || archiveProjectionPending)
+            {
+                session!.Lifecycle = lifecycle!.State;
+                await RegisterCaptureAsync(session, capture!, token);
+                captureRegistered = true;
+                sessionPublished = true;
+                archiveProjectionPending = true;
+                await projections.PublishLocalAsync(session, [], capture!.Id, false, token);
+                archiveProjectionPending = false;
+            }
+            if (publicationPending)
+            {
+                await PublishSessionAsync(session!, current, room, token);
+                publicationPending = false;
+            }
+        }
+
+        async Task CloseOrDiscardAsync(CancellationToken token)
+        {
+            await StopEventCaptureAsync(events);
+            events = null;
+            inactivity?.Dispose();
+            inactivity = null;
+            await PublishBufferedEventsAsync(token);
+            if (session is { } active)
+            {
+                if (sessionPublished)
+                {
+                    await CloseSessionAsync(active, captureRegistered ? capture : null, lifecycle!, token);
+                }
+                else
+                {
+                    DiscardDraft(active);
+                }
+            }
+            session = null;
+            capture = null;
+            lifecycle = null;
+            firstArchivedEvent = null;
+            sessionPublished = false;
+            captureRegistered = false;
+            archiveProjectionPending = false;
+            publicationPending = false;
+            archiveEnabled = false;
+            pendingRoom = null;
+            lastRoom = null;
+        }
+
+        Task PublishBufferedEventsAsync(CancellationToken token) =>
+            firstArchivedEvent?.Task.IsCompletedSuccessfully == true && target is { } current && lastRoom is { } room &&
+            (!sessionPublished || !captureRegistered || archiveProjectionPending || publicationPending)
+                ? PublishArchiveAsync(current, room, token) : Task.CompletedTask;
+
         try
         {
             var continuation = await projections.GetContinuationAsync(id, cancellationToken);
@@ -184,227 +296,191 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
             {
                 try
                 {
-                    var token = inactivity?.Token ?? cancellationToken;
-                    await Task.Delay(retryDelay, token);
+                    await Task.Delay(retryDelay, cancellationToken);
                     retryDelay = TimeSpan.Zero;
-                    var settings = await settingsStore.GetAsync(token);
-                    monitorIntervalSeconds = settings.MonitorIntervalSeconds;
-                    timeoutMinutes = settings.StreamDisconnectTimeoutMinutes;
-                    if (session is not null)
-                    {
-                        session.Lifecycle ??= new()
-                        {
-                            LastMediaReceivedAtUtc = session.LastMediaReceivedAtUtc,
-                            TimeoutAnchorUtc = clock.GetUtcNow().UtcDateTime, LiveTime = session.LiveTime
-                        };
-                        lifecycle ??= new(session.Lifecycle, clock, settings.SessionGraceMinutes, timeoutMinutes, session.CaptureMode);
-                        if (session.CaptureMode == RecordingCaptureMode.Video)
-                        {
-                            inactivity ??= new(TimeSpan.FromMinutes(timeoutMinutes), clock,
-                                lifecycle.State.LastMediaReceivedAtUtc ?? session.LastMediaReceivedAtUtc ?? lifecycle.State.TimeoutAnchorUtc, cancellationToken);
-                            inactivity.Configure(TimeSpan.FromMinutes(timeoutMinutes));
-                        }
-                        if (lifecycle.Evaluate(settings.SessionGraceMinutes, timeoutMinutes) != RecordingSessionEndReason.None)
-                        {
-                            await StopEventCaptureAsync(eventCapture);
-                            eventCapture = null;
-                            await CloseSessionAsync(session, capture, lifecycle, cancellationToken);
-                            session = null;
-                            capture = null;
-                            lifecycle = null;
-                            sessionPublished = false;
-                            publicationPending = false;
-                            inactivity?.Dispose();
-                            inactivity = null;
-                            pendingRoom = null;
-                            continue;
-                        }
-                        token = inactivity?.Token ?? cancellationToken;
-                    }
-                    target = await context.Collection<Streamer>("streamers").Find(value => value.Id == id).FirstOrDefaultAsync(token);
+                    var settings = await settingsStore.GetAsync(cancellationToken);
+                    target = await targets.Find(value => value.Id == id).FirstOrDefaultAsync(cancellationToken);
                     if (target is null || !target.Enabled || !target.IsMonitored)
                     {
                         break;
                     }
-                    var room = pendingRoom ?? await GetRoomWithLifecycleAsync(target, lifecycle, false, monitorIntervalSeconds, token);
-                    pendingRoom = null;
-                    if (!room.IsLive)
+                    monitorIntervalSeconds = settings.MonitorIntervalSeconds;
+                    timeoutMinutes = settings.StreamDisconnectTimeoutMinutes;
+                    var video = target.CaptureMode == RecordingCaptureMode.Video;
+                    var archive = !video || (target.RecordDanmu ?? settings.RecordDanmu);
+                    if (session is not null)
                     {
-                        await UpdateTargetAsync(target, room, "Waiting", null, token);
+                        var previous = lifecycle?.State.MediaTimeoutEnabled ?? session.Lifecycle?.MediaTimeoutEnabled;
+                        lifecycle ??= new(session.Lifecycle ?? new()
+                        {
+                            LastMediaReceivedAtUtc = session.LastMediaReceivedAtUtc,
+                            TimeoutAnchorUtc = clock.GetUtcNow().UtcDateTime, LiveTime = session.LiveTime
+                        }, clock, settings.SessionGraceMinutes, timeoutMinutes, session.CaptureMode, video && !archive);
+                        lifecycle.ConfigureMediaCapture(video && !archive);
+                        if (!video || previous == false && video && !archive)
+                        {
+                            inactivity?.Dispose();
+                            inactivity = null;
+                        }
+                        if (lifecycle.Evaluate(settings.SessionGraceMinutes, timeoutMinutes) != RecordingSessionEndReason.None)
+                        {
+                            await CloseOrDiscardAsync(cancellationToken);
+                            continue;
+                        }
                     }
+
+                    var token = inactivity?.Token ?? cancellationToken;
+                    var room = pendingRoom ?? await GetRoomWithLifecycleAsync(target, lifecycle, false, monitorIntervalSeconds, token);
+                    lastRoom = room;
+                    pendingRoom = null;
                     if (session is not null && lifecycle is not null)
                     {
                         lifecycle.ObserveRoom(room.IsLive, GetLiveTime(room), clock.GetUtcNow().UtcDateTime);
                         session.Lifecycle = lifecycle.State;
-                        await SaveSessionStateAsync(session, token);
+                        if (sessionPublished)
+                        {
+                            await SaveSessionStateAsync(session, token);
+                        }
                         if (lifecycle.Evaluate() != RecordingSessionEndReason.None)
                         {
-                            await StopEventCaptureAsync(eventCapture);
-                            eventCapture = null;
-                            await CloseSessionAsync(session, capture, lifecycle, cancellationToken);
-                            session = null;
-                            capture = null;
-                            lifecycle = null;
-                            sessionPublished = false;
-                            publicationPending = false;
-                            inactivity?.Dispose();
-                            inactivity = null;
+                            await CloseOrDiscardAsync(cancellationToken);
                             continue;
                         }
                     }
                     if (!room.IsLive)
                     {
-                        if (session is not null)
+                        await UpdateTargetAsync(target, room, "Waiting", null, token);
+                        if (sessionPublished)
                         {
-                            await UpdateSessionStateAsync(session, "Waiting", token);
+                            await UpdateSessionStateAsync(session!, "Waiting", token);
+                        }
+                        if (events is not null)
+                        {
+                            await ConfigureEventsAsync(target, archive, token);
                         }
                         retryDelay = TimeSpan.FromSeconds(monitorIntervalSeconds);
                         continue;
                     }
                     await UpdateTargetAsync(target, room, sessionPublished ? "Recording" : "Waiting", null, token);
-                    var dataOnly = (session?.CaptureMode ?? target.CaptureMode) == RecordingCaptureMode.DataOnly;
                     if (AvailableBytes(paths.RecordsDirectory) < settings.MinimumFreeBytes)
                     {
-                        if (dataOnly)
-                        {
-                            await StopEventCaptureAsync(eventCapture);
-                            eventCapture = null;
-                        }
+                        await StopEventCaptureAsync(events);
+                        events = null;
                         throw new InfrastructureException(MessageCode.RECORDING_DISK_SPACE_LOW, 507);
-                    }
-                    if (dataOnly)
-                    {
-                        if (session is null)
-                        {
-                            session = PrepareSession(target, room, GetLiveTime(room), settings);
-                            lifecycle = new(new() { TimeoutAnchorUtc = session.StartedAtUtc, LiveTime = session.LiveTime },
-                                clock, settings.SessionGraceMinutes, timeoutMinutes, session.CaptureMode);
-                            lifecycle.ObserveRoom(true, GetLiveTime(room), clock.GetUtcNow().UtcDateTime);
-                            session.Lifecycle = lifecycle.State;
-                            publicationPending = true;
-                        }
-                        if (eventCapture is { IsCompleted: true })
-                        {
-                            await StopEventCaptureAsync(eventCapture);
-                            eventCapture = null;
-                        }
-                        if (eventCapture is null)
-                        {
-                            capture ??= await PrepareCaptureAsync(session, token);
-                            await RegisterCaptureAsync(session, capture, token);
-                            var captureStartedAt = capture.StartedAtUtc;
-                            var dataLifecycle = lifecycle!;
-                            eventCapture = new(session, target, MediaPaths.Resolve(paths.RecordsDirectory, capture.DirectoryPath),
-                                (value, streamer, writer, stop) => CaptureEventsAsync(value, streamer, writer, dataLifecycle, captureStartedAt, stop),
-                                cancellationToken);
-                            sessionPublished = true;
-                            await projections.PublishLocalAsync(session, [], capture.Id, false, token);
-                        }
-                        if (publicationPending)
-                        {
-                            await PublishSessionAsync(session, target, room, token);
-                            publicationPending = false;
-                        }
-                        await UpdateTargetAsync(target, room, "Recording", null, token);
-                        retrySeconds = 2;
-                        retryDelay = TimeSpan.FromSeconds(monitorIntervalSeconds);
-                        continue;
-                    }
-                    LiveStreamDescriptor source;
-                    try
-                    {
-                        source = await bilibili.ResolveStreamAsync(target.RoomId, target.Quality ?? settings.Quality, target.AccountId, token);
-                    }
-                    catch
-                    {
-                        await StopEventCaptureAsync(eventCapture);
-                        eventCapture = null;
-                        throw;
                     }
                     if (session is null)
                     {
                         session = PrepareSession(target, room, GetLiveTime(room), settings);
-                        session.Lifecycle = new()
-                        {
-                            TimeoutAnchorUtc = clock.GetUtcNow().UtcDateTime, LiveTime = GetLiveTime(room)
-                        };
-                        lifecycle = new(session.Lifecycle, clock, settings.SessionGraceMinutes, timeoutMinutes, session.CaptureMode);
+                        lifecycle = new(new() { TimeoutAnchorUtc = session.StartedAtUtc, LiveTime = session.LiveTime },
+                            clock, settings.SessionGraceMinutes, timeoutMinutes, session.CaptureMode, video && !archive);
                         lifecycle.ObserveRoom(true, GetLiveTime(room), clock.GetUtcNow().UtcDateTime);
                         session.Lifecycle = lifecycle.State;
-                        sessionPublished = false;
                         publicationPending = true;
-                        inactivity = new(TimeSpan.FromMinutes(timeoutMinutes), clock, session.Lifecycle.TimeoutAnchorUtc, cancellationToken);
-                        token = inactivity.Token;
                     }
                     capture ??= await PrepareCaptureAsync(session, token);
-                    var directory = MediaPaths.Resolve(paths.RecordsDirectory, capture.DirectoryPath);
-                    var attemptId = Guid.NewGuid().ToString("N");
+                    firstArchivedEvent ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    await ConfigureEventsAsync(target, archive, token);
+                    if (firstArchivedEvent.Task.IsCompletedSuccessfully)
+                    {
+                        await PublishArchiveAsync(target, room, token);
+                    }
+                    if (!video)
+                    {
+                        if (!sessionPublished)
+                        {
+                            await Task.WhenAny(firstArchivedEvent.Task, Task.Delay(TimeSpan.FromSeconds(monitorIntervalSeconds), token));
+                            token.ThrowIfCancellationRequested();
+                            if (firstArchivedEvent.Task.IsCompletedSuccessfully)
+                            {
+                                await PublishArchiveAsync(target, room, token);
+                            }
+                        }
+                        if (sessionPublished)
+                        {
+                            await UpdateTargetAsync(target, room, "Recording", null, token);
+                        }
+                        retrySeconds = 2;
+                        retryDelay = TimeSpan.FromSeconds(Math.Min(3, monitorIntervalSeconds));
+                        continue;
+                    }
                     var activeSession = session;
                     var activeTarget = target;
                     var activeCapture = capture;
                     var activeLifecycle = lifecycle!;
-                    var activity = inactivity!;
-                    var hasActiveSession = sessionPublished;
-                    var needsPublication = publicationPending;
+                    var directory = MediaPaths.Resolve(paths.RecordsDirectory, activeCapture.DirectoryPath);
+                    var attemptId = Guid.NewGuid().ToString("N");
+                    var deadline = TimeSpan.FromMinutes(timeoutMinutes);
+                    var lifecycleState = activeLifecycle.State;
+                    var lastActivity = lifecycleState.MediaTimeoutEnabled == true
+                        ? new[] { lifecycleState.LastMediaReceivedAtUtc, lifecycleState.TimeoutAnchorUtc }.Max() : null;
+                    inactivity ??= new(deadline, clock, lastActivity, cancellationToken);
+                    inactivity.Configure(deadline);
+                    var activity = inactivity;
                     var progress = new RecordingAttemptProgress(activity);
                     RecordingProgressSink? sink = null;
                     try
                     {
-                        if (hasActiveSession)
+                        async Task PublishMediaAsync()
                         {
-                            await RegisterCaptureAsync(activeSession, activeCapture, token);
-                            var existing = await context.Collection<RecordingSegment>("segments").Find(value => value.SessionId == activeSession.Id).ToListAsync(token);
+                            activeSession.CaptureMode = RecordingCaptureMode.Video;
+                            activeSession.MediaState = SessionMediaState.Available;
+                            activeSession.AutoTranscodeEligible = true;
+                            await RegisterCaptureAsync(activeSession, activeCapture, CancellationToken.None);
+                            captureRegistered = true;
+                            var existing = await context.Collection<RecordingSegment>("segments")
+                                .Find(value => value.SessionId == activeSession.Id).ToListAsync(CancellationToken.None);
                             sink = new(activeSession, existing, attemptId, directory, context, publisher, logger,
                                 projections, activeCapture.Id, activeCapture.RelativePathPrefix, activeLifecycle, clock);
                             progress.Activate(sink);
-                        }
-                        async Task ActivateSessionAsync()
-                        {
-                            if (!hasActiveSession)
-                            {
-                                await RegisterCaptureAsync(activeSession, activeCapture, CancellationToken.None);
-                                hasActiveSession = true;
-                                sink = new(activeSession, [], attemptId, directory, context, publisher, logger,
-                                    projections, activeCapture.Id, activeCapture.RelativePathPrefix, activeLifecycle, clock);
-                                progress.Activate(sink);
-                            }
-                            eventCapture ??= new(activeSession, activeTarget, directory,
-                                (value, streamer, writer, stop) => CaptureEventsAsync(value, streamer, writer, activeLifecycle,
-                                    activeCapture.StartedAtUtc, stop), cancellationToken, activeTarget.RecordDanmu ?? settings.RecordDanmu);
-                            if (needsPublication)
-                            {
-                                await sink!.FlushAsync();
-                                await PublishSessionAsync(activeSession, activeTarget, room, CancellationToken.None);
-                                needsPublication = false;
-                            }
+                            sessionPublished = true;
+                            await sink.FlushAsync();
+                            await PublishArchiveAsync(activeTarget, room, CancellationToken.None);
+                            await ConfigureEventsAsync(activeTarget, null, CancellationToken.None);
                             await UpdateSessionStateAsync(activeSession, "Recording", CancellationToken.None);
                             await UpdateTargetAsync(activeTarget, room, "Recording", null, CancellationToken.None);
                             await WriteTaskLogAsync(activeSession, "Capturing", "Information", "Valid media is being captured in the broadcast archive.", CancellationToken.None);
                         }
-                        pendingRoom = await RecordUntilRoomChangesAsync(new RecordingRequest
+
+                        async Task RecordAsync(CancellationToken stop)
                         {
-                            SessionId = activeSession.Id, AttemptId = attemptId, RoomId = target.RoomId,
-                            StreamUrl = source.Url, Headers = source.Headers.ToDictionary(), OutputDirectory = directory,
-                            Title = room.Title, MaxSegmentBytes = target.SegmentBytes ?? settings.SegmentBytes,
-                            StartedAtUtc = clock.GetUtcNow().UtcDateTime, SessionStartedAtUtc = activeSession.StartedAtUtc,
-                            FileTimeZoneId = settings.TimeZone
-                        }, progress, ActivateSessionAsync, target, activeLifecycle, room, monitorIntervalSeconds, token);
+                            var source = await bilibili.ResolveStreamAsync(activeTarget.RoomId, activeTarget.Quality ?? settings.Quality, activeTarget.AccountId, stop);
+                            await recorder.RecordAsync(new()
+                            {
+                                SessionId = activeSession.Id, AttemptId = attemptId, RoomId = activeTarget.RoomId,
+                                StreamUrl = source.Url, Headers = source.Headers.ToDictionary(), OutputDirectory = directory,
+                                Title = room.Title, MaxSegmentBytes = activeTarget.SegmentBytes ?? settings.SegmentBytes,
+                                StartedAtUtc = clock.GetUtcNow().UtcDateTime, SessionStartedAtUtc = activeSession.StartedAtUtc,
+                                FileTimeZoneId = settings.TimeZone
+                            }, progress, stop);
+                        }
+
+                        var outcome = await RecordUntilRoomChangesAsync(activeSession.Id, RecordAsync, progress, PublishMediaAsync,
+                            () => PublishArchiveAsync(activeTarget, room, CancellationToken.None), firstArchivedEvent.Task,
+                            sessionPublished && captureRegistered && !archiveProjectionPending && !publicationPending,
+                            activeTarget, activeLifecycle, room, monitorIntervalSeconds,
+                            stop => WatchCaptureSettingsAsync(id, activeLifecycle, activity,
+                                (current, enabled, token) => ConfigureEventsAsync(current, enabled, token), stop), activity.Token);
+                        pendingRoom = outcome.Room;
+                        if (outcome.VideoStopped)
+                        {
+                            inactivity.Dispose();
+                            inactivity = null;
+                            continue;
+                        }
                     }
                     finally
                     {
-                        sessionPublished = hasActiveSession;
-                        publicationPending = needsPublication;
                         if (sink is not null)
                         {
                             await sink.DisposeAsync();
                         }
                     }
+
                     retrySeconds = 2;
-                    if (pendingRoom is not null)
+                    if (pendingRoom is null)
                     {
-                        continue;
+                        retryDelay = TimeSpan.FromSeconds(retrySeconds);
                     }
-                    retryDelay = TimeSpan.FromSeconds(retrySeconds);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -412,44 +488,26 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                 }
                 catch (Exception) when (inactivity is { IsExpired: true })
                 {
-                    await StopEventCaptureAsync(eventCapture);
-                    eventCapture = null;
+                    inactivity.Dispose();
+                    inactivity = null;
                     var error = new InfrastructureException(MessageCode.RECORDING_STREAM_TIMEOUT, arguments: [timeoutMinutes]);
                     if (target is not null)
                     {
                         SetRecordingError(target, session, error);
                         await TrySaveTargetAsync(target, cancellationToken);
                     }
-                    if (session is not null && sessionPublished && lifecycle is not null)
+                    if (session is not null && lifecycle is not null && lifecycle.Evaluate() != RecordingSessionEndReason.None)
                     {
-                        lifecycle.Evaluate();
                         await WriteTaskLogAsync(session, "Capturing", "Information",
-                            "The configured interval without valid media elapsed; the broadcast archive will close and room monitoring will continue. Interval (minutes): "
-                            + timeoutMinutes.ToString(CultureInfo.InvariantCulture) + ".", cancellationToken);
-                        await CloseSessionAsync(session, capture, lifecycle, cancellationToken);
+                            "The configured interval without valid media elapsed; the broadcast archive will close and room monitoring will continue.",
+                            cancellationToken);
+                        await CloseOrDiscardAsync(cancellationToken);
                     }
-                    else if (session is not null)
-                    {
-                        DiscardDraft(session);
-                    }
-                    session = null;
-                    capture = null;
-                    lifecycle = null;
-                    sessionPublished = false;
-                    publicationPending = false;
-                    pendingRoom = null;
-                    inactivity.Dispose();
-                    inactivity = null;
                     retrySeconds = 2;
-                    retryDelay = TimeSpan.FromSeconds(monitorIntervalSeconds);
+                    retryDelay = TimeSpan.FromSeconds(Math.Min(3, monitorIntervalSeconds));
                 }
                 catch (Exception error)
                 {
-                    if (error is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
-                    {
-                        await StopEventCaptureAsync(eventCapture);
-                        eventCapture = null;
-                    }
                     if (session is not null && sessionPublished)
                     {
                         await WriteTaskLogAsync(session, "Capturing", "Warning",
@@ -466,17 +524,9 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                 }
                 finally
                 {
-                    if (session is not null && !sessionPublished)
+                    if (session is not null && !sessionPublished && !archiveEnabled)
                     {
-                        await StopEventCaptureAsync(eventCapture);
-                        eventCapture = null;
-                        DiscardDraft(session);
-                        session = null;
-                        capture = null;
-                        lifecycle = null;
-                        inactivity?.Dispose();
-                        inactivity = null;
-                        publicationPending = false;
+                        await CloseOrDiscardAsync(CancellationToken.None);
                     }
                 }
             }
@@ -487,18 +537,76 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
         finally
         {
             inactivity?.Dispose();
-            await StopEventCaptureAsync(eventCapture);
-            if (session is not null && sessionPublished && lifecycle is not null)
+            await StopEventCaptureAsync(events);
+            if (session is not null && lifecycle is not null)
             {
                 try
                 {
-                    session.Lifecycle = lifecycle.State;
-                    await SealCaptureAsync(session, capture, CancellationToken.None);
+                    await PublishBufferedEventsAsync(CancellationToken.None);
+                    if (!sessionPublished)
+                    {
+                        DiscardDraft(session);
+                    }
+                    else
+                    {
+                        var current = await targets.Find(value => value.Id == id).FirstOrDefaultAsync(CancellationToken.None);
+                        if (current is null || !current.Enabled || !current.IsMonitored)
+                        {
+                            lifecycle.StopMonitoring(clock.GetUtcNow().UtcDateTime);
+                            await CloseSessionAsync(session, captureRegistered ? capture : null, lifecycle, CancellationToken.None);
+                        }
+                        else
+                        {
+                            session.Lifecycle = lifecycle.State;
+                            await SealCaptureAsync(session, captureRegistered ? capture : null, CancellationToken.None);
+                        }
+                    }
                 }
                 catch (Exception error)
                 {
                     logger.LogWarning("The session pause state will be saved when the database is available again: {Message}", error.Message);
                 }
+            }
+        }
+    }
+
+    private async Task WatchCaptureSettingsAsync(string id, RecordingSessionLifecycle lifecycle, RecordingInactivityMonitor activity,
+        Func<Streamer, bool, CancellationToken, Task> configureEvents, CancellationToken ct)
+    {
+        while (true)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            try
+            {
+                var target = await context.Collection<Streamer>("streamers").Find(value => value.Id == id).FirstOrDefaultAsync(ct);
+                if (target is null || !target.Enabled || !target.IsMonitored)
+                {
+                    return;
+                }
+                if (target.CaptureMode == RecordingCaptureMode.DataOnly)
+                {
+                    lifecycle.ConfigureMediaCapture(false);
+                    return;
+                }
+                var archive = target.RecordDanmu ?? (await settingsStore.GetAsync(ct)).RecordDanmu;
+                var wasBounded = lifecycle.State.MediaTimeoutEnabled == true;
+                if (archive)
+                {
+                    lifecycle.ConfigureMediaCapture(false);
+                }
+                await configureEvents(target, archive, ct);
+                if (!archive)
+                {
+                    lifecycle.ConfigureMediaCapture(true);
+                    if (!wasBounded)
+                    {
+                        activity.ReportActivity(clock.GetUtcNow().UtcDateTime);
+                    }
+                }
+            }
+            catch (Exception error) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning("Recording capture controls will retry ({ErrorType}).", error.GetType().Name);
             }
         }
     }
@@ -533,26 +641,48 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
         }
     }
 
-    private async Task<LiveRoomSnapshot?> RecordUntilRoomChangesAsync(RecordingRequest request, RecordingAttemptProgress progress, Func<Task> activateSession, Streamer target, RecordingSessionLifecycle lifecycle, LiveRoomSnapshot initialRoom, int monitorIntervalSeconds, CancellationToken cancellationToken)
+    private async Task<(LiveRoomSnapshot? Room, bool VideoStopped)> RecordUntilRoomChangesAsync(string sessionId,
+        Func<CancellationToken, Task> record, RecordingAttemptProgress progress, Func<Task> publishMedia, Func<Task> publishArchive,
+        Task firstArchivedEvent, bool archivePublished, Streamer target, RecordingSessionLifecycle lifecycle,
+        LiveRoomSnapshot initialRoom, int monitorIntervalSeconds, Func<CancellationToken, Task> watchSettings,
+        CancellationToken cancellationToken)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var recording = recorder.RecordAsync(request, progress, lifetime.Token);
-        var roomChange = WaitForRoomChangeAsync(request.SessionId, target, lifecycle, initialRoom, monitorIntervalSeconds, progress, lifetime.Token);
+        var recording = record(lifetime.Token);
+        var roomChange = WaitForRoomChangeAsync(sessionId, target, lifecycle, initialRoom, monitorIntervalSeconds, progress, lifetime.Token);
+        var settingsChange = watchSettings(lifetime.Token);
         ExceptionDispatchInfo? failure = null;
-        var activationStarted = false;
-        async Task ActivateAsync()
+        var mediaActivated = false;
+        async Task PublishObservedAsync()
         {
-            if (!activationStarted && progress.HasMedia)
+            if (!mediaActivated && progress.HasMedia)
             {
-                activationStarted = true;
-                await activateSession();
+                mediaActivated = true;
+                archivePublished = true;
+                await publishMedia();
+            }
+            else if (!archivePublished && firstArchivedEvent.IsCompletedSuccessfully)
+            {
+                archivePublished = true;
+                await publishArchive();
             }
         }
         try
         {
-            await Task.WhenAny(recording, roomChange, progress.MediaReceived);
-            await ActivateAsync();
-            await Task.WhenAny(recording, roomChange);
+            while (!recording.IsCompleted && !roomChange.IsCompleted && !settingsChange.IsCompleted)
+            {
+                var pending = new List<Task> { recording, roomChange, settingsChange };
+                if (!mediaActivated)
+                {
+                    pending.Add(progress.MediaReceived);
+                }
+                if (!archivePublished)
+                {
+                    pending.Add(firstArchivedEvent);
+                }
+                await Task.WhenAny(pending);
+                await PublishObservedAsync();
+            }
         }
         catch (Exception error)
         {
@@ -568,7 +698,7 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
         }
         try
         {
-            await Task.WhenAll(recording, roomChange);
+            await Task.WhenAll(recording, roomChange, settingsChange);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -579,14 +709,14 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
         }
         try
         {
-            await ActivateAsync();
+            await PublishObservedAsync();
         }
         catch (Exception error)
         {
             failure ??= ExceptionDispatchInfo.Capture(error);
         }
         failure?.Throw();
-        return roomChange.IsCompletedSuccessfully ? await roomChange : null;
+        return (roomChange.IsCompletedSuccessfully ? await roomChange : null, settingsChange.IsCompletedSuccessfully);
     }
 
     private async Task<LiveRoomSnapshot> WaitForRoomChangeAsync(string sessionId, Streamer target, RecordingSessionLifecycle lifecycle, LiveRoomSnapshot initialRoom, int monitorIntervalSeconds, RecordingAttemptProgress progress, CancellationToken cancellationToken)
@@ -657,7 +787,7 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
         return room.LiveStartedAtUtc is { } liveAt ? new DateTimeOffset(liveAt).ToUnixTimeSeconds() : 0;
     }
 
-    private async Task StopEventCaptureAsync(SessionEventCapture? capture)
+    private async Task StopEventCaptureAsync(LocalSessionEventCapture? capture)
     {
         if (capture is null)
         {
@@ -673,7 +803,7 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
         }
     }
 
-    private async Task CaptureEventsAsync(BroadcastSession session, Streamer target, SessionEventWriter? writer,
+    private async Task CaptureEventsAsync(BroadcastSession session, Streamer target, LocalSessionEventCapture capture,
         RecordingSessionLifecycle lifecycle, DateTime captureStartedAtUtc, CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
@@ -691,10 +821,7 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                     }
                     var time = item.SourceTimeUtc ?? item.ReceivedAtUtc;
                     item.OffsetMs = Math.Max(0, (time - captureStartedAtUtc).TotalMilliseconds);
-                    if (writer is not null)
-                    {
-                        await writer.WriteAsync(item, token);
-                    }
+                    await capture.WriteAsync(item, token);
                 }, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -706,16 +833,13 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
                 session.Error = "弹幕采集缺失：" + error.Message;
                 session.ErrorCode = (error as InfrastructureException)?.Code ?? MessageCode.RECORDING_EVENT_CAPTURE_GAP.ToString();
                 session.ErrorArguments = error is InfrastructureException { Code: not null } businessError ? businessError.Arguments.ToList() : [error.Message];
-                if (writer is not null)
+                await capture.WriteAsync(new RecordedEventEnvelope
                 {
-                    await writer.WriteAsync(new RecordedEventEnvelope
-                    {
-                        Kind = "Gap", ReceivedAtUtc = clock.GetUtcNow().UtcDateTime,
-                        OffsetMs = Math.Max(0, (clock.GetUtcNow().UtcDateTime - captureStartedAtUtc).TotalMilliseconds),
-                        Text = LocalizedText.Format(MessageCode.RECORDING_EVENT_CONNECTION_LOST.ToString(), "", culture: CultureInfo.InvariantCulture),
-                        TextCode = MessageCode.RECORDING_EVENT_CONNECTION_LOST.ToString()
-                    }, cancellationToken);
-                }
+                    Kind = "Gap", ReceivedAtUtc = clock.GetUtcNow().UtcDateTime,
+                    OffsetMs = Math.Max(0, (clock.GetUtcNow().UtcDateTime - captureStartedAtUtc).TotalMilliseconds),
+                    Text = LocalizedText.Format(MessageCode.RECORDING_EVENT_CONNECTION_LOST.ToString(), "", culture: CultureInfo.InvariantCulture),
+                    TextCode = MessageCode.RECORDING_EVENT_CONNECTION_LOST.ToString()
+                }, cancellationToken);
                 logger.LogWarning("The chat connection for room {RoomId} will reconnect: {Message}", target.RoomId, error.Message);
                 await WriteTaskLogAsync(session, "Capturing", "Warning",
                     "The event connection will reconnect; committed events remain in the broadcast archive (" + error.GetType().Name + "). " + error.Message, cancellationToken);
@@ -739,11 +863,11 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
             LiveTime = liveTime,
             StartedAtUtc = now,
             LastMediaAtUtc = now,
-            CaptureMode = target.CaptureMode,
+            CaptureMode = RecordingCaptureMode.DataOnly,
             HasDanmu = hasDanmu,
             ArchiveState = hasDanmu ? SessionArchiveState.Available : SessionArchiveState.NotCaptured,
-            MediaState = dataOnly ? SessionMediaState.None : SessionMediaState.Available,
-            AutoTranscodeEligible = !dataOnly
+            MediaState = SessionMediaState.None,
+            AutoTranscodeEligible = false
         };
         var name = TimeZoneInfo.ConvertTimeFromUtc(now, zone).ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
         var streamerDirectory = string.IsNullOrEmpty(target.DirectoryName) ? MediaPaths.SafeName(room.Name) + "_" + room.Uid : target.DirectoryName;
@@ -772,8 +896,7 @@ public sealed class RecordingSupervisor(IMongoContext context, IBootstrapStore b
         session.Lifecycle = lifecycle.State;
         await SaveSessionStateAsync(session, cancellationToken);
         await SealCaptureAsync(session, capture, cancellationToken);
-        session.EndedAtUtc = session.CaptureMode == RecordingCaptureMode.DataOnly ? lifecycle.State.EndedAtUtc ?? clock.GetUtcNow().UtcDateTime
-            : session.LastMediaAtUtc;
+        session.EndedAtUtc = lifecycle.State.EndedAtUtc ?? clock.GetUtcNow().UtcDateTime;
         session.State = "Completed";
         await projections.SynchronizeLifecycleAsync(session.Id, session.Lifecycle, cancellationToken);
         await WriteTaskLogAsync(session, "Capturing", "Information", "The local broadcast archive is closed; all committed content has been preserved.",

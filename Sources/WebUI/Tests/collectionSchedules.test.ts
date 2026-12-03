@@ -157,7 +157,7 @@ describe('采集调度编辑', () =>
   {
     vi.spyOn(CollectionManagementAPI, 'accounts').mockResolvedValue([])
     vi.spyOn(CollectionManagementAPI, 'workers').mockResolvedValue([])
-    const context = vi.spyOn(CollectionManagementAPI, 'scheduleContext').mockResolvedValue({ timeZone: 'Europe/Berlin' })
+    const context = vi.spyOn(CollectionManagementAPI, 'scheduleContext').mockResolvedValue({ timeZone: 'Europe/Berlin', defaultLiveDataEnabled: true })
     const view = mount(DataCollectionSettingsPanel, { props: { modelValue: defaultDataCollectionSettings(), disabled: false },
       global: { plugins: [i18n], stubs } })
     mounted.push(view)

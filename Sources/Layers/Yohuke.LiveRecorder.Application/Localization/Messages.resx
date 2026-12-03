@@ -84,6 +84,7 @@
   <data name="LIBRARY_ROOM_ID_REQUIRED" xml:space="preserve"><value>请输入直播间号。</value></data>
   <data name="LIBRARY_ROOM_ALREADY_EXISTS" xml:space="preserve"><value>直播间已存在。</value></data>
   <data name="LIBRARY_RECORDING_PARAMETERS_INVALID" xml:space="preserve"><value>录制参数无效。</value></data>
+  <data name="RECORDING_CAPTURE_CHANGE_REQUIRES_UPGRADE" xml:space="preserve"><value>切换这两项采集需要升级当前房间的录像节点。也可以停止采集，等节点释放房间后再更改。</value></data>
   <data name="LIBRARY_ARCHIVE_SOURCE_MISSING" xml:space="preserve"><value>此场次的事件归档文件缺失。</value></data>
   <data name="LIBRARY_ACCESS_DENIED" xml:space="preserve"><value>无权访问该条目。</value></data>
   <data name="LIBRARY_CLIP_NOT_FOUND" xml:space="preserve"><value>切片不存在。</value></data>

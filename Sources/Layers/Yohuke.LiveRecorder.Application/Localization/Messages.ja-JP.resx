@@ -84,6 +84,7 @@
   <data name="LIBRARY_ROOM_ID_REQUIRED" xml:space="preserve"><value>配信ルーム ID を入力してください。</value></data>
   <data name="LIBRARY_ROOM_ALREADY_EXISTS" xml:space="preserve"><value>この配信ルームは既に存在します。</value></data>
   <data name="LIBRARY_RECORDING_PARAMETERS_INVALID" xml:space="preserve"><value>録画パラメーターが無効です。</value></data>
+  <data name="RECORDING_CAPTURE_CHANGE_REQUIRES_UPGRADE" xml:space="preserve"><value>配信中に収集設定を切り替えるには、このルームの録画ノードを更新してください。収集を停止し、ノードがルームを解放してから変更することもできます。</value></data>
   <data name="LIBRARY_ARCHIVE_SOURCE_MISSING" xml:space="preserve"><value>この配信のイベントアーカイブファイルが見つかりません。</value></data>
   <data name="LIBRARY_ACCESS_DENIED" xml:space="preserve"><value>この項目へのアクセス権限がありません。</value></data>
   <data name="LIBRARY_CLIP_NOT_FOUND" xml:space="preserve"><value>クリップが存在しません。</value></data>

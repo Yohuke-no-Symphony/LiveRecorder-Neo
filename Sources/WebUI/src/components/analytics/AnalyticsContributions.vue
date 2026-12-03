@@ -149,6 +149,7 @@ import type {AnalyticsRange} from '@/models/analyticsRange'
 import type {ContributionFilter, ContributionKind, ContributionView} from '@/models/analyticsContributions'
 import {useAnalyticsContributions} from '@/composables/useAnalyticsContributions'
 import {formatDuration, formatMoney, formatNumber} from '@/utilities/format'
+import {isPlayableOffset} from '@/utilities/playableSessionRanges'
 import ContentCard from '@/components/common/ContentCard.vue'
 import ContentLoading from '@/components/common/ContentLoading.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
@@ -160,7 +161,8 @@ import GiftContent from '@/components/events/GiftContent.vue'
 import GuardContent from '@/components/events/GuardContent.vue'
 import RedPocketContent from '@/components/events/RedPocketContent.vue'
 
-const props = withDefaults(defineProps<{ sessionId: string; durationMs: number; range?: AnalyticsRange; refreshKey?: number; playable?: boolean }>(), {playable: true})
+const props = withDefaults(defineProps<{ sessionId: string; durationMs: number; range?: AnalyticsRange; refreshKey?: number; playable?: boolean;
+  playableRanges?: readonly AnalyticsRange[] }>(), {playable: true, playableRanges: () => []})
 const {t} = useI18n()
 const router = useRouter()
 const kind = ref<ContributionKind>('SuperChat')
@@ -224,7 +226,7 @@ function batteryValue(value: number | null): string {
 }
 
 function canPlay(offsetMs: number): boolean {
-  return props.playable && Number.isFinite(offsetMs) && offsetMs >= 0 && offsetMs <= props.durationMs
+  return props.playable && isPlayableOffset(offsetMs, props.playableRanges)
 }
 
 function playbackUrl(offsetMs: number): string {

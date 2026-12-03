@@ -76,7 +76,7 @@
             </router-link>
             <span v-else class="font-weight-medium">{{ target.name || target.roomId }}</span>
             <div class="text-caption muted mt-1">
-              {{ target.roomId }}<template v-if="target.isMonitored"> · {{ t(target.captureMode === 'DataOnly' ? 'archives.captureDataOnly' : 'archives.captureVideo') }}</template>
+              {{ target.roomId }}
             </div>
             <div v-if="target.error" class="text-caption text-error mt-2">{{ target.error }}</div>
           </div>
@@ -87,7 +87,8 @@
         </div>
       </template>
       <template #item.state="{ item }">
-        <StatusChip v-if="'state' in item && item.isMonitored" :status="item.state"/>
+        <StatusChip v-if="'state' in item && (item.videoEnabled || item.liveDataEnabled)"
+                    :status="item.state === 'Recording' && !item.videoEnabled ? 'Live' : item.state"/>
         <span v-else-if="'state' in item">—</span>
         <SkeletonBlock v-else width="4em" height="26px" rounded="8px"/>
       </template>
@@ -99,16 +100,21 @@
         <template v-if="'roomId' in item">{{ qualityOptions.find(option => option.value === item.quality)?.title || t('views.common.globalSettings') }}</template>
         <SkeletonBlock v-else width="7ch"/>
       </template>
-      <template #item.enabled="{ item }">
-        <v-switch v-if="'enabled' in item && item.isMonitored" :model-value="item.enabled" :disabled="busy" density="compact" hide-details
-                  :aria-label="t('views.targets.enableTarget', { name: item.name })"
-                  @update:model-value="toggle(item, !!$event)"/>
-        <span v-else-if="'enabled' in item">—</span>
+      <template #item.videoEnabled="{ item }">
+        <v-switch v-if="'roomId' in item" :model-value="targetSwitchValue(item, 'videoEnabled')" :disabled="busy || saveBusy" density="compact" hide-details
+                  :aria-label="t('views.targets.enableVideoTarget', { name: item.name || item.roomId })"
+                  @update:model-value="toggleCapture(item, 'videoEnabled', !!$event)"/>
+        <SkeletonBlock v-else width="40px" height="20px" rounded="10px"/>
+      </template>
+      <template #item.liveDataEnabled="{ item }">
+        <v-switch v-if="'roomId' in item" :model-value="targetSwitchValue(item, 'liveDataEnabled')" :disabled="busy || saveBusy" density="compact" hide-details
+                  :aria-label="t('views.targets.enableLiveDataTarget', { name: item.name || item.roomId })"
+                  @update:model-value="toggleCapture(item, 'liveDataEnabled', !!$event)"/>
         <SkeletonBlock v-else width="40px" height="20px" rounded="10px"/>
       </template>
       <template #item.dataCollectionEnabled="{ item }">
         <div v-if="'roomId' in item" class="target-collection">
-          <v-switch :model-value="item.dataCollectionEnabled === true" :disabled="busy" density="compact" hide-details
+          <v-switch :model-value="targetSwitchValue(item, 'dataCollectionEnabled')" :disabled="busy || saveBusy" density="compact" hide-details
                     :aria-label="t('views.targets.enablePlatformTarget', { name: item.name || item.roomId })"
                     @update:model-value="togglePlatform(item, !!$event)"/>
           <v-btn icon="mdi-format-list-bulleted" variant="text" size="small" :aria-label="t('views.targets.collectionDetails', { name: item.name || item.roomId })"
@@ -118,7 +124,7 @@
       </template>
       <template #item.actions="{ item }">
         <div v-if="'roomId' in item" class="action-buttons">
-          <v-btn v-if="item.isMonitored" icon="mdi-pencil-outline" size="small" variant="text" :aria-label="t('views.targets.edit')" :disabled="!accounts"
+          <v-btn icon="mdi-pencil-outline" size="small" variant="text" :aria-label="t('views.targets.edit')" :disabled="!accounts || busy || saveBusy"
                  @click="openEdit(item)"/>
           <v-btn v-if="item.isMonitored" icon="mdi-delete-outline" size="small" variant="text" :aria-label="t('views.targets.remove')"
                  @click="deleteTarget = item"/>
@@ -136,29 +142,27 @@
     <v-btn color="primary" prepend-icon="mdi-plus" :disabled="!accounts" @click="openCreate">{{ t('views.targets.add') }}</v-btn>
   </EmptyState>
   <TargetAddDialog v-if="createOpen && accounts" v-model="createOpen" :accounts="accounts"
-                   :monitored-room-ids="targets.filter(target => target.isMonitored).map(target => String(target.roomId))" @added="onTargetAdded"/>
+                   :monitored-room-ids="targets.map(target => String(target.roomId))" @added="onTargetAdded"/>
   <v-dialog :model-value="!!platformTarget" max-width="780" scrollable :persistent="platformBusy" :aria-labelledby="platformTitleId"
             @update:model-value="!$event && (platformTarget = undefined)">
     <ArchiveCollectionPanel v-if="platformTarget" :key="platformTarget.id" :streamer-id="platformTarget.id"
                             :title-id="platformTitleId" :title="t('views.targets.collectionDetails', { name: platformTarget.name || platformTarget.roomId })"
                             @busy="platformBusy = $event" @close="platformTarget = undefined"/>
   </v-dialog>
-  <v-dialog v-model="editOpen" max-width="540" :aria-label="t('views.targets.edit')">
+  <v-dialog v-model="editOpen" max-width="620" :persistent="saveBusy" :aria-label="t('views.targets.edit')">
     <ContentCard :title="t('views.targets.edit')">
       <form class="form-stack" @submit.prevent="saveEdit">
         <v-select v-model="form.accountId" :label="t('views.targets.bilibiliAccount')"
-                  :items="[{ title: t('views.targets.defaultAccount'), value: null }, ...(accounts ?? []).map(account => ({ title: account.userName, value: account.id }))]"/>
-        <RecordingCaptureModeField v-model="form.captureMode" :disabled="saveBusy"/>
-        <v-select v-if="form.captureMode === 'Video'" v-model="form.quality" :label="t('views.common.quality')"
+                  :disabled="saveBusy" :items="[{ title: t('views.targets.defaultAccount'), value: null }, ...(accounts ?? []).map(account => ({ title: account.userName, value: account.id }))]"/>
+        <TargetCollectionFields v-model:video-enabled="form.videoEnabled" v-model:live-data-enabled="form.liveDataEnabled"
+                                v-model:data-collection-enabled="form.dataCollectionEnabled" :disabled="saveBusy"/>
+        <v-select v-if="form.videoEnabled" v-model="form.quality" :label="t('views.common.quality')" :disabled="saveBusy"
                   :items="[{ title: t('views.common.globalSettings'), value: null }, ...qualityOptions]"/>
-        <v-select v-if="form.captureMode === 'Video'" v-model="form.recordDanmu" :label="t('views.targets.recordDanmu')"
-                  :items="[{ title: t('views.common.globalSettings'), value: null }, { title: t('views.targets.record'), value: true }, { title: t('views.targets.doNotRecord'), value: false }]"/>
-        <v-text-field v-if="form.captureMode === 'Video'" v-model.number="form.segmentGiB" :label="t('views.targets.segmentSize')" type="number" min="0"
+        <v-text-field v-if="form.videoEnabled" v-model.number="form.segmentGiB" :label="t('views.targets.segmentSize')" type="number" min="0" :disabled="saveBusy"
                       step="0.5"/>
-        <v-switch v-model="form.enabled" :label="t('views.targets.enableRecording')"/>
         <v-alert v-if="saveError" type="error">{{ saveError }}</v-alert>
         <CardActions embedded>
-          <v-btn variant="text" @click="editOpen = false">{{ t('views.common.cancel') }}</v-btn>
+          <v-btn variant="text" :disabled="saveBusy" @click="editOpen = false">{{ t('views.common.cancel') }}</v-btn>
           <v-btn color="primary" type="submit" :loading="saveBusy">{{ t('views.common.save') }}</v-btn>
         </CardActions>
       </form>
@@ -173,7 +177,7 @@
 <script setup lang="ts">
 import {useI18n} from 'vue-i18n'
 import ContentCard from '@/components/common/ContentCard.vue'
-import RecordingCaptureModeField from '@/components/targets/RecordingCaptureModeField.vue'
+import TargetCollectionFields from '@/components/targets/TargetCollectionFields.vue'
 import CardActions from '@/components/common/CardActions.vue'
 import SkeletonBlock from '@/components/common/SkeletonBlock.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
@@ -186,7 +190,7 @@ import {ArchiveSnapshotsAPI} from '@/apis/ArchiveSnapshotsAPI'
 import {useAction} from '@/composables/useAction'
 import {useContentResource} from '@/composables/useContentResource'
 import {usePolling} from '@/composables/usePolling'
-import type {CollectionTarget} from '@/models/dataCollection'
+import type {CollectionCapturePatch, CollectionTarget} from '@/models/dataCollection'
 import {ARCHIVE_SNAPSHOT_KINDS} from '@/models/archiveSnapshots'
 import {QUALITY_OPTIONS} from '@/models/settings'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -213,11 +217,11 @@ const tab = computed({
 const qualityOptions = computed(() => QUALITY_OPTIONS.map(item => ({value: item.value, title: t(item.titleKey)})))
 const streamers = ref<CollectionTarget[]>()
 const targetsError = ref('')
-const targets = computed(() => streamers.value?.filter(target => target.isMonitored || target.dataCollectionEnabled) ?? [])
+const targets = computed(() => streamers.value?.filter(target => target.isMonitored || target.videoEnabled || target.liveDataEnabled || target.dataCollectionEnabled) ?? [])
 const summary = computed(() => [
-  {title: 'views.targets.recording', value: targets.value.filter(item => item.isMonitored && item.state === 'Recording').length},
+  {title: 'views.targets.recording', value: targets.value.filter(item => item.videoEnabled && item.state === 'Recording').length},
   {title: 'views.targets.platformEnabled', value: targets.value.filter(item => item.dataCollectionEnabled).length},
-  {title: 'views.targets.monitored', value: targets.value.filter(item => item.isMonitored).length},
+  {title: 'views.targets.monitored', value: targets.value.length},
 ])
 type TargetRow = CollectionTarget | {id: string; placeholder: true}
 const placeholderRows: TargetRow[] = [1, 2, 3].map(index => ({id: `loading-${index}`, placeholder: true}))
@@ -229,13 +233,13 @@ const headers = computed(() => [
   {
     key: 'name',
     title: t('views.common.streamer'),
-    width: '22%',
+    width: '20%',
     value: (target: TargetRow) => 'roomId' in target ? target.name || String(target.roomId) : '',
     cellProps: {class: 'py-5'}
   },
-  {key: 'state', title: t('views.common.status'), width: '12%'},
+  {key: 'state', title: t('views.common.status'), width: '10%'},
   {
-    key: 'accountId', title: t('views.targets.account'), width: '15%',
+    key: 'accountId', title: t('views.targets.account'), width: '14%',
     value: (target: TargetRow) => {
       if (!('roomId' in target) || (target.accountId && !accounts.value)) {
         return '—'
@@ -244,10 +248,11 @@ const headers = computed(() => [
     },
     cellProps: {class: 'text-body-2 muted'},
   },
-  {key: 'quality', title: t('views.common.quality'), width: '12%', cellProps: {class: 'text-body-2 muted'}},
-  {key: 'enabled', title: t('views.targets.enableRecording'), width: '11%', value: (target: TargetRow) => 'enabled' in target ? Number(target.enabled) : undefined},
+  {key: 'quality', title: t('views.common.quality'), width: '10%', cellProps: {class: 'text-body-2 muted'}},
+  {key: 'videoEnabled', title: t('views.targets.videoCollection'), width: '10%', value: (target: TargetRow) => 'roomId' in target ? Number(target.videoEnabled) : undefined},
+  {key: 'liveDataEnabled', title: t('views.targets.liveDataCollection'), width: '12%', value: (target: TargetRow) => 'roomId' in target ? Number(target.liveDataEnabled) : undefined},
   {key: 'dataCollectionEnabled', title: t('views.targets.platformCollection'), width: '16%', value: (target: TargetRow) => 'roomId' in target ? Number(target.dataCollectionEnabled === true) : undefined},
-  {key: 'actions', title: '', width: '12%', sortable: false},
+  {key: 'actions', title: '', width: '8%', sortable: false},
 ])
 const createOpen = ref(false)
 const editOpen = ref(false)
@@ -258,27 +263,34 @@ const platformBusy = ref(false)
 const platformTitleId = useId()
 const form = reactive({
   accountId: null as string | null,
-  enabled: true,
+  videoEnabled: true,
+  liveDataEnabled: false,
+  dataCollectionEnabled: false,
   quality: null as number | null,
-  recordDanmu: null as boolean | null,
-  captureMode: 'Video' as 'Video' | 'DataOnly',
   segmentGiB: null as number | null
 })
+let captureBaseline: Required<CollectionCapturePatch> | undefined
+let platformBaseline = false
+type CaptureField = 'videoEnabled' | 'liveDataEnabled' | 'dataCollectionEnabled'
+const pendingSwitch = ref<{ id: string; field: CaptureField; value: boolean }>()
 const {busy, error, run} = useAction()
 const {busy: saveBusy, error: saveError, run: runSave} = useAction()
 
 let targetRequest = 0
 let disposed = false
+let targetController: AbortController | undefined
 
 async function loadTargets(): Promise<void> {
-  if (disposed) {
+  if (disposed || busy.value || saveBusy.value) {
     return
   }
   const request = ++targetRequest
+  targetController?.abort()
+  targetController = new AbortController()
   targetsError.value = ''
   try {
-    const result = await CollectionManagementAPI.targets()
-    if (request === targetRequest) {
+    const result = await CollectionManagementAPI.targets(targetController.signal)
+    if (!disposed && request === targetRequest) {
       streamers.value = result
     }
   } catch (value) {
@@ -297,6 +309,7 @@ function onTargetAdded(target: CollectionTarget): void {
     return
   }
   targetRequest++
+  targetController?.abort()
   const index = streamers.value.findIndex(item => item.id === target.id)
   if (index < 0) {
     streamers.value.push(target)
@@ -306,13 +319,19 @@ function onTargetAdded(target: CollectionTarget): void {
 }
 
 function openEdit(target: CollectionTarget): void {
+  if (busy.value || saveBusy.value) { return }
   editing.value = target
+  captureBaseline = {
+    videoEnabled: target.videoEnabled, liveDataEnabled: target.liveDataEnabled, accountId: target.accountId ?? null,
+    quality: target.quality ?? null, segmentBytes: target.segmentBytes && target.segmentBytes > 0 ? target.segmentBytes : null,
+  }
+  platformBaseline = target.dataCollectionEnabled === true
   Object.assign(form, {
     accountId: target.accountId ?? null,
-    enabled: target.enabled,
+    videoEnabled: target.videoEnabled,
+    liveDataEnabled: target.liveDataEnabled,
+    dataCollectionEnabled: platformBaseline,
     quality: target.quality ?? null,
-    recordDanmu: target.recordDanmu ?? null,
-    captureMode: target.captureMode ?? 'Video',
     segmentGiB: target.segmentBytes ? target.segmentBytes / 1024 ** 3 : null
   })
   saveError.value = ''
@@ -321,62 +340,91 @@ function openEdit(target: CollectionTarget): void {
 
 async function saveEdit(): Promise<void> {
   const target = editing.value
-  if (!target) {
+  if (!target || !captureBaseline || saveBusy.value || busy.value) {
     return
   }
   await runSave(async () => {
-    await MediaAPI.updateStreamer(target.id, {
-      enabled: form.enabled,
-      accountId: form.accountId,
-      quality: form.quality,
-      recordDanmu: form.recordDanmu,
-      captureMode: form.captureMode === (target.captureMode ?? 'Video') ? undefined : form.captureMode,
-      segmentBytes: form.segmentGiB && form.segmentGiB > 0 ? Math.round(form.segmentGiB * 1024 ** 3) : null
-    })
+    targetRequest++
+    targetController?.abort()
+    const patch: CollectionCapturePatch = {}
+    const baseline = captureBaseline!
+    const segmentBytes = form.segmentGiB && form.segmentGiB > 0 ? Math.round(form.segmentGiB * 1024 ** 3) : null
+    if (form.videoEnabled !== baseline.videoEnabled) { patch.videoEnabled = form.videoEnabled }
+    if (form.liveDataEnabled !== baseline.liveDataEnabled) { patch.liveDataEnabled = form.liveDataEnabled }
+    if (form.accountId !== baseline.accountId) { patch.accountId = form.accountId }
+    if (form.quality !== baseline.quality) { patch.quality = form.quality }
+    if (segmentBytes !== baseline.segmentBytes) { patch.segmentBytes = segmentBytes }
+    if (Object.keys(patch).length) {
+      const updated = await CollectionManagementAPI.updateCapture(target.id, patch)
+      if (disposed) { return }
+      onTargetAdded(updated)
+      captureBaseline = {...baseline, ...patch}
+    }
+    if (form.dataCollectionEnabled !== platformBaseline) {
+      const result = await ArchiveSnapshotsAPI.setCollection(target.id, form.dataCollectionEnabled)
+      if (disposed) { return }
+      updatePlatformState(target.id, result.enabled)
+      platformBaseline = result.enabled
+    }
     editOpen.value = false
-    await loadTargets()
   })
 }
 
-async function toggle(target: CollectionTarget, enabled: boolean): Promise<void> {
+function targetSwitchValue(target: CollectionTarget, field: CaptureField): boolean {
+  const draft = pendingSwitch.value
+  return draft?.id === target.id && draft.field === field ? draft.value : target[field] === true
+}
+
+async function toggleCapture(target: CollectionTarget, field: 'videoEnabled' | 'liveDataEnabled', enabled: boolean): Promise<void> {
+  if (busy.value || saveBusy.value || enabled === target[field]) { return }
+  targetRequest++
+  targetController?.abort()
+  pendingSwitch.value = {id: target.id, field, value: enabled}
   await run(async () => {
-    await MediaAPI.updateStreamer(target.id, {
-      enabled,
-      accountId: target.accountId,
-      quality: target.quality,
-      recordDanmu: target.recordDanmu,
-      segmentBytes: target.segmentBytes
-    })
-    await loadTargets()
+    const updated = await CollectionManagementAPI.updateCapture(target.id, {[field]: enabled})
+    if (!disposed) { onTargetAdded(updated) }
   })
+  pendingSwitch.value = undefined
+}
+
+function updatePlatformState(id: string, enabled: boolean): void {
+  const target = streamers.value?.find(item => item.id === id)
+  if (target) { onTargetAdded({...target, dataCollectionEnabled: enabled}) }
 }
 
 async function togglePlatform(target: CollectionTarget, enabled: boolean): Promise<void> {
+  if (busy.value || saveBusy.value || enabled === (target.dataCollectionEnabled === true)) { return }
+  targetRequest++
+  targetController?.abort()
+  pendingSwitch.value = {id: target.id, field: 'dataCollectionEnabled', value: enabled}
   await run(async () => {
-    await ArchiveSnapshotsAPI.setCollection(target.id, enabled)
-    await loadTargets()
+    const result = await ArchiveSnapshotsAPI.setCollection(target.id, enabled)
+    if (!disposed) { updatePlatformState(target.id, result.enabled) }
   })
+  pendingSwitch.value = undefined
 }
 
 async function removeTarget(): Promise<void> {
   if (!deleteTarget.value) {
     return
   }
-  await run(async () => {
+  const removed = await run(async () => {
     await MediaAPI.deleteStreamer(deleteTarget.value!.id);
     deleteTarget.value = undefined;
-    await loadTargets()
+    return true
   })
+  if (removed) { await loadTargets() }
 }
 
 async function loadTargetPage(): Promise<void> {
-  if (tab.value === 'targets') { await Promise.all([loadTargets(), loadAccounts()]) }
+  if (tab.value === 'targets' && !busy.value && !saveBusy.value) { await Promise.all([loadTargets(), loadAccounts()]) }
 }
 watch(tab, loadTargetPage)
 usePolling(loadTargetPage, 10000)
 onScopeDispose(() => {
   disposed = true
   targetRequest++
+  targetController?.abort()
 })
 </script>
 

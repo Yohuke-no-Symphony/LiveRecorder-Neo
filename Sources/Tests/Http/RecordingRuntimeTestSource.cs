@@ -5,10 +5,12 @@ using Yohuke.LiveRecorder.Recording.Worker.Capture;
 
 namespace Yohuke.LiveRecorder.Http.Tests;
 
-internal sealed class RecordingRuntimeTestSource : IRecordingCaptureSource
+internal sealed class RecordingRuntimeTestSource(bool includePaidEvents = false) : IRecordingCaptureSource
 {
     private readonly DateTime liveStartedAtUtc = DateTime.UtcNow.AddMinutes(-1);
     private long eventId;
+    private int subscriptions;
+    internal int Subscriptions => Volatile.Read(ref subscriptions);
 
     public Task<LiveRoomSnapshot> GetRoomAsync(RecordingAssignment assignment, CancellationToken cancellationToken)
     {
@@ -24,19 +26,28 @@ internal sealed class RecordingRuntimeTestSource : IRecordingCaptureSource
 
     public async Task SubscribeEventsAsync(RecordingAssignment assignment, Func<RecordedEventEnvelope, CancellationToken, Task> onEvent, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref subscriptions);
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var now = DateTime.UtcNow;
+            var sequence = Interlocked.Increment(ref eventId);
+            var (kind, command) = (includePaidEvents ? sequence % 3 : 0) switch
+            {
+                1 => ("SuperChat", "SUPER_CHAT_MESSAGE"),
+                2 => ("Guard", "GUARD_BUY"),
+                _ => ("Danmu", "DANMU_MSG")
+            };
             await onEvent(new()
             {
-                EventId = "recording-http-" + Interlocked.Increment(ref eventId),
+                EventId = "recording-http-" + sequence,
                 ReceivedAtUtc = now,
                 SourceTimeUtc = now,
                 UserId = "901",
                 UserName = "远端观众",
                 Text = "录像 Worker 弹幕",
-                Command = "DANMU_MSG"
+                Kind = kind,
+                Command = command
             }, cancellationToken);
             await Task.Delay(100, cancellationToken);
         }

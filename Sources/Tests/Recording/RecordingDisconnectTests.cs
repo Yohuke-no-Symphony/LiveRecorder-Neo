@@ -232,6 +232,7 @@ public sealed class RecordingDisconnectTests
         await using var fixture = await RecordingFixture.CreateAsync(30, publisher: publisher, timeProvider: clock);
         var settings = await fixture.Settings.GetAsync();
         settings.StreamDisconnectTimeoutMinutes = 1;
+        settings.RecordDanmu = false;
         await fixture.Settings.SaveAsync(settings);
         var (_, room) = await fixture.AddRoomAsync(100);
         captureReady.SetResult((fixture, room));
@@ -317,6 +318,7 @@ public sealed class RecordingDisconnectTests
         {
             var settings = await fixture.Settings.GetAsync();
             settings.StreamDisconnectTimeoutMinutes = 1;
+            settings.RecordDanmu = false;
             await fixture.Settings.SaveAsync(settings);
             return fixture;
         }

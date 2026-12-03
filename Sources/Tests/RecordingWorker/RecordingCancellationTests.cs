@@ -72,11 +72,13 @@ public sealed class RecordingCancellationTests
         await source.EventsStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         try
         {
-            await Task.Run(() => active.Update(fixture.Assignment with { ConfigurationRevision = 2, RecordDanmu = false }))
+            await Task.Run(() => active.Update(fixture.Assignment with { ConfigurationRevision = 2,
+                Accounts = [new() { AccountId = "rotated", Uid = 7, Cookie = "SESSDATA=rotated" }] }))
                 .WaitAsync(TimeSpan.FromSeconds(1));
             var callbackCanInspect = await inspected.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-            await Task.Run(() => active.Update(fixture.Assignment with { ConfigurationRevision = 3, RecordDanmu = false }))
+            await Task.Run(() => active.Update(fixture.Assignment with { ConfigurationRevision = 3,
+                Accounts = [new() { AccountId = "rotated-again", Uid = 8, Cookie = "SESSDATA=rotated-again" }] }))
                 .WaitAsync(TimeSpan.FromSeconds(1));
 
             Assert.True(callbackCanInspect);

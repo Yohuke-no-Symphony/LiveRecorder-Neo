@@ -46,6 +46,8 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
             || descriptor.StreamerName.Length > 256 || descriptor.IsClosed && descriptor.EndedAtUtc is null
             || descriptor.EndedAtUtc < descriptor.StartedAtUtc
             || !Enum.IsDefined(descriptor.CaptureMode)
+            || descriptor.EventOffsetOriginUtc is { } origin && (descriptor.Lifecycle?.SupportsIndependentCapture != true
+                || origin.Kind != DateTimeKind.Utc || origin != descriptor.LogicalStartedAtUtc)
             || descriptor.CaptureMode == RecordingCaptureMode.DataOnly && (!descriptor.HasDanmu || descriptor.Lifecycle is null)
             || descriptor.LogicalSessionId is not null && (descriptor.LogicalStartedAtUtc is null || descriptor.LogicalStartedAtUtc > descriptor.StartedAtUtc))
         {
@@ -65,6 +67,12 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
             var receipt = await FindSessionForUploadAsync(assignment, descriptor.SessionId, cancellationToken);
             if (receipt is null)
             {
+                if (descriptor.Lifecycle?.SupportsIndependentCapture == true &&
+                    !await context.Collection<TranscodeWorker>("transcodeWorkers").Find(value => value.Id == workerId &&
+                        value.Capabilities.RecordingVersion >= RecordingAssignment.LIVE_CAPTURE_SWITCH_VERSION).AnyAsync(cancellationToken))
+                {
+                    throw new InfrastructureException("当前录像节点尚未声明独立直播采集能力。", 409);
+                }
                 if (assignment.State == "Released" || descriptor.IsClosed || await context.Collection<BroadcastSession>("sessions").Find(value => value.Id == descriptor.SessionId).AnyAsync(cancellationToken))
                 {
                     throw new InfrastructureException("录像场次身份已被使用。", 409);
@@ -85,8 +93,20 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
                 if (descriptor.LogicalSessionId is { } logicalId && logicalId != descriptor.SessionId)
                 {
                     var logical = await context.Collection<BroadcastSession>("sessions").Find(value => value.Id == logicalId)
-                        .FirstOrDefaultAsync(cancellationToken) ?? throw new InfrastructureException("接续逻辑场次不存在。", 409);
-                    receipt.DirectoryPath = Path.Combine(logical.DirectoryPath, ".captures", descriptor.SessionId);
+                        .FirstOrDefaultAsync(cancellationToken);
+                    var root = logical?.DirectoryPath;
+                    if (root is null && descriptor.Lifecycle?.SupportsIndependentCapture == true)
+                    {
+                        root = await Sessions.Find(value => value.Id == logicalId && value.AssignmentId == assignmentId &&
+                                value.Generation == generation && value.Descriptor.LogicalSessionId == logicalId &&
+                                value.Descriptor.LogicalStartedAtUtc == descriptor.LogicalStartedAtUtc &&
+                                value.Descriptor.Lifecycle != null && value.Descriptor.Lifecycle.SupportsIndependentCapture &&
+                                value.Descriptor.Lifecycle.EndReason == RecordingSessionEndReason.None &&
+                                !value.Retired && !value.LibraryPublished)
+                            .Project(value => value.DirectoryPath).FirstOrDefaultAsync(cancellationToken);
+                    }
+                    receipt.DirectoryPath = Path.Combine(root ?? throw new InfrastructureException("接续逻辑场次不存在。", 409),
+                        ".captures", descriptor.SessionId);
                 }
                 if (descriptor.LogicalSessionId is not null)
                 {
@@ -109,6 +129,8 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
                     && descriptor.LogicalStartedAtUtc?.Ticks / TimeSpan.TicksPerMillisecond == receipt.Descriptor.StartedAtUtc.Ticks / TimeSpan.TicksPerMillisecond;
                 if (receipt.Descriptor.StartedAtUtc.Ticks / TimeSpan.TicksPerMillisecond != descriptor.StartedAtUtc.Ticks / TimeSpan.TicksPerMillisecond
                     || receipt.Descriptor.LiveTime != descriptor.LiveTime || receipt.Descriptor.CaptureMode != descriptor.CaptureMode
+                    || receipt.Descriptor.EventOffsetOriginUtc?.Ticks / TimeSpan.TicksPerMillisecond !=
+                        descriptor.EventOffsetOriginUtc?.Ticks / TimeSpan.TicksPerMillisecond
                     || !upgrading && (receipt.Descriptor.LogicalSessionId != descriptor.LogicalSessionId
                         || receipt.Descriptor.LogicalStartedAtUtc?.Ticks / TimeSpan.TicksPerMillisecond != descriptor.LogicalStartedAtUtc?.Ticks / TimeSpan.TicksPerMillisecond))
                 {
@@ -130,7 +152,7 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
                 if (descriptor.IsClosed)
                 {
                     var segments = await Segments.Find(value => value.SessionId == receipt.Id).ToListAsync(cancellationToken);
-                    if (descriptor.CaptureMode == RecordingCaptureMode.Video && segments.Count == 0
+                    if (descriptor.CaptureMode == RecordingCaptureMode.Video && segments.Count == 0 && descriptor.Lifecycle?.SupportsIndependentCapture != true
                         || segments.Any(value => value.Commit is not { IsClosed: true })
                         || descriptor.HasDanmu && receipt.Events is not { IsClosed: true })
                     {
@@ -477,7 +499,8 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
             await PublishFilePrefixAsync(input, Path.Combine(directory, "事件.jsonl"), commit.CommittedBytes, cancellationToken);
             await PublishFilePrefixAsync(index, Path.Combine(directory, "事件.index.jsonl"), commit.IndexCommittedBytes, cancellationToken, true);
             session.Events = commit;
-            session.Published |= session.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly;
+            session.Published |= session.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly ||
+                session.Descriptor.Lifecycle?.SupportsIndependentCapture == true && commit.CommittedBytes > 0;
             await Sessions.UpdateOneAsync(value => value.Id == session.Id && value.AssignmentId == assignmentId,
                 Builders<RecordingSessionReceipt>.Update.Set(value => value.Events, commit).Set(value => value.Published, session.Published),
                 cancellationToken: cancellationToken);
@@ -542,6 +565,10 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
             {
                 throw new InfrastructureException("录像场次尚未完成封口。", 409);
             }
+        }
+        if (assignment.Definition?.EndBroadcastOnStop == true && worker.Capabilities.RecordingVersion < RecordingAssignment.LIVE_CAPTURE_SWITCH_VERSION)
+        {
+            await projections.CompleteStoppedLegacySessionsAsync(sessions, cancellationToken);
         }
         await ownership.ReleaseWorkerAsync(assignment, cancellationToken);
         var staging = MediaPaths.Resolve(paths.RecordsDirectory, Path.Combine(".work", "recording", assignmentId));
@@ -644,6 +671,10 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
     {
         if (!receipt.Published)
         {
+            if (receipt.Descriptor is { IsClosed: true, Lifecycle.SupportsIndependentCapture: true })
+            {
+                await projections.CloseUnpublishedCaptureAsync(assignment, receipt, cancellationToken);
+            }
             return;
         }
         await RequireActiveLibraryAsync(receipt, cancellationToken);
@@ -772,9 +803,10 @@ public sealed class RecordingIngestService(IMongoContext context, IAppPaths path
         if (!receipt.Published)
         {
             var directory = MediaPaths.Resolve(paths.RecordsDirectory, receipt.DirectoryPath);
-            if (Directory.Exists(directory))
+            if (Directory.Exists(directory) && (receipt.Descriptor.Lifecycle?.SupportsIndependentCapture != true ||
+                !Directory.EnumerateFileSystemEntries(directory).Any()))
             {
-                Directory.Delete(directory, true);
+                Directory.Delete(directory, receipt.Descriptor.Lifecycle?.SupportsIndependentCapture != true);
             }
         }
     }

@@ -37,6 +37,8 @@ public sealed class RecordingSessionTaskService(IMongoContext context, Recording
                 || previous.Generation != assignment.Generation
                 || previous.Descriptor.StartedAtUtc.Ticks / TimeSpan.TicksPerMillisecond != item.Descriptor.StartedAtUtc.Ticks / TimeSpan.TicksPerMillisecond
                 || previous.Descriptor.LiveTime != item.Descriptor.LiveTime || previous.Descriptor.CaptureMode != item.Descriptor.CaptureMode
+                || previous.Descriptor.EventOffsetOriginUtc?.Ticks / TimeSpan.TicksPerMillisecond !=
+                    item.Descriptor.EventOffsetOriginUtc?.Ticks / TimeSpan.TicksPerMillisecond
                 || (previous.Descriptor.LogicalSessionId ?? previous.Descriptor.SessionId) != (item.Descriptor.LogicalSessionId ?? item.Descriptor.SessionId)
                 || (previous.Descriptor.LogicalStartedAtUtc ?? previous.Descriptor.StartedAtUtc).Ticks / TimeSpan.TicksPerMillisecond
                     != (item.Descriptor.LogicalStartedAtUtc ?? item.Descriptor.StartedAtUtc).Ticks / TimeSpan.TicksPerMillisecond))
@@ -78,6 +80,8 @@ public sealed class RecordingSessionTaskService(IMongoContext context, Recording
             }
         }
         if (descriptor.RoomId <= 0 || descriptor.StartedAtUtc == default || descriptor.Title.Length > 1024
+            || descriptor.EventOffsetOriginUtc is { } origin && (origin.Kind != DateTimeKind.Utc ||
+                origin != descriptor.LogicalStartedAtUtc || descriptor.Lifecycle?.SupportsIndependentCapture != true)
             || descriptor.StreamerName.Length > 256 || descriptor.CoverUrl.Length > 4096
             || !Enum.IsDefined(descriptor.CaptureMode)
             || descriptor.IsClosed && descriptor.EndedAtUtc is null || descriptor.EndedAtUtc < descriptor.StartedAtUtc

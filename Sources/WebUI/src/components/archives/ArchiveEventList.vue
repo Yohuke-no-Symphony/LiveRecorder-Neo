@@ -11,7 +11,7 @@
     <ContentLoading v-if="loading && !events.length"/>
     <ul v-else-if="events.length" class="archive-events">
       <li v-for="event in events" :key="event.sequence" :class="{'linked-event': event.sequence === linkedSequence}">
-        <EventMessageRow :session-id="session.id" :event="event" :read-only="!canPlay" @seek="play"/>
+        <EventMessageRow :session-id="session.id" :event="event" :read-only="!canPlayOffset(event.offsetMs)" @seek="play"/>
       </li>
     </ul>
     <EmptyState v-else-if="!error" :title="t('archives.eventsEmpty')" icon="mdi-message-text-outline"/>
@@ -28,6 +28,8 @@ import {useI18n} from 'vue-i18n'
 import {LiveArchiveAPI} from '@/apis/LiveArchiveAPI'
 import type {LiveArchiveSession} from '@/models/liveArchive'
 import type {EventKind, RecordedEvent} from '@/models/media'
+import type {AnalyticsRange} from '@/models/analyticsRange'
+import {isPlayableOffset} from '@/utilities/playableSessionRanges'
 import CardActions from '@/components/common/CardActions.vue'
 import CardHeader from '@/components/common/CardHeader.vue'
 import ContentLoadError from '@/components/common/ContentLoadError.vue'
@@ -35,7 +37,7 @@ import ContentLoading from '@/components/common/ContentLoading.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import EventMessageRow from '@/components/events/EventMessageRow.vue'
 
-const props = defineProps<{session: LiveArchiveSession; canPlay: boolean}>()
+const props = withDefaults(defineProps<{session: LiveArchiveSession; canPlay: boolean; playableRanges?: readonly AnalyticsRange[]}>(), {playableRanges: () => []})
 const route = useRoute()
 const router = useRouter()
 const {t} = useI18n()
@@ -52,9 +54,10 @@ const linkedSequence = computed(() => {
   const value = Number(route.query.event)
   return Number.isSafeInteger(value) && value > 0 ? value : undefined
 })
+const eventDurationMs = computed(() => Math.max(props.session.durationMs, props.session.analysisDurationMs ?? 0))
 const initialOffset = computed(() => {
   const value = Number(route.query.at)
-  return Number.isFinite(value) && value > 0 ? Math.min(value, props.session.durationMs) : 0
+  return Number.isFinite(value) && value > 0 ? Math.min(value, eventDurationMs.value) : 0
 })
 const events = ref<RecordedEvent[]>([])
 const nextCursor = ref<number>()
@@ -63,9 +66,13 @@ const error = ref('')
 let request: AbortController | undefined
 
 function play(offsetMs: number): void {
-  if (props.canPlay) {
+  if (canPlayOffset(offsetMs)) {
     void router.push({path: `/sessions/${props.session.id}`, query: {at: Math.floor(offsetMs)}})
   }
+}
+
+function canPlayOffset(offsetMs: number): boolean {
+  return props.canPlay && isPlayableOffset(offsetMs, props.playableRanges)
 }
 
 async function load(append = false): Promise<void> {
@@ -84,7 +91,7 @@ async function load(append = false): Promise<void> {
   try {
     const page = await LiveArchiveAPI.events(props.session.id, {
       fromMs,
-      toMs: Math.max(fromMs, props.session.durationMs),
+      toMs: Math.max(fromMs, eventDurationMs.value),
       cursor,
       kind: kind.value ?? undefined,
       limit: 100,

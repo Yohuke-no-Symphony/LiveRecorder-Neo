@@ -130,8 +130,10 @@ public sealed class SessionArchiveService(IMongoContext context, TimeProvider ti
         return SessionTimeline.Build(session, segments, nowUtc);
     }
 
-    internal static bool UsesMediaTimeline(BroadcastSession session) => session.MediaState == SessionMediaState.Available ||
-        session.MediaState != SessionMediaState.None && !session.ArchiveAnalysisDurationMs.HasValue;
+    internal static bool UsesMediaTimeline(BroadcastSession session) =>
+        !(session.Lifecycle?.SupportsIndependentCapture == true && session.ArchiveState == SessionArchiveState.Available
+            && session.ArchiveAnalysisDurationMs.HasValue) && (session.MediaState == SessionMediaState.Available ||
+            session.MediaState != SessionMediaState.None && !session.ArchiveAnalysisDurationMs.HasValue);
 
     private static double Elapsed(BroadcastSession session, DateTime nowUtc) =>
         Math.Max(0, ((session.EndedAtUtc ?? nowUtc) - session.StartedAtUtc).TotalMilliseconds);

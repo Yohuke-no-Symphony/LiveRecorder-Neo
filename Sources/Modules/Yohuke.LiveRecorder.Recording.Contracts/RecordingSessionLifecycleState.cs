@@ -6,6 +6,8 @@ public sealed record RecordingSessionLifecycleState
     public long Revision { get; set; }
     public DateTime? LastMediaReceivedAtUtc { get; set; }
     public DateTime? TimeoutAnchorUtc { get; set; }
+    public bool SupportsIndependentCapture { get; set; }
+    public bool? MediaTimeoutEnabled { get; set; }
     public DateTime? OfflineSinceUtc { get; set; }
     public DateTime? LastObservationAtUtc { get; set; }
     public bool? LastObservedIsLive { get; set; }

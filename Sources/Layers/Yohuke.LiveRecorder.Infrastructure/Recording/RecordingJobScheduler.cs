@@ -148,7 +148,8 @@ public sealed class RecordingJobScheduler(IMongoContext context, IAppPaths paths
     {
         var ids = sources.Where(value => value.AssignmentId == assignment.Id && value.Generation == assignment.Generation
                 && (value.Descriptor.LogicalSessionId ?? value.Descriptor.SessionId) == logicalId
-                && (value.CapturedDurationMs > 0 || value.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly))
+                && (value.CapturedDurationMs > 0 || value.Descriptor.CaptureMode == RecordingCaptureMode.DataOnly
+                    || value.Descriptor.Lifecycle?.SupportsIndependentCapture == true))
             .Select(value => value.Descriptor.SessionId).ToHashSet(StringComparer.Ordinal);
         if (currentCaptureId is not null)
         {
@@ -179,8 +180,10 @@ public sealed class RecordingJobScheduler(IMongoContext context, IAppPaths paths
         var continuation = worker.Capabilities.RecordingVersion >= 2
             ? await projections.GetContinuationAsync(assignment.TargetId, cancellationToken) : null;
         var captureMode = target?.CaptureMode ?? assignment.Definition?.CaptureMode ?? RecordingCaptureMode.Video;
-        var supported = worker.Capabilities.RecordingVersion >= RecordingAssignment.DATA_ONLY_WORKER_VERSION
-            || captureMode == RecordingCaptureMode.Video && continuation?.CaptureMode != RecordingCaptureMode.DataOnly;
+        var supported = (worker.Capabilities.RecordingVersion >= RecordingAssignment.DATA_ONLY_WORKER_VERSION
+            || captureMode == RecordingCaptureMode.Video && continuation?.CaptureMode != RecordingCaptureMode.DataOnly)
+            && (continuation?.Lifecycle.SupportsIndependentCapture != true ||
+                worker.Capabilities.RecordingVersion >= RecordingAssignment.LIVE_CAPTURE_SWITCH_VERSION);
         var enabled = worker.Enabled && target is { Enabled: true, IsMonitored: true } && assignment.State == "Owned" && supported;
         if (!enabled && assignment.State == "Owned")
         {
@@ -191,8 +194,10 @@ public sealed class RecordingJobScheduler(IMongoContext context, IAppPaths paths
         {
             AssignmentId = assignment.Id, Generation = assignment.Generation, WorkerId = assignment.OwnerId, TargetId = assignment.TargetId,
             RoomId = assignment.RoomId, Name = target?.Name ?? assignment.Definition?.Name ?? "", Enabled = enabled,
+            EndBroadcastOnStop = target is null || !target.Enabled || !target.IsMonitored,
             Quality = target?.Quality ?? settings.Quality, SegmentBytes = target?.SegmentBytes ?? settings.SegmentBytes,
-            RecordDanmu = target?.RecordDanmu ?? settings.RecordDanmu, SessionGraceMinutes = settings.SessionGraceMinutes,
+            RecordDanmu = captureMode == RecordingCaptureMode.DataOnly || (target?.RecordDanmu ?? settings.RecordDanmu),
+            SessionGraceMinutes = settings.SessionGraceMinutes,
             RecordingTimeoutMinutes = settings.StreamDisconnectTimeoutMinutes, MonitorIntervalSeconds = settings.MonitorIntervalSeconds,
             TimeZone = settings.TimeZone, CaptureMode = supported ? captureMode : RecordingCaptureMode.Video,
             Continuation = supported ? continuation : null

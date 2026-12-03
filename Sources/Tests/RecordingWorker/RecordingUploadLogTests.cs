@@ -17,18 +17,20 @@ public sealed class RecordingUploadLogTests
 {
     /// <summary>Event-only captures are finalized and acknowledged even when the event stream was empty.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DataOnlyBroadcastPublishesWithoutAReportedMediaSegment(bool hasEvent)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task IndependentCapturesRegisterWithoutAReportedMediaSegment(bool hasEvent, bool video)
     {
         using var fixture = new RecordingWorkerFixture();
         using var spool = fixture.Spool();
-        var assignment = fixture.Assignment with { CaptureMode = RecordingCaptureMode.DataOnly };
+        var assignment = fixture.Assignment with { CaptureMode = video ? RecordingCaptureMode.Video : RecordingCaptureMode.DataOnly };
         spool.SaveAssignment(assignment, fixture.DirectoryPath);
         var session = spool.CreateSession(assignment, new()
         {
             SessionId = "data-session", RoomId = assignment.RoomId, StartedAtUtc = DateTime.UtcNow,
-            CaptureMode = assignment.CaptureMode, HasDanmu = true, Lifecycle = new()
+            CaptureMode = assignment.CaptureMode, HasDanmu = true, Lifecycle = new() { SupportsIndependentCapture = video }
         }, fixture.DirectoryPath);
         if (hasEvent)
         {

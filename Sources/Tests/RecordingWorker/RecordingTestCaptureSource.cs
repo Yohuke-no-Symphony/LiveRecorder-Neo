@@ -13,6 +13,8 @@ internal sealed class RecordingTestCaptureSource(Action? onCancellation = null) 
     internal DateTime LiveStartedAtUtc { get; set; } = DateTime.UnixEpoch;
     internal int Queries { get; private set; }
     internal int StreamResolutions { get; private set; }
+    internal int Subscriptions { get; private set; }
+    internal Exception? StreamFailure { get; set; }
     private Func<RecordedEventEnvelope, CancellationToken, Task>? eventHandler;
 
     public Task<LiveRoomSnapshot> GetRoomAsync(RecordingAssignment assignment, CancellationToken cancellationToken)
@@ -26,9 +28,15 @@ internal sealed class RecordingTestCaptureSource(Action? onCancellation = null) 
         Kind = "RoomState", Command = command, Text = command, ReceivedAtUtc = receivedAtUtc
     }, CancellationToken.None);
 
+    internal Task EmitEventAsync(RecordedEventEnvelope item) => eventHandler!(item, CancellationToken.None);
+
     public Task<LiveStreamDescriptor> ResolveStreamAsync(RecordingAssignment assignment, CancellationToken cancellationToken)
     {
         StreamResolutions++;
+        if (StreamFailure is { } failure)
+        {
+            return Task.FromException<LiveStreamDescriptor>(failure);
+        }
         return Task.FromResult(new LiveStreamDescriptor("https://capture.invalid/live.flv", new Dictionary<string, string>(), 10000, "avc", "flv"));
     }
 
@@ -38,6 +46,7 @@ internal sealed class RecordingTestCaptureSource(Action? onCancellation = null) 
         var stopped = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
         await using var registration = onCancellation is null ? default : cancellationToken.Register(onCancellation);
         eventHandler = onEvent;
+        Subscriptions++;
         EventsStarted.TrySetResult();
         try
         {

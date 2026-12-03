@@ -17,7 +17,7 @@
     <p class="muted mb-4">{{ session.roomId }} · {{ formatDate(session.startedAtUtc) }} · {{ t(`archives.media.${session.mediaState}`) }}</p>
     <v-alert v-if="downloadError" type="error" variant="tonal" class="mb-4">{{ downloadError }}</v-alert>
     <v-alert v-if="session.archiveState === 'Missing'" type="warning" variant="tonal">{{ t('archives.eventsMissing') }}</v-alert>
-    <ArchiveEventList v-else :key="session.id" :session="session" :can-play="canPlay"/>
+    <ArchiveEventList v-else :key="session.id" :session="session" :can-play="canPlay" :playable-ranges="playbackRanges"/>
   </template>
   <ConfirmDialog v-model="confirmOpen" :title="t('archives.purge')" :message="t('archives.purgeConfirm')"
                  :action-label="t('archives.purge')" :busy="purging" :error="purgeError" danger @confirm="purge"/>
@@ -30,6 +30,7 @@ import {useRoute, useRouter} from 'vue-router'
 import {LiveArchiveAPI} from '@/apis/LiveArchiveAPI'
 import {useAuthStore} from '@/stores/auth'
 import {useAction} from '@/composables/useAction'
+import {useSessionPlayableRanges} from '@/composables/useSessionPlayableRanges'
 import {saveDownloadedFile} from '@/utilities/downloadFile'
 import {formatDate} from '@/utilities/format'
 import type {LiveArchiveSession} from '@/models/liveArchive'
@@ -46,7 +47,9 @@ const router = useRouter()
 const session = ref<LiveArchiveSession>()
 const detailError = ref('')
 const confirmOpen = ref(false)
-const canPlay = computed(() => auth.canViewRecordings && session.value?.mediaState === 'Available')
+const mediaAvailable = computed(() => auth.canViewRecordings && session.value?.mediaState === 'Available')
+const playbackRanges = useSessionPlayableRanges(() => session.value?.id, mediaAvailable, session)
+const canPlay = computed(() => mediaAvailable.value && playbackRanges.value.length > 0)
 const hasArchive = computed(() => session.value?.archiveState === 'Available' || session.value?.archiveState === 'Legacy')
 const canPurge = computed(() => Boolean(session.value?.endedAtUtc && (hasArchive.value || session.value.archiveState === 'Missing')))
 const streamerRoute = computed(() => ({name: 'archive-streamer-live', params: {streamerId: session.value?.streamerId ?? ''}}))

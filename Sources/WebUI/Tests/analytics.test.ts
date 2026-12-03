@@ -17,8 +17,8 @@ import { formatMoney } from '../src/utilities/format'
 import { i18n } from '../src/plugins/i18n'
 import { useAuthStore } from '../src/stores/auth'
 
-const { sessions, streamers, analytics, sessionDetail, timeline } = vi.hoisted(() => ({ sessions: vi.fn(), streamers: vi.fn(), analytics: vi.fn(), sessionDetail: vi.fn(), timeline: vi.fn() }))
-vi.mock('../src/apis/MediaAPI', () => ({ MediaAPI: { sessions, streamers, analytics, session: sessionDetail, timeline, avatar: (id: string) => `/api/streamers/${id}/avatar` } }))
+const { sessions, streamers, analytics, sessionDetail, mediaDetail, timeline } = vi.hoisted(() => ({ sessions: vi.fn(), streamers: vi.fn(), analytics: vi.fn(), sessionDetail: vi.fn(), mediaDetail: vi.fn(), timeline: vi.fn() }))
+vi.mock('../src/apis/MediaAPI', () => ({ MediaAPI: { sessions, streamers, analytics, session: mediaDetail, timeline, avatar: (id: string) => `/api/streamers/${id}/avatar` } }))
 vi.mock('../src/apis/LiveArchiveAPI', () => ({ LiveArchiveAPI: { sessions, streamers, session: sessionDetail, timeline, cover: (id: string) => `/api/live-archives/${id}/cover` } }))
 const { aiStatus } = vi.hoisted(() => ({ aiStatus: vi.fn() }))
 vi.mock('../src/apis/AiAnalysisAPI', () => ({ AiAnalysisAPI: { liveMarkerStatus: aiStatus } }))
@@ -82,11 +82,41 @@ beforeEach(() =>
   analytics.mockResolvedValue(report())
   timeline.mockResolvedValue({ durationMs: 60000, bucketWidthMs: 60000, revision: 'test', heat: [], markers: [] })
   sessionDetail.mockImplementation(async (id: string) => source(id))
+  mediaDetail.mockResolvedValue({segments: [], durationMs: 0})
 })
 afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); vi.useRealTimers(); vi.restoreAllMocks(); i18n.global.locale.value = 'zh-CN' })
 
 describe('分析流水与分类', () =>
 {
+  it('完整归档分析时长独立于视频时长，回放仅传递实际视频段区间', async () =>
+  {
+    sessionDetail.mockImplementation(async (id: string) => ({...source(id), mediaState: 'Available', durationMs: 65000, analysisDurationMs: 120000}))
+    mediaDetail.mockResolvedValue({durationMs: 65000, segments: [
+      {startOffsetMs: 1000, durationMs: 20000, committedBytes: 100},
+      {startOffsetMs: 40000, durationMs: 25000, committedBytes: 100},
+    ]})
+    const {wrapper, auth} = await mountView()
+    auth.user = {id: 'admin', displayName: '', email: '', role: 'Admin', status: 'Active', permissions: []}
+    await flushPromises()
+    const contributions = wrapper.getComponent({name: 'AnalyticsContributions'})
+    expect(contributions.props('durationMs')).toBe(120000)
+    expect(contributions.props('playableRanges')).toEqual([{fromMs: 1000, toMs: 21000}, {fromMs: 40000, toMs: 65000}])
+    expect(wrapper.getComponent(RelationshipCharts).props('durationMs')).toBe(120000)
+    expect(mediaDetail).toHaveBeenCalledWith('s1', expect.any(AbortSignal))
+  })
+
+  it('纯数据归档保留完整统计但不读取录像或提供回放区间', async () =>
+  {
+    sessionDetail.mockImplementation(async (id: string) => ({...source(id), mediaState: 'None', analysisDurationMs: 120000}))
+    const {wrapper, auth} = await mountView()
+    auth.user = {id: 'admin', displayName: '', email: '', role: 'Admin', status: 'Active', permissions: []}
+    await flushPromises()
+    const contributions = wrapper.getComponent({name: 'AnalyticsContributions'})
+    expect(contributions.props('durationMs')).toBe(120000)
+    expect(contributions.props('playable')).toBe(false)
+    expect(contributions.props('playableRanges')).toEqual([])
+    expect(mediaDetail).not.toHaveBeenCalled()
+  })
   it('查找场次与读取报表期间保持加载反馈，场次详情较慢时先展示已到达的统计', async () =>
   {
     const lookup = deferred<LiveArchiveSession[]>()

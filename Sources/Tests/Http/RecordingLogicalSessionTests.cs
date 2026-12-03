@@ -16,9 +16,69 @@ namespace Yohuke.LiveRecorder.Http.Tests;
 /// <summary>验证多个物理采集来源对同一逻辑场次的持续投影。</summary>
 public sealed class RecordingLogicalSessionTests
 {
+    [MongoHttpFact]
+    public async Task EmptyFirstVideoCaptureCanAnchorLaterLiveEventsWithoutChangingTheirOffsets()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        var services = fixture.App.Services;
+        await services.GetServices<IHostedService>().OfType<RecordingSupervisor>().Single().StopAsync(default);
+        var worker = (await services.GetRequiredService<TranscodeWorkerService>().CreateAsync("独立采集节点", "Recording", default)).Worker;
+        var target = new Streamer { RoomId = 7451, Uid = 121 };
+        await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(target);
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").UpdateOneAsync(row => row.Id == worker.Id,
+            Builders<TranscodeWorker>.Update.Set(row => row.Capabilities.RecordingVersion, RecordingAssignment.LIVE_CAPTURE_SWITCH_VERSION));
+        var ownership = services.GetRequiredService<RecordingOwnershipService>();
+        var assignment = (await ownership.TryAcquireWorkerAsync(target, worker.Id, default))!;
+        var token = ownership.Token(assignment);
+        var ingestion = services.GetRequiredService<RecordingIngestService>();
+        var started = new DateTime(2026, 12, 1, 7, 0, 0, DateTimeKind.Utc);
+        var anchor = new RecordingSessionDescriptor
+        {
+            SessionId = "empty-video-anchor", LogicalSessionId = "empty-video-anchor", RoomId = target.RoomId,
+            StartedAtUtc = started, LogicalStartedAtUtc = started, EventOffsetOriginUtc = started,
+            Lifecycle = new() { SupportsIndependentCapture = true, Revision = 1, LastObservationAtUtc = started }
+        };
+        Task Register(RecordingSessionDescriptor descriptor) =>
+            ingestion.RegisterSessionAsync(worker.Id, assignment.Id, assignment.Generation, token, descriptor, default);
+        await Register(anchor);
+        await Register(anchor with { IsClosed = true, EndedAtUtc = started.AddMinutes(1) });
+        var sessions = fixture.Context.Collection<BroadcastSession>("sessions");
+        Assert.False(await sessions.Find(row => row.Id == anchor.SessionId).AnyAsync());
+        var events = anchor with
+        {
+            SessionId = "continued-events", CaptureMode = RecordingCaptureMode.DataOnly,
+            StartedAtUtc = started.AddMinutes(1), HasDanmu = true
+        };
+        await Register(events);
+        await ingestion.CommitEventsAsync(worker.Id, assignment.Id, assignment.Generation, token, events.SessionId,
+            new() { IndexSha256 = Convert.ToHexStringLower(SHA256.HashData([])), IsClosed = true }, default);
+        var end = started.AddMinutes(3);
+        await Register(events with
+        {
+            IsClosed = true, EndedAtUtc = end, Lifecycle = anchor.Lifecycle! with
+            {
+                Revision = 2, EndReason = RecordingSessionEndReason.MonitoringStopped, EndedAtUtc = end
+            }
+        });
+        var session = await sessions.Find(row => row.StreamerId == target.Id).SingleAsync();
+        Assert.Equal(anchor.SessionId, session.Id);
+        Assert.Equal("Completed", session.State);
+        Assert.Equal(SessionMediaState.None, session.MediaState);
+        Assert.Equal(end, session.EndedAtUtc);
+        Assert.Equal(180000d, session.ArchiveAnalysisDurationMs);
+        Assert.All(session.EventSources, source => Assert.Equal(0, source.StartOffsetMs));
+        Assert.Contains(session.EventSources, source => source.DirectoryPath == Path.Combine(session.DirectoryPath, ".captures", events.SessionId));
+    }
+
     /// <summary>仅数据补传以封口的事件归档完成，原场次不会接受视频片段。</summary>
     [MongoHttpFact]
-    public async Task DataOnlyIngestPublishesACompletedZeroSegmentSession()
+    public Task DataOnlyIngestPublishesACompletedZeroSegmentSession() => VerifyDataOnlyCompletionAsync(false);
+
+    [MongoHttpFact]
+    public Task ExplicitTargetStopClosesALegacyWorkersDrainedLogicalSession() => VerifyDataOnlyCompletionAsync(true);
+
+    private static async Task VerifyDataOnlyCompletionAsync(bool stopFromServer)
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
         await fixture.InstallAsync();
@@ -53,11 +113,22 @@ public sealed class RecordingLogicalSessionTests
             IsClosed = true, EndedAtUtc = ended, Lifecycle = new()
             {
                 Revision = 2, LastObservedIsLive = false, LastObservationAtUtc = ended,
-                EndReason = RecordingSessionEndReason.OfflineGraceExpired, EndedAtUtc = ended
+                EndReason = stopFromServer ? RecordingSessionEndReason.None : RecordingSessionEndReason.OfflineGraceExpired,
+                EndedAtUtc = stopFromServer ? null : ended
             }
         };
         await ingestion.RegisterSessionAsync(worker.Id, assignment.Id, assignment.Generation, token, closed, CancellationToken.None);
         await ingestion.RegisterSessionAsync(worker.Id, assignment.Id, assignment.Generation, token, closed, CancellationToken.None);
+        if (stopFromServer)
+        {
+            await fixture.Context.Collection<Streamer>("streamers").UpdateOneAsync(row => row.Id == target.Id,
+                Builders<Streamer>.Update.Set(row => row.Enabled, false));
+            await fixture.Context.Collection<RecordingAssignmentRecord>("recordingAssignments").UpdateOneAsync(row => row.Id == assignment.Id,
+                Builders<RecordingAssignmentRecord>.Update.Set(row => row.Definition, new RecordingAssignment { EndBroadcastOnStop = true }));
+            await ownership.RequestStopAsync(assignment.Id, default);
+            await ingestion.StopAsync(worker.Id, assignment.Id, assignment.Generation, token,
+                new RecordingStopAcknowledgement { SessionIds = [descriptor.SessionId] }, default);
+        }
 
         var session = await fixture.Context.Collection<BroadcastSession>("sessions").Find(value => value.Id == descriptor.SessionId).SingleAsync();
         Assert.Equal("Completed", session.State);

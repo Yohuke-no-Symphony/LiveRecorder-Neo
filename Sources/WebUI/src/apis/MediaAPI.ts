@@ -30,12 +30,13 @@ function trashPath(management: boolean): string
 
 export const MediaAPI = {
   streamers: () => request<Streamer[]>('streamers'),
-  createStreamer: (body: { roomId: number; accountId?: string | null; enabled?: boolean; captureMode?: RecordingCaptureMode }) => post<CollectionTarget>('streamers', body),
+  createStreamer: (body: { roomId: number; accountId?: string | null; enabled?: boolean; captureMode?: RecordingCaptureMode;
+    videoEnabled?: boolean; liveDataEnabled?: boolean; dataCollectionEnabled?: boolean }) => post<CollectionTarget>('streamers', body),
   updateStreamer: (id: string, body: { enabled: boolean; accountId?: string | null; quality?: number | null; recordDanmu?: boolean | null; segmentBytes?: number | null; captureMode?: RecordingCaptureMode }) => put<CollectionTarget>(`streamers/${encodeURIComponent(id)}`, body),
   deleteStreamer: (id: string) => remove(`streamers/${encodeURIComponent(id)}`),
   avatar: (id: string) => getServerUrl(`/api/streamers/${encodeURIComponent(id)}/avatar`),
   sessions: (streamerId?: string, search?: string, before?: string, take = 50) => request<BroadcastSession[]>(`sessions${query({ streamerId, search, before, take })}`),
-  session: (id: string) => request<SessionDetail>(`sessions/${encodeURIComponent(id)}`),
+  session: (id: string, signal?: AbortSignal) => request<SessionDetail>(`sessions/${encodeURIComponent(id)}`, {signal}),
   setSessionPermanent: (id: string, isPermanent: boolean) => put<BroadcastSession>(`sessions/${encodeURIComponent(id)}/retention`, { isPermanent }),
   deleteSession: (id: string) => remove(`sessions/${encodeURIComponent(id)}`),
   deleteSegment: (id: string, segmentId: string) => remove(`sessions/${encodeURIComponent(id)}/segments/${encodeURIComponent(segmentId)}`),

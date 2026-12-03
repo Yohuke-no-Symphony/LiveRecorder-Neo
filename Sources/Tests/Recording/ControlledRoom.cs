@@ -8,6 +8,7 @@ internal sealed class ControlledRoom(long roomId)
     private int activeStreams;
     private int connections;
     private int activeSubscriptions;
+    private int subscriptions;
     private int blockNextQuery;
     private int queries;
     private Exception? queryFailure;
@@ -32,6 +33,7 @@ internal sealed class ControlledRoom(long roomId)
     internal int ActiveStreams => Volatile.Read(ref activeStreams);
     internal int Connections => Volatile.Read(ref connections);
     internal int ActiveSubscriptions => Volatile.Read(ref activeSubscriptions);
+    internal int Subscriptions => Volatile.Read(ref subscriptions);
     internal int Queries => Volatile.Read(ref queries);
     internal TaskCompletionSource QueryEntered { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource ReleaseQuery { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -89,7 +91,11 @@ internal sealed class ControlledRoom(long roomId)
     }
     internal void CloseStream() => Interlocked.Decrement(ref activeStreams);
     internal void Read(int count) => Interlocked.Add(ref readBytes, count);
-    internal void OpenSubscription() => Interlocked.Increment(ref activeSubscriptions);
+    internal void OpenSubscription()
+    {
+        Interlocked.Increment(ref subscriptions);
+        Interlocked.Increment(ref activeSubscriptions);
+    }
     internal void CloseSubscription() => Interlocked.Decrement(ref activeSubscriptions);
     internal long NextEvent() => Interlocked.Increment(ref events);
     internal void SendSignal(string command) => signals.Enqueue(command);

@@ -97,6 +97,7 @@
     <section id="analytics-contributions" class="analytics-section mt-6" tabindex="-1"
              :aria-label="t('contributions.title')">
       <AnalyticsContributions v-if="selectedId" :key="`${selectedId}:contributions`" :session-id="selectedId" :duration-ms="durationMs" :playable="canPlay"
+                              :playable-ranges="playbackRanges"
                               :range="appliedRange"/>
     </section>
   </div>
@@ -136,6 +137,7 @@ import AnalyticsContributions from '@/components/analytics/AnalyticsContribution
 import AnalyticsExportButton from '@/components/analytics/AnalyticsExportButton.vue'
 import DataAnalysisNavigation from '@/components/analytics/DataAnalysisNavigation.vue'
 import { isOperationsReportId } from '@/utilities/operationsReportLink'
+import {useSessionPlayableRanges} from '@/composables/useSessionPlayableRanges'
 import SessionPickerDialog from '@/components/library/SessionPickerDialog.vue'
 
 const {t} = useI18n()
@@ -151,7 +153,8 @@ const selectedId = ref('')
 const sourceReportId = computed(() => typeof route.query.sourceReport === 'string' && isOperationsReportId(route.query.sourceReport) ? route.query.sourceReport : undefined)
 let appliedRouteRangeKey = ''
 const selectedSession = ref<LiveArchiveSession>()
-const canPlay = computed(() => auth.canViewRecordings && selectedSession.value?.mediaState === 'Available')
+const canPlay = computed(() => auth.canViewRecordings && selectedSession.value?.id === selectedId.value && selectedSession.value?.mediaState === 'Available')
+const playbackRanges = useSessionPlayableRanges(selectedId, canPlay, selectedSession)
 const analytics = ref<Analytics>()
 const fullAnalytics = ref<Analytics>()
 const selectedRange = ref<AnalyticsRange>()
@@ -390,6 +393,7 @@ watch(selectedId, id => {
   selectedRange.value = appliedRange.value = failedRange.value = undefined
   fullAnalytics.value = analytics.value = undefined
   selectedSession.value = undefined
+  playbackRanges.value = []
   durationMs.value = 0
   if (id) {
     refreshSession()

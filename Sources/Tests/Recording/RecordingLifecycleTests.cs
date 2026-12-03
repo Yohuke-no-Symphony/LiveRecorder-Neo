@@ -4,6 +4,7 @@ using Yohuke.LiveRecorder.Domain;
 using Yohuke.LiveRecorder.Application;
 using Yohuke.LiveRecorder.Application.Localization;
 using Yohuke.LiveRecorder.Infrastructure.Files;
+using Yohuke.LiveRecorder.Recording.Contracts;
 using Xunit;
 
 namespace Yohuke.LiveRecorder.Recording.Tests;
@@ -101,8 +102,9 @@ public sealed class RecordingLifecycleTests
         Assert.Equal(bytes, room.ReadBytes);
         Assert.False((await fixture.Context.Collection<Streamer>("streamers").Find(x => x.Id == target.Id).SingleAsync()).Enabled);
         var ended = Assert.Single(await fixture.SessionsAsync());
-        Assert.Equal("Waiting", ended.State);
-        Assert.Null(ended.EndedAtUtc);
+        Assert.Equal("Completed", ended.State);
+        Assert.NotNull(ended.EndedAtUtc);
+        Assert.Equal(RecordingSessionEndReason.MonitoringStopped, ended.Lifecycle!.EndReason);
         await fixture.AssertCommittedFilesAsync(true);
     }
 
@@ -153,18 +155,18 @@ public sealed class RecordingLifecycleTests
     }
 
     [RecordingFact]
-    public async Task RemovingMonitoringKeepsStreamerHistoryAndPausesItsCurrentSession()
+    public async Task RemovingMonitoringKeepsStreamerHistoryAndSealsItsCurrentSession()
     {
         await using var fixture = await RecordingFixture.CreateAsync(12);
         var (target, room) = await fixture.AddRoomAsync(100);
         await fixture.StartSupervisorAsync();
         await RecordingFixture.WaitUntilAsync(async () => room.ActiveStreams == 1 && (await fixture.SegmentsAsync()).Any(x => x.DurationMs > 1000), "live source commits before monitoring is removed");
         await fixture.Context.Collection<Streamer>("streamers").UpdateOneAsync(x => x.Id == target.Id, Builders<Streamer>.Update.Set(x => x.IsMonitored, false).Set(x => x.Enabled, false));
-        await RecordingFixture.WaitUntilAsync(async () => room.ActiveStreams == 0 && room.ActiveSubscriptions == 0 && (await fixture.SessionsAsync()).All(x => x.State == "Waiting"), "soft-removed monitor closes capture and preserves its logical session", 10);
+        await RecordingFixture.WaitUntilAsync(async () => room.ActiveStreams == 0 && room.ActiveSubscriptions == 0 && (await fixture.SessionsAsync()).All(x => x.State == "Completed"), "soft-removed monitor seals capture and preserves its logical session", 10);
         var preserved = await fixture.Context.Collection<Streamer>("streamers").Find(x => x.Id == target.Id).SingleAsync();
         Assert.False(preserved.IsMonitored);
         Assert.Equal(target.Id, Assert.Single(await fixture.SessionsAsync()).StreamerId);
-        Assert.Null(Assert.Single(await fixture.SessionsAsync()).EndedAtUtc);
+        Assert.NotNull(Assert.Single(await fixture.SessionsAsync()).EndedAtUtc);
         await fixture.AssertCommittedFilesAsync(true);
     }
 }

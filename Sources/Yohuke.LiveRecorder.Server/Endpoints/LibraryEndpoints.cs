@@ -289,7 +289,7 @@ public static class LibraryEndpoints
         recordings.MapPost("/sessions/{id}/split", async (string id, SessionSplitRequest request, SessionGroupingService grouping, CancellationToken ct) => Results.Ok(new { sessions = await grouping.SplitAsync(id, request.BeforeSegmentId, ct) }));
         var collectionTargets = api.MapGroup("").RequireAuthorization(UserPermissionNames.MANAGE_ARCHIVE_COLLECTION);
         collectionTargets.MapPost("/streamers", async (TargetRequest request, HttpContext http, IMongoContext context, IBilibiliService bilibili,
-            RecordingOwnershipService ownership, CancellationToken ct) =>
+            RecordingOwnershipService ownership, ISettingsStore settings, PlatformCollectionService platform, CancellationToken ct) =>
         {
             if (request.RoomId <= 0)
             {
@@ -301,28 +301,23 @@ public static class LibraryEndpoints
             }
             var room = await bilibili.GetRoomAsync(request.RoomId, request.AccountId, ct);
             var streamers = context.Collection<Streamer>("streamers");
+            var defaultLiveData = (await settings.GetAsync(ct)).RecordDanmu;
+            await using var roomLock = await ownership.LockTargetAsync(room.RoomId, ct);
             var previous = await streamers.Find(x => x.RoomId == room.RoomId).FirstOrDefaultAsync(ct);
+            var target = request.CreateTarget(room, previous, defaultLiveData);
             if (previous is { IsMonitored: false })
             {
-                await using var captureModeLock = request.CaptureMode is { } mode
-                    ? await ownership.LockCaptureModeChangeAsync(previous, mode, ct) : null;
+                var (video, liveData) = target.GetLiveCapture(defaultLiveData);
+                await ownership.RequireLiveCaptureChangeUnderLockAsync(previous, video, liveData, defaultLiveData, ct);
                 var update = Builders<Streamer>.Update.Set(x => x.IsMonitored, true)
-                    .Set(x => x.Enabled, request.Enabled).Set(x => x.AccountId, request.AccountId);
-                if (request.CaptureMode is { } restoredMode)
-                {
-                    update = update.Set(x => x.CaptureMode, restoredMode);
-                }
-                var restored = await streamers.FindOneAndUpdateAsync(x => x.Id == previous.Id, update,
-                    new FindOneAndUpdateOptions<Streamer> { ReturnDocument = ReturnDocument.After }, ct);
-                return TargetResponse(restored, http.User);
+                    .Set(x => x.Enabled, target.Enabled).Set(x => x.AccountId, request.AccountId)
+                    .Set(x => x.CaptureMode, target.CaptureMode).Set(x => x.RecordDanmu, target.RecordDanmu);
+                var restored = request.DataCollectionEnabled is { } enabled
+                    ? await platform.UpdateTargetCollectionAsync(previous.Id, enabled, update, ct)
+                    : await streamers.FindOneAndUpdateAsync(x => x.Id == previous.Id, update,
+                        new FindOneAndUpdateOptions<Streamer> { ReturnDocument = ReturnDocument.After }, ct);
+                return TargetResponse(restored, http.User, defaultLiveData, request.HasCaptureSelection);
             }
-            var target = new Streamer
-            {
-                RoomId = room.RoomId, Uid = room.Uid, Name = room.Name, AvatarUrl = room.AvatarUrl,
-                AccountId = request.AccountId, Enabled = request.Enabled, DataCollectionEnabled = false,
-                CaptureMode = request.CaptureMode ?? RecordingCaptureMode.Video,
-                DirectoryName = MediaPaths.SafeName(room.Name) + "_" + room.Uid
-            };
             try
             {
                 await streamers.InsertOneAsync(target, cancellationToken: ct);
@@ -331,10 +326,10 @@ public static class LibraryEndpoints
             {
                 throw new InfrastructureException(MessageCode.LIBRARY_ROOM_ALREADY_EXISTS, 409);
             }
-            return TargetResponse(target, http.User);
+            return TargetResponse(target, http.User, defaultLiveData, request.HasCaptureSelection);
         });
         collectionTargets.MapPut("/streamers/{id}", async (string id, TargetUpdateRequest request, HttpContext http, IMongoContext context,
-            RecordingOwnershipService ownership, CancellationToken ct) =>
+            RecordingOwnershipService ownership, ISettingsStore settings, CancellationToken ct) =>
         {
             if (request.Quality is <= 0 || request.SegmentBytes is < 0 ||
                 request.CaptureMode is { } captureMode && !Enum.IsDefined(captureMode))
@@ -342,35 +337,47 @@ public static class LibraryEndpoints
                 throw new InfrastructureException(MessageCode.LIBRARY_RECORDING_PARAMETERS_INVALID);
             }
             var streamers = context.Collection<Streamer>("streamers");
-            var update = Builders<Streamer>.Update.Set(x => x.Enabled, request.Enabled).Set(x => x.AccountId, request.AccountId)
-                .Set(x => x.Quality, request.Quality).Set(x => x.RecordDanmu, request.RecordDanmu).Set(x => x.SegmentBytes, request.SegmentBytes);
-            if (request.CaptureMode is { } mode)
+            var roomId = await streamers.Find(x => x.Id == id).Project(x => (long?)x.RoomId).FirstOrDefaultAsync(ct);
+            if (roomId is null)
             {
-                var target = await streamers.Find(x => x.Id == id).FirstOrDefaultAsync(ct);
-                if (target is null)
-                {
-                    return Results.NotFound();
-                }
-                await using var captureModeLock = await ownership.LockCaptureModeChangeAsync(target, mode, ct);
-                var updated = await streamers.FindOneAndUpdateAsync(x => x.Id == id, update.Set(x => x.CaptureMode, mode),
-                    new FindOneAndUpdateOptions<Streamer> { ReturnDocument = ReturnDocument.After }, ct);
-                return TargetResponse(updated, http.User);
+                return Results.NotFound();
             }
+            await using var roomLock = await ownership.LockTargetAsync(roomId.Value, ct);
+            var target = await streamers.Find(x => x.Id == id).FirstOrDefaultAsync(ct);
+            if (target is null)
+            {
+                return Results.NotFound();
+            }
+            var defaultLiveData = (await settings.GetAsync(ct)).RecordDanmu;
+            var mode = request.CaptureMode ?? target.CaptureMode;
+            var active = request.Enabled && target.IsMonitored;
+            await ownership.RequireLiveCaptureChangeUnderLockAsync(target, active && mode == RecordingCaptureMode.Video,
+                active && (mode == RecordingCaptureMode.DataOnly || (request.RecordDanmu ?? defaultLiveData)), defaultLiveData, ct);
+            var update = Builders<Streamer>.Update.Set(x => x.Enabled, request.Enabled).Set(x => x.AccountId, request.AccountId)
+                .Set(x => x.Quality, request.Quality).Set(x => x.RecordDanmu, request.RecordDanmu)
+                .Set(x => x.SegmentBytes, request.SegmentBytes).Set(x => x.CaptureMode, mode);
             var result = await streamers.FindOneAndUpdateAsync(x => x.Id == id, update,
                 new FindOneAndUpdateOptions<Streamer> { ReturnDocument = ReturnDocument.After }, ct);
-            return TargetResponse(result, http.User);
+            return TargetResponse(result, http.User, defaultLiveData);
         });
-        collectionTargets.MapDelete("/streamers/{id}", async (string id, IMongoContext context, CancellationToken ct) =>
+        collectionTargets.MapDelete("/streamers/{id}", async (string id, IMongoContext context, RecordingOwnershipService ownership, CancellationToken ct) =>
         {
-            await context.Collection<Streamer>("streamers").UpdateOneAsync(x => x.Id == id,
-                Builders<Streamer>.Update.Set(x => x.Enabled, false).Set(x => x.IsMonitored, false), cancellationToken: ct);
+            var streamers = context.Collection<Streamer>("streamers");
+            var roomId = await streamers.Find(x => x.Id == id).Project(x => (long?)x.RoomId).FirstOrDefaultAsync(ct);
+            if (roomId is { } room)
+            {
+                await using var roomLock = await ownership.LockTargetAsync(room, ct);
+                await streamers.UpdateOneAsync(x => x.Id == id,
+                    Builders<Streamer>.Update.Set(x => x.Enabled, false).Set(x => x.IsMonitored, false), cancellationToken: ct);
+            }
             return Results.NoContent();
         });
         return endpoints;
     }
 
-    private static IResult TargetResponse(Streamer? target, ClaimsPrincipal user) => target is null ? Results.NotFound()
-        : user.IsInRole("Admin") ? Results.Ok(target) : Results.Ok(CollectionTargetResponse.From(target));
+    private static IResult TargetResponse(Streamer? target, ClaimsPrincipal user, bool defaultLiveData, bool independent = false) =>
+        target is null ? Results.NotFound() : !independent && user.IsInRole("Admin") ? Results.Ok(target)
+            : Results.Ok(CollectionTargetResponse.From(target, defaultLiveData));
 
     private static bool CanBrowseStreamer(ClaimsPrincipal user) =>
         UserPermissionNames.IsGranted(user, UserPermissionNames.VIEW_RECORDINGS) ||

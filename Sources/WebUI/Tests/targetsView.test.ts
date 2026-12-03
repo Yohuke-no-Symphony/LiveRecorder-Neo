@@ -13,6 +13,7 @@ import { defaultDataCollectionSettings, type CollectionAccount, type CollectionT
 import { i18n } from '../src/plugins/i18n'
 import { useAuthStore } from '../src/stores/auth'
 import TargetsView from '../src/views/TargetsView.vue'
+import TargetCollectionFields from '../src/components/targets/TargetCollectionFields.vue'
 
 let mounted: VueWrapper | undefined
 let pinia: Pinia
@@ -22,6 +23,7 @@ function target(id: string, overrides: Partial<CollectionTarget> = {}): Collecti
 {
   return {
     id, roomId: 42, name: id, enabled: false, isMonitored: true, state: 'Idle', ...overrides,
+    videoEnabled: overrides.videoEnabled ?? false, liveDataEnabled: overrides.liveDataEnabled ?? false,
   }
 }
 
@@ -66,7 +68,10 @@ function openTargets(): VueWrapper
         VList: { template: '<div><slot/></div>' }, VListSubheader: { template: '<div><slot/></div>' },
         VListItem: { props: ['title', 'disabled'], template: '<button type="button" role="menuitem" :disabled="disabled">{{ title }}</button>' },
         VAlert: { template: '<div role="alert"><slot /><slot name="append" /></div>' },
-        VDialog: true, ConfirmDialog: true, StatusChip: true, VTabs: { template: '<nav><slot/></nav>' },
+        VDialog: { props: ['modelValue'], template: '<div v-if="modelValue" role="dialog"><slot/></div>' },
+        VSelect: { name: 'VSelect', props: ['modelValue', 'label', 'items', 'disabled'], emits: ['update:modelValue'], template: '<label>{{label}}</label>' },
+        VTextField: { props: ['modelValue', 'label', 'disabled'], emits: ['update:modelValue'], template: '<label>{{label}}<input :aria-label="label" :value="modelValue" :disabled="disabled" /></label>' },
+        ConfirmDialog: true, StatusChip: true, VTabs: { template: '<nav><slot/></nav>' },
         VTab: { template: '<div><slot/></div>' },
         DataCollectionSettingsPanel: true, VProgressLinear: true,
         VSwitch: {
@@ -81,13 +86,13 @@ function openTargets(): VueWrapper
 
 it('录制账号按显示名排序，排序后仍对对应主播操作', async () =>
 {
-  const original = target('Zulu', { accountId: '1', quality: 10000, enabled: true })
+  const original = target('Zulu', { accountId: '1', quality: 10000, enabled: true, videoEnabled: true, liveDataEnabled: true })
   const smooth = target('Alpha', { accountId: '9', quality: 80 })
   const unmonitored = target('Excluded', { isMonitored: false })
   vi.spyOn(CollectionManagementAPI, 'targets').mockResolvedValueOnce([original, smooth, unmonitored])
     .mockResolvedValue([original, { ...smooth, enabled: true }, unmonitored])
   vi.spyOn(CollectionManagementAPI, 'accounts').mockResolvedValue([account('1', 'Zulu 账号'), account('9', 'Alpha 账号')])
-  const update = vi.spyOn(MediaAPI, 'updateStreamer').mockResolvedValue({ ...smooth, enabled: true })
+  const update = vi.spyOn(CollectionManagementAPI, 'updateCapture').mockResolvedValue({ ...smooth, enabled: true, videoEnabled: true })
   const wrapper = openTargets()
   await flushPromises()
   expect(wrapper.get('tbody').text()).not.toContain(unmonitored.name)
@@ -96,7 +101,7 @@ it('录制账号按显示名排序，排序后仍对对应主播操作', async (
   expect(wrapper.get('tbody tr').text()).toContain('Alpha 账号')
   await wrapper.get('tbody tr input[type="checkbox"]').setValue(true)
   await flushPromises()
-  expect(update).toHaveBeenCalledExactlyOnceWith(smooth.id, expect.objectContaining({ enabled: true, accountId: '9' }))
+  expect(update).toHaveBeenCalledExactlyOnceWith(smooth.id, { videoEnabled: true })
   const quality = wrapper.findAll('th').find(header => header.text() === '清晰度')!
   await quality.trigger('click')
   expect(wrapper.get('tbody tr').text()).toContain('Alpha 账号')
@@ -172,6 +177,96 @@ it('平台采集开关使用独立接口，平台独立目标不链接到录播�
   expect(platform).toHaveBeenCalledExactlyOnceWith(onlyPlatform.id, false)
   expect(recording).not.toHaveBeenCalled()
   expect(wrapper.text()).toContain('暂无采集目标')
+})
+
+it('平台独立目标可分别开启录像和直播数据，列表仅提交变化字段', async () =>
+{
+  let current = target('平台主播', {isMonitored: false, dataCollectionEnabled: true})
+  vi.spyOn(CollectionManagementAPI, 'targets').mockResolvedValue([current])
+  vi.spyOn(CollectionManagementAPI, 'accounts').mockResolvedValue([])
+  const update = vi.spyOn(CollectionManagementAPI, 'updateCapture').mockImplementation(async (_id, patch) =>
+  { current = {...current, ...patch}; return current })
+  const legacy = vi.spyOn(MediaAPI, 'updateStreamer')
+  const wrapper = openTargets()
+  await flushPromises()
+  expect(wrapper.find('button[aria-label="编辑录制"]').exists()).toBe(true)
+  await wrapper.get('input[aria-label="为平台主播启用录像采集"]').setValue(true)
+  await flushPromises()
+  await wrapper.get('input[aria-label="为平台主播启用直播数据采集"]').setValue(true)
+  await flushPromises()
+  expect(update.mock.calls).toEqual([[current.id, {videoEnabled: true}], [current.id, {liveDataEnabled: true}]])
+  expect(legacy).not.toHaveBeenCalled()
+  expect(wrapper.get<HTMLInputElement>('input[aria-label="为平台主播启用录像采集"]').element.checked).toBe(true)
+  expect(wrapper.get<HTMLInputElement>('input[aria-label="为平台主播启用直播数据采集"]').element.checked).toBe(true)
+  expect(wrapper.get<HTMLInputElement>('input[aria-label="为平台主播启用平台采集"]').element.checked).toBe(true)
+})
+
+it('编辑账号不会覆盖继承值和弹窗打开后的并发开关变更', async () =>
+{
+  vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
+  const initial = target('主播', {videoEnabled: true, liveDataEnabled: true, dataCollectionEnabled: true, recordDanmu: null, quality: null, segmentBytes: null})
+  const concurrent = {...initial, videoEnabled: false, liveDataEnabled: false, quality: 64}
+  vi.spyOn(CollectionManagementAPI, 'targets').mockResolvedValueOnce([initial]).mockResolvedValue([concurrent])
+  vi.spyOn(CollectionManagementAPI, 'accounts').mockResolvedValue([account('account-2', '新账号')])
+  const update = vi.spyOn(CollectionManagementAPI, 'updateCapture').mockResolvedValue({...concurrent, accountId: 'account-2'})
+  const platform = vi.spyOn(ArchiveSnapshotsAPI, 'setCollection')
+  const wrapper = openTargets()
+  await flushPromises()
+  await wrapper.get('button[aria-label="编辑录制"]').trigger('click')
+  wrapper.findAllComponents({name: 'VSelect'}).find(select => select.props('label') === 'B站账号')!.vm.$emit('update:modelValue', 'account-2')
+  await vi.advanceTimersByTimeAsync(10000)
+  await flushPromises()
+  await wrapper.get('[role="dialog"] form').trigger('submit')
+  await flushPromises()
+  expect(update).toHaveBeenCalledExactlyOnceWith(initial.id, {accountId: 'account-2'})
+  expect(platform).not.toHaveBeenCalled()
+  expect(wrapper.get<HTMLInputElement>('input[aria-label="为主播启用录像采集"]').element.checked).toBe(false)
+  expect(wrapper.get<HTMLInputElement>('input[aria-label="为主播启用直播数据采集"]').element.checked).toBe(false)
+})
+
+it('编辑中部分保存成功后重试只补失败项，不重复写入已保存的录像开关', async () =>
+{
+  vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
+  const initial = target('主播', {videoEnabled: false, liveDataEnabled: true, dataCollectionEnabled: true, recordDanmu: null})
+  const concurrent = {...initial, liveDataEnabled: false}
+  vi.spyOn(CollectionManagementAPI, 'targets').mockResolvedValueOnce([initial]).mockResolvedValue([concurrent])
+  vi.spyOn(CollectionManagementAPI, 'accounts').mockResolvedValue([])
+  const update = vi.spyOn(CollectionManagementAPI, 'updateCapture').mockResolvedValue({...initial, videoEnabled: true})
+  const platform = vi.spyOn(ArchiveSnapshotsAPI, 'setCollection').mockRejectedValueOnce(new Error('平台保存失败'))
+    .mockResolvedValue({enabled: false, jobs: []})
+  const wrapper = openTargets()
+  await flushPromises()
+  await wrapper.get('button[aria-label="编辑录制"]').trigger('click')
+  const fields = wrapper.getComponent(TargetCollectionFields)
+  fields.vm.$emit('update:videoEnabled', true)
+  fields.vm.$emit('update:dataCollectionEnabled', false)
+  await wrapper.get('[role="dialog"] form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.text()).toContain('平台保存失败')
+  await vi.advanceTimersByTimeAsync(10000)
+  await flushPromises()
+  await wrapper.get('[role="dialog"] form').trigger('submit')
+  await flushPromises()
+  expect(update).toHaveBeenCalledExactlyOnceWith(initial.id, {videoEnabled: true})
+  expect(platform).toHaveBeenCalledTimes(2)
+  expect(wrapper.get<HTMLInputElement>('input[aria-label="为主播启用录像采集"]').element.checked).toBe(false)
+  expect(wrapper.get<HTMLInputElement>('input[aria-label="为主播启用直播数据采集"]').element.checked).toBe(false)
+})
+
+it('编辑未作修改时不发送任何写请求', async () =>
+{
+  vi.spyOn(CollectionManagementAPI, 'targets').mockResolvedValue([target('主播', {videoEnabled: true, liveDataEnabled: true, recordDanmu: null})])
+  vi.spyOn(CollectionManagementAPI, 'accounts').mockResolvedValue([])
+  const capture = vi.spyOn(CollectionManagementAPI, 'updateCapture')
+  const platform = vi.spyOn(ArchiveSnapshotsAPI, 'setCollection')
+  const wrapper = openTargets()
+  await flushPromises()
+  await wrapper.get('button[aria-label="编辑录制"]').trigger('click')
+  await wrapper.get('[role="dialog"] form').trigger('submit')
+  await flushPromises()
+  expect(capture).not.toHaveBeenCalled()
+  expect(platform).not.toHaveBeenCalled()
+  expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
 })
 
 it('仅采集设置页签显示同行保存按钮，并提交关联表单', async () =>

@@ -3,7 +3,20 @@ import type { Streamer } from './media'
 import { isCollectionCron } from './collectionCron'
 
 export type CollectionTarget = Pick<Streamer, 'id' | 'name' | 'roomId' | 'isMonitored' | 'enabled' | 'state' | 'accountId' |
-  'quality' | 'recordDanmu' | 'segmentBytes' | 'captureMode' | 'error'> & {dataCollectionEnabled?: boolean}
+  'quality' | 'recordDanmu' | 'segmentBytes' | 'captureMode' | 'error'> & {
+  videoEnabled: boolean
+  liveDataEnabled: boolean
+  dataCollectionEnabled?: boolean
+}
+
+export interface CollectionCapturePatch
+{
+  videoEnabled?: boolean
+  liveDataEnabled?: boolean
+  accountId?: string | null
+  quality?: number | null
+  segmentBytes?: number | null
+}
 
 export type CollectionAccount = Pick<BilibiliAccount, 'id' | 'userName' | 'status' | 'isEffectiveDefault'>
 

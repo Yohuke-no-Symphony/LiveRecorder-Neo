@@ -96,9 +96,16 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
             }
             logicalSession = existing;
         }
+        if (logicalSession.MediaState == SessionMediaState.None && logicalSession.Lifecycle?.SupportsIndependentCapture == true
+            && logicalSegments.Any(segment => segment.DurationMs > 0))
+        {
+            EnableMedia(logicalSession);
+        }
         foreach (var segment in logicalSegments)
         {
-            if (segment.SessionId != logicalSession.Id || logicalSession.MediaState != SessionMediaState.Available)
+            if (segment.SessionId != logicalSession.Id || logicalSession.MediaState != SessionMediaState.Available
+                && !(logicalSession.Lifecycle?.SupportsIndependentCapture == true && logicalSession.MediaState == SessionMediaState.None
+                    && segment.DurationMs == 0))
             {
                 throw new InfrastructureException("录像片段不属于此逻辑场次。", 409);
             }
@@ -189,7 +196,8 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
             var settings = await settingsStore.GetAsync(cancellationToken);
             var lifecycle = new RecordingSessionLifecycle(session.Lifecycle, clock, settings.SessionGraceMinutes,
                 settings.StreamDisconnectTimeoutMinutes, session.CaptureMode);
-            if (session.CaptureMode == RecordingCaptureMode.DataOnly && !await context.Collection<Streamer>("streamers")
+            if ((session.CaptureMode == RecordingCaptureMode.DataOnly || session.Lifecycle.SupportsIndependentCapture)
+                && !await context.Collection<Streamer>("streamers")
                     .Find(value => value.Id == session.StreamerId && value.Enabled && value.IsMonitored).AnyAsync(cancellationToken))
             {
                 lifecycle.StopMonitoring(clock.GetUtcNow().UtcDateTime);
@@ -217,7 +225,8 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
             {
                 throw new InfrastructureException("此逻辑直播已经结束，不能增加采集来源。", 409);
             }
-            if (existing.RoomId != assignment.RoomId || existing.StreamerId != assignment.TargetId || existing.CaptureMode != descriptor.CaptureMode
+            if (existing.RoomId != assignment.RoomId || existing.StreamerId != assignment.TargetId
+                || existing.CaptureMode != descriptor.CaptureMode && descriptor.Lifecycle?.SupportsIndependentCapture != true && !registered
                 || descriptor.LogicalStartedAtUtc is { } started && !SameInstant(started, existing.StartedAtUtc))
             {
                 throw new InfrastructureException("逻辑场次不属于当前房间或开始时间已改变。", 409);
@@ -233,7 +242,8 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         await RegisterCaptureAsync(new()
         {
             Id = receipt.Id, LogicalSessionId = logicalId, AssignmentId = assignment.Id, Generation = assignment.Generation,
-            DirectoryPath = receipt.DirectoryPath, StartedAtUtc = descriptor.StartedAtUtc, HasDanmu = descriptor.HasDanmu,
+            DirectoryPath = receipt.DirectoryPath, StartedAtUtc = descriptor.StartedAtUtc, EventOffsetOriginUtc = descriptor.EventOffsetOriginUtc,
+            HasDanmu = descriptor.HasDanmu,
             LastMediaReceivedAtUtc = descriptor.Lifecycle?.LastMediaReceivedAtUtc, LifecycleRevision = descriptor.Lifecycle?.Revision ?? 0
         }, cancellationToken);
     }
@@ -244,14 +254,17 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         var descriptor = receipt.Descriptor;
         await RegisterRemoteCaptureUnderLibraryLockAsync(assignment, receipt, cancellationToken);
         var logicalId = LogicalId(receipt);
-        var dataOnly = descriptor.CaptureMode == RecordingCaptureMode.DataOnly;
+        var dataOnly = descriptor.CaptureMode == RecordingCaptureMode.DataOnly || descriptor.Lifecycle?.SupportsIndependentCapture == true;
         var session = await Sessions.Find(value => value.Id == logicalId).FirstOrDefaultAsync(cancellationToken) ?? new BroadcastSession
         {
             Id = logicalId, StreamerId = assignment.TargetId, RoomId = assignment.RoomId, Title = descriptor.Title,
             CoverUrl = descriptor.CoverUrl, LiveTime = descriptor.LiveTime,
             StartedAtUtc = descriptor.LogicalStartedAtUtc ?? descriptor.StartedAtUtc,
-            DirectoryPath = receipt.DirectoryPath, HasDanmu = descriptor.HasDanmu, AutoTranscodeEligible = !dataOnly,
-            CaptureMode = descriptor.CaptureMode, MediaState = dataOnly ? SessionMediaState.None : SessionMediaState.Available,
+            DirectoryPath = logicalId == receipt.Id ? receipt.DirectoryPath :
+                await Captures.Find(value => value.Id == logicalId).Project(value => value.DirectoryPath).SingleAsync(cancellationToken),
+            HasDanmu = descriptor.HasDanmu, AutoTranscodeEligible = !dataOnly,
+            CaptureMode = dataOnly ? RecordingCaptureMode.DataOnly : descriptor.CaptureMode,
+            MediaState = dataOnly ? SessionMediaState.None : SessionMediaState.Available,
             ArchiveState = SessionArchiveState.NotCaptured,
             RecordingAssignmentId = assignment.Id, RecordingGeneration = assignment.Generation
         };
@@ -292,6 +305,52 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
 
     internal static string LogicalId(RecordingSessionReceipt receipt) => receipt.Descriptor.LogicalSessionId ?? receipt.Id;
 
+    internal async Task CompleteStoppedLegacySessionsAsync(IReadOnlyList<RecordingSessionReceipt> receipts, CancellationToken ct)
+    {
+        var stops = receipts.Where(receipt => receipt.Descriptor.LogicalSessionId is not null && receipt.Descriptor.EndedAtUtc.HasValue)
+            .GroupBy(LogicalId).ToDictionary(group => group.Key, group => group.Max(receipt => receipt.Descriptor.EndedAtUtc!.Value));
+        if (stops.Count == 0)
+        {
+            return;
+        }
+        await using var libraryLock = await SessionLibraryLock.AcquireAsync(paths.RecordsDirectory, ct);
+        var ids = stops.Keys.ToArray();
+        var active = await Sessions.Find(session => ids.Contains(session.Id) && session.EndedAtUtc == null && session.Lifecycle != null
+            && session.ProjectionReady && !session.IsHidden && !session.IsTrashed).ToListAsync(ct);
+        foreach (var session in active)
+        {
+            var lifecycle = session.Lifecycle!;
+            if (lifecycle.EndReason == RecordingSessionEndReason.None)
+            {
+                session.Lifecycle = lifecycle with
+                {
+                    EndReason = RecordingSessionEndReason.MonitoringStopped,
+                    EndedAtUtc = stops[session.Id],
+                    Revision = lifecycle.Revision + 1
+                };
+                await ProjectAsync(session, ct);
+            }
+        }
+    }
+
+    internal async Task CloseUnpublishedCaptureAsync(RecordingAssignmentRecord assignment, RecordingSessionReceipt receipt, CancellationToken ct)
+    {
+        await Captures.UpdateOneAsync(row => row.Id == receipt.Id && row.AssignmentId == assignment.Id && row.Generation == assignment.Generation,
+            Builders<RecordingCaptureBinding>.Update.Set(row => row.IsClosed, true), cancellationToken: ct);
+        var logicalId = LogicalId(receipt);
+        var session = await Sessions.Find(row => row.Id == logicalId).FirstOrDefaultAsync(ct);
+        if (session is not null)
+        {
+            RequireWritable(session);
+            if (await context.Collection<RecordingOwnership>("recordingOwnerships")
+                .Find(row => row.AssignmentId == assignment.Id && row.Generation == assignment.Generation && row.State != "Released").AnyAsync(ct))
+            {
+                session.Lifecycle = MergeLifecycle(session.Lifecycle, receipt.Descriptor.Lifecycle);
+            }
+            await ProjectAsync(session, ct);
+        }
+    }
+
     internal static string StatusTopic(RecordingCaptureMode captureMode) => captureMode == RecordingCaptureMode.DataOnly ? "archive" : "session";
 
     private async Task<RecordingCaptureBinding> RegisterCaptureAsync(RecordingCaptureBinding capture, CancellationToken cancellationToken)
@@ -304,7 +363,8 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         {
             if (existing.LogicalSessionId != capture.LogicalSessionId || existing.AssignmentId != capture.AssignmentId
                 || existing.Generation != capture.Generation || existing.DirectoryPath != capture.DirectoryPath
-                || !SameInstant(existing.StartedAtUtc, capture.StartedAtUtc) || existing.IsLocal != capture.IsLocal)
+                || !SameInstant(existing.StartedAtUtc, capture.StartedAtUtc) || existing.IsLocal != capture.IsLocal
+                || MillisecondPrecision(existing.EventOffsetOriginUtc) != MillisecondPrecision(capture.EventOffsetOriginUtc))
             {
                 throw new InfrastructureException("采集归属身份已改变。", 409);
             }
@@ -322,14 +382,20 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         session.LastMediaAtUtc = session.StartedAtUtc.AddMilliseconds(segments.Where(value => value.DurationMs > 0)
             .Select(value => value.StartOffsetMs + value.DurationMs).DefaultIfEmpty(0).Max());
         session.TotalBytes = segments.Sum(value => value.CommittedBytes);
+        if (session.MediaState == SessionMediaState.None && segments.Any(value => value.DurationMs > 0))
+        {
+            EnableMedia(session);
+        }
         var dataOnly = session.CaptureMode == RecordingCaptureMode.DataOnly;
+        var archiveTimeline = dataOnly || session.Lifecycle?.SupportsIndependentCapture == true &&
+            session.ArchiveState == SessionArchiveState.Available;
         var archiveEnd = session.Lifecycle?.EndedAtUtc ?? session.EndedAtUtc ?? session.Lifecycle?.LastObservationAtUtc ?? session.LastMediaAtUtc;
         archiveEnd = MillisecondPrecision(archiveEnd > session.LastMediaAtUtc ? archiveEnd : session.LastMediaAtUtc);
         if (session.ArchiveState == SessionArchiveState.Available)
         {
             session.ArchiveDurationMs = Math.Max(session.ArchiveDurationMs ?? 0,
                 (archiveEnd - MillisecondPrecision(session.StartedAtUtc)).TotalMilliseconds);
-            if (dataOnly)
+            if (archiveTimeline)
             {
                 session.ArchiveAnalysisDurationMs = session.ArchiveDurationMs;
             }
@@ -338,7 +404,7 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         session.EventSources = captures.Select(value => new EventArchiveSource
         {
             DirectoryPath = value.DirectoryPath, FromMs = 0,
-            StartOffsetMs = (value.StartedAtUtc - session.StartedAtUtc).TotalMilliseconds
+            StartOffsetMs = ((value.EventOffsetOriginUtc ?? value.StartedAtUtc) - session.StartedAtUtc).TotalMilliseconds
         }).ToList();
         var ended = session.Lifecycle?.EndReason is { } reason && reason != RecordingSessionEndReason.None || session.EndedAtUtc is not null;
         var discarded = await AbandonedCapturesAsync(captures, cancellationToken);
@@ -352,13 +418,13 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         if (ended && sealedSources)
         {
             session.State = "Completed";
-            session.EndedAtUtc = dataOnly ? archiveEnd : session.LastMediaAtUtc;
+            session.EndedAtUtc = archiveTimeline ? archiveEnd : session.LastMediaAtUtc;
             if (firstCompletion && session.ArchiveState == SessionArchiveState.Available)
             {
                 using var reader = new EventArchiveReader();
                 await SessionArchiveMetadata.CompleteAsync(session, segments, paths.RecordsDirectory, reader, cancellationToken,
                     preserveMediaTimeline: false);
-                if (dataOnly)
+                if (archiveTimeline)
                 {
                     session.ArchiveAnalysisDurationMs = session.ArchiveDurationMs;
                 }
@@ -375,6 +441,13 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
                 || settledCaptures ? "Waiting" : "Recording";
         }
         await SaveSessionAsync(session, cancellationToken, newlyCompleted);
+    }
+
+    private static void EnableMedia(BroadcastSession session)
+    {
+        session.CaptureMode = RecordingCaptureMode.Video;
+        session.MediaState = SessionMediaState.Available;
+        session.AutoTranscodeEligible = true;
     }
 
     private async Task<Dictionary<string, RecordingUploadAbandonment>> AbandonedCapturesAsync(IReadOnlyList<RecordingCaptureBinding> captures,
@@ -481,13 +554,19 @@ public sealed class RecordingSessionProjectionService(IMongoContext context, IAp
         }
         if (current.Revision > 0 || incoming.Revision > 0)
         {
-            return incoming.Revision > current.Revision ? incoming with { } : current;
+            return incoming.Revision > current.Revision
+                ? incoming with { SupportsIndependentCapture = current.SupportsIndependentCapture || incoming.SupportsIndependentCapture }
+                : current;
         }
         if (current.LastObservationAtUtc is { } observed && (incoming.LastObservationAtUtc is null || incoming.LastObservationAtUtc < observed))
         {
             return current with { LastMediaReceivedAtUtc = Maximum(current.LastMediaReceivedAtUtc, incoming.LastMediaReceivedAtUtc) };
         }
-        return incoming with { LastMediaReceivedAtUtc = Maximum(current.LastMediaReceivedAtUtc, incoming.LastMediaReceivedAtUtc) };
+        return incoming with
+        {
+            LastMediaReceivedAtUtc = Maximum(current.LastMediaReceivedAtUtc, incoming.LastMediaReceivedAtUtc),
+            SupportsIndependentCapture = current.SupportsIndependentCapture || incoming.SupportsIndependentCapture
+        };
     }
 
     private static void ApplyCaptureActivity(RecordingCaptureBinding capture, RecordingSessionLifecycleState? state, DateTime? legacyActivity)

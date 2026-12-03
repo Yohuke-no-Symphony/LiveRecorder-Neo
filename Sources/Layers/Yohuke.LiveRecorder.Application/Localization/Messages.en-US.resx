@@ -84,6 +84,7 @@
   <data name="LIBRARY_ROOM_ID_REQUIRED" xml:space="preserve"><value>Enter a live room ID.</value></data>
   <data name="LIBRARY_ROOM_ALREADY_EXISTS" xml:space="preserve"><value>This live room already exists.</value></data>
   <data name="LIBRARY_RECORDING_PARAMETERS_INVALID" xml:space="preserve"><value>The recording parameters are invalid.</value></data>
+  <data name="RECORDING_CAPTURE_CHANGE_REQUIRES_UPGRADE" xml:space="preserve"><value>Upgrade the recording worker assigned to this room to change its capture settings during a broadcast. You can also stop capture and make the change after the worker releases the room.</value></data>
   <data name="LIBRARY_ARCHIVE_SOURCE_MISSING" xml:space="preserve"><value>The event archive file for this session is missing.</value></data>
   <data name="LIBRARY_ACCESS_DENIED" xml:space="preserve"><value>You do not have access to this item.</value></data>
   <data name="LIBRARY_CLIP_NOT_FOUND" xml:space="preserve"><value>The clip does not exist.</value></data>
