@@ -10,9 +10,14 @@ public sealed partial class PlatformArchiveService
 {
     /// <summary>分页读取已发布的观众快照；显式列排序作用于整份快照，缺失值始终排在最后。</summary>
     public async Task<PlatformArchivePage<PlatformArchiveAudience>> AudienceAsync(string streamerId, string kind, string snapshotId,
-        int page, DateTime asOfUtc, CancellationToken ct, string? sortBy = null, string? sortOrder = null)
+        int page, DateTime asOfUtc, CancellationToken ct, string? sortBy = null, string? sortOrder = null, int? pageSize = null)
     {
-        EnsurePage(page);
+        var size = pageSize ?? PAGE_SIZE;
+        if (size is not (-1 or 10 or 25 or PAGE_SIZE or 50 or 100) || page < 1 ||
+            size == -1 && page != 1 || (page - 1L) * size > int.MaxValue)
+        {
+            throw Invalid();
+        }
         if (kind is not ("medals" or "guards") || !IsId(snapshotId))
         {
             throw Invalid();
@@ -29,12 +34,13 @@ public sealed partial class PlatformArchiveService
                 throw Missing();
             }
             var scope = Builders<AudienceGuardMember>.Filter.Eq(item => item.SnapshotId, snapshotId);
-            var rows = column is null
-                ? await ReadPageAsync(Members, scope, Builders<AudienceGuardMember>.Sort.Ascending(item => item.Rank)
-                    .Ascending(item => item.Uid), page, ct)
-                : await SortedAudiencePageAsync(Members, scope, column, direction, null, page, ct);
-            return Map(rows, item => new PlatformArchiveAudience(item.Uid, item.GuardLevel, item.AccompanyDays,
-                UserName: item.UserName, AvatarUrl: item.AvatarUrl));
+            var query = Members.Aggregate(AudienceReadOptions).Match(scope);
+            query = column is null
+                ? query.SortBy(item => item.Rank).ThenBy(item => item.Uid)
+                : SortedAudience(query, column, direction, null);
+            var total = size == -1 ? null : (long?)await Members.CountDocumentsAsync(scope, cancellationToken: ct);
+            return await ReadAudiencePageAsync(query, page, size, total, ct, item =>
+                new PlatformArchiveAudience(item.Uid, item.GuardLevel, item.AccompanyDays, UserName: item.UserName, AvatarUrl: item.AvatarUrl));
         }
 
         var jobs = await MedalJobsAsync(streamerId, null, null, asOfUtc, 1, [snapshotId], ct);
@@ -44,14 +50,43 @@ public sealed partial class PlatformArchiveService
         }
         var uid = streamer.Uid.ToString(CultureInfo.InvariantCulture);
         var observationsScope = MedalScope(snapshotId, asOfUtc);
-        var medals = column is null
-            ? await ReadPageAsync(Medals, observationsScope, Builders<AudienceMedalSnapshot>.Sort.Ascending(item => item.Id), page, ct)
-            : await SortedAudiencePageAsync(Medals, observationsScope, column, direction, uid, page, ct);
-        var observations = medals.Items.ToList();
-        await medalStore.ResolveStatesAsync(observations, ct);
-        return new(observations.Select(item => new PlatformArchiveAudience(item.Uid,
-            MedalLevel: item.Medals.FirstOrDefault(medal => medal.TargetUid == uid)?.Level)).ToArray(), page,
-            PAGE_SIZE, medals.Total, medals.NextPage);
+        var observations = Medals.Aggregate(AudienceReadOptions).Match(observationsScope);
+        observations = column is null ? observations.SortBy(item => item.Id) : SortedAudience(observations, column, direction, uid);
+        var observationCount = size == -1 ? null : (long?)await Medals.CountDocumentsAsync(observationsScope, cancellationToken: ct);
+        return await ReadAudiencePageAsync(observations, page, size, observationCount, ct,
+            item => new PlatformArchiveAudience(item.Uid, MedalLevel: item.Medals.FirstOrDefault(medal => medal.TargetUid == uid)?.Level),
+            medalStore.ResolveStatesAsync);
+    }
+
+    private static readonly AggregateOptions AudienceReadOptions = new() { AllowDiskUse = true, BatchSize = 256 };
+
+    private static async Task<PlatformArchivePage<PlatformArchiveAudience>> ReadAudiencePageAsync<T>(IAggregateFluent<T> query,
+        int page, int size, long? total, CancellationToken ct, Func<T, PlatformArchiveAudience> project,
+        Func<List<T>, CancellationToken, Task>? resolve = null)
+    {
+        var offset = (page - 1L) * size;
+        if (offset >= total)
+        {
+            return new([], page, size, total.Value, null);
+        }
+        if (size > 0)
+        {
+            query = query.Skip(offset).Limit(size);
+        }
+        var items = new List<PlatformArchiveAudience>();
+        using var cursor = await query.ToCursorAsync(ct);
+        while (await cursor.MoveNextAsync(ct))
+        {
+            var batch = cursor.Current.ToList();
+            if (resolve is not null)
+            {
+                await resolve(batch, ct);
+            }
+            items.AddRange(batch.Select(project));
+        }
+        var nextOffset = (long)page * size;
+        var nextPage = size > 0 && nextOffset <= int.MaxValue && nextOffset < total ? page + 1 : (int?)null;
+        return new(items, page, size, total ?? items.Count, nextPage);
     }
 
     private static string? AudienceSortColumn(string kind, string? sortBy, string? sortOrder)
@@ -72,17 +107,9 @@ public sealed partial class PlatformArchiveService
         };
     }
 
-    private static async Task<PlatformArchivePage<T>> SortedAudiencePageAsync<T>(IMongoCollection<T> collection,
-        FilterDefinition<T> scope, string column, int direction, string? streamerUid, int page, CancellationToken ct)
+    private static IAggregateFluent<T> SortedAudience<T>(IAggregateFluent<T> source, string column, int direction, string? streamerUid)
     {
-        var total = await collection.CountDocumentsAsync(scope, cancellationToken: ct);
-        var offset = (page - 1) * PAGE_SIZE;
-        if (offset >= total)
-        {
-            return new([], page, PAGE_SIZE, total, null);
-        }
-
-        var query = collection.Aggregate(new AggregateOptions { AllowDiskUse = true }).Match(scope).As<BsonDocument>();
+        var query = source.As<BsonDocument>();
         BsonValue value = "$" + column;
         if (column == nameof(PlatformArchiveAudience.MedalLevel))
         {
@@ -120,9 +147,8 @@ public sealed partial class PlatformArchiveService
             order.Add("_value", direction);
         }
         order.Add("_length", uidDirection).Add("_digits", uidDirection).Add("_id", 1);
-        var items = await query.Sort(order).Skip(offset).Limit(PAGE_SIZE).AppendStage<T>(new BsonDocument("$unset",
-            new BsonArray { "_value", "_missing", "_digits", "_length", "_state" })).ToListAsync(ct);
-        return new(items, page, PAGE_SIZE, total, (long)offset + PAGE_SIZE < total ? page + 1 : null);
+        return query.Sort(order).AppendStage<T>(new BsonDocument("$unset",
+            new BsonArray { "_value", "_missing", "_digits", "_length", "_state" }));
     }
 
     private static IAggregateFluent<BsonDocument> WithMedalState(IAggregateFluent<BsonDocument> query, string streamerUid)

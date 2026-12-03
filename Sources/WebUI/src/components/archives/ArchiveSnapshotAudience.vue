@@ -1,11 +1,11 @@
 <template>
   <ContentCard v-if="allowed" :title="t('archiveData.audience')">
-    <ContentLoadError v-if="error" :message="error" @retry="load(requestedPage)"/>
-    <v-data-table-server v-if="!error" class="audience-table" density="compact" fixed-header :mobile="false" hide-default-footer
+    <ContentLoadError v-if="error" :message="error" @retry="load"/>
+    <v-data-table-server v-else v-model:page="requestedPage" v-model:items-per-page="pageSize" v-model:sort-by="sortBy"
+                         class="audience-table" density="compact" fixed-header :mobile="false"
                          :aria-label="t('archiveData.audience')" :aria-busy="loading" :loading="loading"
                          :headers="headers" :items="page?.items ?? []" :items-length="page?.total ?? 0" item-value="uid"
-                         :page="requestedPage" :items-per-page="page?.pageSize ?? 30" :no-data-text="t('archiveData.audienceEmpty')"
-                         :sort-by="sortBy" @update:sort-by="changeSort">
+                         :no-data-text="t('archiveData.audienceEmpty')">
       <template v-if="loading && !page" #body>
         <tr v-for="row in 5" :key="row" aria-hidden="true">
           <td><span class="d-inline-flex align-center ga-2"><SkeletonBlock width="28px" height="28px" rounded="50%"/><SkeletonBlock width="5em"/></span></td>
@@ -21,13 +21,6 @@
       <template #item.accompanyDays="{ item }">{{ archiveMetricValue(item.accompanyDays) }}</template>
       <template #item.medalLevel="{ item }">{{ archiveMetricValue(item.medalLevel) }}</template>
     </v-data-table-server>
-    <template v-if="!error && page && page.total > 0" #actions>
-      <span class="me-auto text-caption">{{ formatNumber(page.total) }}</span>
-      <v-btn icon="mdi-chevron-left" variant="text" size="small" :aria-label="t('operationsAnalytics.previousPage')"
-             :disabled="loading || page.page <= 1" @click="load(page.page - 1)"/>
-      <v-btn icon="mdi-chevron-right" variant="text" size="small" :aria-label="t('operationsAnalytics.nextPage')"
-             :disabled="loading || page.nextPage == null" @click="load(page.nextPage ?? page.page)"/>
-    </template>
   </ContentCard>
 </template>
 
@@ -43,7 +36,6 @@ import type { ArchivePage, ArchiveSnapshotAudience } from '@/models/archiveSnaps
 import { PERMISSIONS } from '@/models/auth'
 import { useAuthStore } from '@/stores/auth'
 import { guardLevelName } from '@/utilities/eventPresentation'
-import { formatNumber } from '@/utilities/format'
 import { archiveMetricValue } from './archiveSnapshotPresentation'
 
 const props = defineProps<{ streamerId: string; snapshotId: string; kind: 'guards' | 'medals' }>()
@@ -63,15 +55,11 @@ type SortItem = { key: string; order?: 'asc' | 'desc' | boolean }
 const sortBy = ref<readonly SortItem[]>([])
 const page = shallowRef<ArchivePage<ArchiveSnapshotAudience>>()
 const requestedPage = ref(1)
+const pageSize = ref(10)
 const loading = ref(false)
 const error = ref('')
 let controller: AbortController | undefined
-function changeSort(sort: readonly SortItem[]): void
-{
-  sortBy.value = sort
-  void load(1)
-}
-async function load(number: number): Promise<void>
+async function load(): Promise<void>
 {
   controller?.abort()
   if (!allowed.value) { return }
@@ -79,24 +67,26 @@ async function load(number: number): Promise<void>
   const { signal } = controller
   loading.value = true
   error.value = ''
-  requestedPage.value = number
   try
   {
     const sort = sortBy.value[0]
     const result = await ArchiveSnapshotsAPI.audience(props.streamerId, props.snapshotId, {
-      kind: props.kind, page: number, sortBy: sort?.key, sortOrder: sort?.order === 'asc' || sort?.order === 'desc' ? sort.order : undefined,
+      kind: props.kind, page: requestedPage.value, pageSize: pageSize.value,
+      sortBy: sort?.key, sortOrder: sort?.order === 'asc' || sort?.order === 'desc' ? sort.order : undefined,
     }, signal)
     if (!signal.aborted) { page.value = result }
   }
   catch (cause) { if (!signal.aborted) { error.value = cause instanceof Error ? cause.message : t('components.common.operationFailed') } }
   finally { if (!signal.aborted) { loading.value = false } }
 }
-watch([() => props.streamerId, () => props.snapshotId, () => props.kind, allowed], () =>
+const scope = computed(() => [props.streamerId, props.snapshotId, props.kind, allowed.value] as const)
+watch(scope, () =>
 {
   page.value = undefined
   sortBy.value = []
-  void load(1)
-}, { immediate: true })
+  requestedPage.value = 1
+})
+watch([scope, requestedPage, pageSize, sortBy], load, { immediate: true })
 onScopeDispose(() => controller?.abort())
 </script>
 

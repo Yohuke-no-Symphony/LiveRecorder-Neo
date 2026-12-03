@@ -16,7 +16,7 @@ a { color: inherit; text-decoration: none; }
 .v-navigation-drawer { border-color: rgba(var(--v-theme-on-surface), .07) !important; }
 .v-table { background: transparent !important; }
 .v-table th { color: rgba(var(--v-theme-on-surface), .5) !important; font-size: .75rem !important; white-space: nowrap; }
-.v-table td { border-color: rgba(var(--v-theme-on-surface), .06) !important; }
+.v-table td, .v-table tbody th[scope="row"] { border-color: rgba(var(--v-theme-on-surface), .06) !important; }
 
 @supports ((backdrop-filter: blur(16px)) or (-webkit-backdrop-filter: blur(16px))) {
   :root {

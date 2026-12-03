@@ -177,20 +177,23 @@ describe('主播历史快照', () =>
     ['medals', ['uid', 'medalLevel']],
   ] as const)('%s 观众明细翻页保留排序，切换表头从第一页查询', async (kind, keys) =>
   {
-    api.audience.mockImplementation(async (_id, _snapshot, { page }) => ({
+    api.audience.mockImplementation(async (_id, _snapshot, { page, pageSize }) => ({
       items: [{ uid: '42', userName: '观众甲', guardLevel: 3, medalLevel: 8, accompanyDays: 2 }],
-      page, total: 75, pageSize: 30, nextPage: page < 3 ? page + 1 : null,
+      page, total: 75, pageSize, nextPage: pageSize > 0 && page * pageSize < 75 ? page + 1 : null,
     }))
     const wrapper = mountAudience(kind)
     await flushPromises()
     const columns = wrapper.findAll('thead th')
     expect(columns).toHaveLength(keys.length)
+    const sizeSelect = wrapper.get('.v-data-table-footer select')
+    expect(sizeSelect.findAll('option').map(option => option.element.value)).toEqual(['10', '25', '50', '100', '-1'])
+    expect(api.audience.mock.lastCall?.[2]).toMatchObject({ page: 1, pageSize: 10 })
     for (const [index, key] of keys.entries()) {
       await columns[index]!.trigger('click')
       await flushPromises()
       expect(api.audience.mock.lastCall?.[2]).toMatchObject({ kind, page: 1, sortBy: key, sortOrder: 'asc' })
       expect(columns[index]!.attributes('aria-sort')).toBe('ascending')
-      await wrapper.get('button[aria-label="下一页"]').trigger('click')
+      await wrapper.get('.v-pagination__next button').trigger('click')
       await flushPromises()
       expect(api.audience.mock.lastCall?.[2]).toMatchObject({ page: 2, sortBy: key, sortOrder: 'asc' })
       await columns[index]!.trigger('keydown', { key: 'Enter' })
@@ -198,6 +201,14 @@ describe('主播历史快照', () =>
       expect(api.audience.mock.lastCall?.[2]).toMatchObject({ page: 1, sortBy: key, sortOrder: 'desc' })
       expect(columns[index]!.attributes('aria-sort')).toBe('descending')
     }
+    await wrapper.get('.v-pagination__next button').trigger('click')
+    await flushPromises()
+    for (const size of [25, -1]) {
+      await sizeSelect.setValue(String(size))
+      await flushPromises()
+      expect(api.audience.mock.lastCall?.[2]).toMatchObject({ page: 1, pageSize: size, sortBy: keys.at(-1), sortOrder: 'desc' })
+    }
+    expect(wrapper.get('.v-pagination__next button').attributes('disabled')).toBeDefined()
   })
   it('投稿详情按需加载楼中楼，撤权后立即隐藏正文并取消明细请求', async () =>
   {

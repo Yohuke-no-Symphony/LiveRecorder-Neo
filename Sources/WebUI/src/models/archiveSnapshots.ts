@@ -41,6 +41,7 @@ export interface ArchiveAudienceQuery
 {
   kind: 'guards' | 'medals'
   page: number
+  pageSize?: number
   sortBy?: string
   sortOrder?: 'asc' | 'desc'
 }

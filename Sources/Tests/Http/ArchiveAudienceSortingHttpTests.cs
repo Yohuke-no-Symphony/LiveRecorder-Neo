@@ -8,10 +8,10 @@ using Yohuke.LiveRecorder.Domain;
 
 namespace Yohuke.LiveRecorder.Http.Tests;
 
-/// <summary>验证档案观众名单在整份快照上排序，并以固定页长返回。</summary>
+/// <summary>验证档案观众名单在整份快照上排序，并以指定页长或整份返回。</summary>
 public sealed class ArchiveAudienceSortingHttpTests
 {
-    private const int ROW_COUNT = 35;
+    private const int ROW_COUNT = 103;
     private const int PAGE_SIZE = 30;
 
     /// <summary>大航海的昵称、等级和陪伴天数支持双向跨页排序，并保留原始榜单顺序。</summary>
@@ -48,7 +48,15 @@ public sealed class ArchiveAudienceSortingHttpTests
             SnapshotId = "another-guard-list", Uid = "1", UserName = "AAAA", AccompanyDays = 9000, GuardLevel = 1
         });
         var path = $"/api/archives/streamers/{streamer.Id}/snapshots/{snapshot.Id}/audience?kind=guards";
-        await AssertPagesAsync(fixture.Admin, path, members.Select(row => row.Uid));
+        var ranked = members.Select(row => row.Uid);
+        await AssertPagesAsync(fixture.Admin, path, ranked);
+        foreach (var size in new[] { 10, 25, 30, 50, 100, -1 })
+        {
+            await AssertPagesAsync(fixture.Admin, path, ranked, size);
+        }
+        var days = members.Select(row => (row.Uid, row.AccompanyDays));
+        await AssertPagesAsync(fixture.Admin, path + "&sortBy=accompanyDays&sortOrder=desc", ByNullableMetric(days, true), -1);
+        await AssertPagesAsync(fixture.Admin, path + "&sortBy=accompanyDays&sortOrder=asc", ByNullableMetric(days, false), 10);
 
         foreach (var descending in new[] { false, true })
         {
@@ -67,11 +75,18 @@ public sealed class ArchiveAudienceSortingHttpTests
             }
         }
 
-        foreach (var invalid in new[] { "sortBy=medalLevel", "sortBy=unknown", "sortBy=userName&sortOrder=sideways", "sortOrder=desc" })
+        foreach (var invalid in new[] { "sortBy=medalLevel", "sortBy=unknown", "sortBy=userName&sortOrder=sideways", "sortOrder=desc",
+            "pageSize=0", "pageSize=11", "pageSize=-2", "pageSize=-1&page=2", "pageSize=100&page=2147483647", "page=0" })
         {
             using var response = await fixture.Admin.Client.GetAsync(path + "&" + invalid);
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         }
+        var beyond = await fixture.Admin.Client.GetFromJsonAsync<PlatformArchivePage<PlatformArchiveAudience>>(path + "&pageSize=100&page=3");
+        Assert.Empty(beyond!.Items);
+        Assert.Equal(ROW_COUNT, beyond.Total);
+        Assert.Null(beyond.NextPage);
+        await collection.DeleteManyAsync(row => row.SnapshotId == snapshot.Id);
+        await AssertPagesAsync(fixture.Admin, path, [], -1);
     }
 
     /// <summary>粉丝牌按真实 UID 数值和归一化后的本主播等级排序，缺失值与零级分别处理。</summary>
@@ -116,7 +131,12 @@ public sealed class ArchiveAudienceSortingHttpTests
         await medals.UpdateOneAsync(row => row.Id == legacyReferenceId, Builders<AudienceMedalSnapshot>.Update
             .Set(row => row.Medals, [new AudienceMedalBadge("90", streamer.Name, "旧值", 99, false)]));
         var path = $"/api/archives/streamers/{streamer.Id}/snapshots/{job.Id}/audience?kind=medals";
-        await AssertPagesAsync(fixture.Admin, path, expected.Select(row => row.Uid).Order(StringComparer.Ordinal));
+        var original = expected.Select(row => row.Uid).Order(StringComparer.Ordinal);
+        await AssertPagesAsync(fixture.Admin, path, original);
+        await AssertPagesAsync(fixture.Admin, path, original, -1);
+        await AssertPagesAsync(fixture.Admin, path, original, 25);
+        await AssertPagesAsync(fixture.Admin, path + "&sortBy=medalLevel&sortOrder=desc", ByNullableMetric(expected, true), -1);
+        await AssertPagesAsync(fixture.Admin, path + "&sortBy=medalLevel", ByNullableMetric(expected, false), 50);
         foreach (var descending in new[] { false, true })
         {
             var order = descending ? "desc" : "asc";
@@ -155,19 +175,27 @@ public sealed class ArchiveAudienceSortingHttpTests
         return streamer;
     }
 
-    private static async Task<PlatformArchiveAudience[]> AssertPagesAsync(HttpBrowser viewer, string path, IEnumerable<string> expectedIds)
+    private static async Task<PlatformArchiveAudience[]> AssertPagesAsync(HttpBrowser viewer, string path, IEnumerable<string> expectedIds,
+        int? requestedPageSize = null)
     {
         var expected = expectedIds.ToArray();
         var items = new List<PlatformArchiveAudience>();
-        for (var page = 1; page <= 2; page++)
+        var size = requestedPageSize ?? PAGE_SIZE;
+        var limit = size == -1 ? Math.Max(1, expected.Length) : size;
+        var pages = Math.Max(1, (expected.Length + limit - 1) / limit);
+        if (requestedPageSize.HasValue)
+        {
+            path += "&pageSize=" + size.ToString(CultureInfo.InvariantCulture);
+        }
+        for (var page = 1; page <= pages; page++)
         {
             var data = await viewer.Client.GetFromJsonAsync<PlatformArchivePage<PlatformArchiveAudience>>(path + "&page=" + page);
             Assert.NotNull(data);
             Assert.Equal(page, data.Page);
-            Assert.Equal(PAGE_SIZE, data.PageSize);
+            Assert.Equal(size, data.PageSize);
             Assert.Equal(expected.Length, data.Total);
-            Assert.Equal(page == 1 ? 2 : (int?)null, data.NextPage);
-            Assert.Equal(expected.Skip((page - 1) * PAGE_SIZE).Take(PAGE_SIZE), data.Items.Select(row => row.Uid));
+            Assert.Equal(page < pages ? page + 1 : (int?)null, data.NextPage);
+            Assert.Equal(expected.Skip((page - 1) * limit).Take(limit), data.Items.Select(row => row.Uid));
             items.AddRange(data.Items);
         }
         return items.ToArray();

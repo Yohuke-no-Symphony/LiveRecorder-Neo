@@ -32,9 +32,9 @@ public static class PlatformArchiveEndpoints
             PlatformArchiveService archives, TimeProvider clock, CancellationToken ct) =>
             Results.Ok(await archives.CompareAsync(streamerId, kind, bvid, beforeId, afterId, clock.GetUtcNow().UtcDateTime, ct)));
         snapshots.MapGet("/snapshots/{snapshotId}/audience", async (string streamerId, string snapshotId, string kind,
-            int? page, string? sortBy, string? sortOrder, PlatformArchiveService archives, TimeProvider clock, CancellationToken ct) =>
+            int? page, int? pageSize, string? sortBy, string? sortOrder, PlatformArchiveService archives, TimeProvider clock, CancellationToken ct) =>
             Results.Ok(await archives.AudienceAsync(streamerId, kind, snapshotId, page ?? 1, clock.GetUtcNow().UtcDateTime,
-                ct, sortBy, sortOrder)));
+                ct, sortBy, sortOrder, pageSize)));
         snapshots.MapGet("/videos/{bvid}/comments", async (string streamerId, string bvid, string? rootRpid, int? page,
             VideoCommentArchive comments, TimeProvider clock, CancellationToken ct) =>
             Results.Ok(await comments.ThreadAsync(streamerId, bvid, rootRpid, page ?? 1, clock.GetUtcNow().UtcDateTime, ct)));
