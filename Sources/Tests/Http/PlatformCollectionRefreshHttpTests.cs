@@ -78,7 +78,7 @@ public sealed class PlatformCollectionRefreshHttpTests
         var platform = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
         var guards = fixture.Context.Collection<AudienceGuardSnapshot>(AudienceGuardSnapshot.COLLECTION);
         var medals = fixture.Context.Collection<AudienceMedalJob>(AudienceMedalJob.COLLECTION);
-        foreach (var invalid in new[] { "", "unknown", "VideoStatistics", "followers&kind=videos" })
+        foreach (var invalid in new[] { "", "unknown", "followers&kind=videos" })
         {
             using var rejected = await fixture.Admin.SendAsync(HttpMethod.Post, $"{PATH}?kind={invalid}");
             Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
@@ -93,6 +93,10 @@ public sealed class PlatformCollectionRefreshHttpTests
             Assert.Equal(new[] { kind == "medals" ? firstSession.Id : first.Id }, targets);
             Assert.Equal(new(1, 1), await RefreshAsync(fixture.Admin, kind));
             Assert.Equal(new(0, 2), await RefreshAsync(fixture.Admin, kind));
+            if (kind == "videos")
+            {
+                Assert.Equal(new(0, 2), await RefreshAsync(fixture.Admin, "VideoStatistics"));
+            }
             var expected = kind == "medals" ? new[] { firstSession.Id, secondSession.Id } : [first.Id, second.Id];
             Assert.Equal(expected.Order(), (await TargetsAsync(kind)).Order());
             completedKinds++;

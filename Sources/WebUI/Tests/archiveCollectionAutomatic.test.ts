@@ -23,7 +23,7 @@ const stubs = {
   VSwitch: { name: 'VSwitch', props: ['modelValue', 'disabled', 'loading'], emits: ['update:modelValue'],
     template: '<input type="checkbox" :checked="modelValue" :disabled="disabled" @change="$emit(\'update:modelValue\', $event.target.checked)" />' },
 }
-const kinds = ['Followers', 'Medals', 'Guards', 'VideoDirectory', 'VideoStatistics']
+const kinds = ['Followers', 'Medals', 'Guards', 'VideoDirectory']
 function status(enabled = true): ArchiveCollectionStatus
 {
   return { enabled, jobs: kinds.map(kind => ({ kind, status: 'Idle', automaticEnabled: kind === 'Followers',
@@ -61,26 +61,26 @@ afterEach(() =>
 
 describe('主播分项自动采集', () =>
 {
-  it('五行保留各自已保存偏好，总开关关闭时仍可保存单项偏好', async () =>
+  it('四个采集项各自保留偏好，总开关关闭时仍可保存投稿视频的自动开关', async () =>
   {
     const initial = status(false)
     api.collection.mockResolvedValue(initial)
     const wrapper = render()
     await flushPromises()
     expect(wrapper.findAll('tbody tr').map(row => row.attributes('data-collection-kind'))).toEqual(kinds)
-    expect(wrapper.findAll<HTMLInputElement>('input[type="checkbox"]').map(input => input.element.checked)).toEqual([true, false, false, false, false])
+    expect(wrapper.findAll<HTMLInputElement>('input[type="checkbox"]').map(input => input.element.checked)).toEqual([true, false, false, false])
     expect(wrapper.findAll('thead th')[1]!.text()).toBe('自动采集')
-    expect(wrapper.get('tr[data-collection-kind="VideoStatistics"] input').attributes('disabled')).toBeUndefined()
-    const saved = { ...initial, jobs: initial.jobs.map(job => job.kind === 'VideoStatistics' ? { ...job, automaticEnabled: true } : job) }
+    expect(wrapper.get('tr[data-collection-kind="VideoDirectory"] input').attributes('disabled')).toBeUndefined()
+    const saved = { ...initial, jobs: initial.jobs.map(job => job.kind === 'VideoDirectory' ? { ...job, automaticEnabled: true } : job) }
     api.setAutomaticCollection.mockResolvedValue(saved)
-    await wrapper.get('tr[data-collection-kind="VideoStatistics"] input').setValue(true)
+    await wrapper.get('tr[data-collection-kind="VideoDirectory"] input').setValue(true)
     await flushPromises()
-    expect(api.setAutomaticCollection).toHaveBeenCalledWith('streamer', 'VideoStatistics', true, expect.any(AbortSignal))
-    expect(wrapper.findAll<HTMLInputElement>('input[type="checkbox"]').map(input => input.element.checked)).toEqual([true, false, false, false, true])
+    expect(api.setAutomaticCollection).toHaveBeenCalledWith('streamer', 'VideoDirectory', true, expect.any(AbortSignal))
+    expect(wrapper.findAll<HTMLInputElement>('input[type="checkbox"]').map(input => input.element.checked)).toEqual([true, false, false, true])
     expect(wrapper.emitted('busy')).toEqual([[true], [false]])
   })
 
-  it('关闭自动采集仍可手动刷新视频指标，master/global禁用继续禁止手动执行', async () =>
+  it('关闭自动采集仍可手动采集投稿视频，全局禁用的项目不能手动执行', async () =>
   {
     const initial = status()
     initial.jobs.find(job => job.kind === 'Guards')!.status = 'Disabled'
@@ -88,12 +88,13 @@ describe('主播分项自动采集', () =>
     const wrapper = render()
     await flushPromises()
     const buttons = () => wrapper.findAll('button')
-    const statistics = buttons().find(button => button.text() === i18n.global.t('views.targets.videoStatistics'))!
-    expect(statistics.attributes('disabled')).toBeUndefined()
-    await statistics.trigger('click')
+    const videoLabel = i18n.global.t('archiveData.kinds.videos')
+    const video = buttons().find(button => button.text() === videoLabel)!
+    expect(video.attributes('disabled')).toBeUndefined()
+    await video.trigger('click')
     await flushPromises()
-    expect(api.refresh).toHaveBeenCalledWith('streamer', 'VideoStatistics', expect.any(AbortSignal))
-    expect(wrapper.get('[role="status"]').text()).toContain(i18n.global.t('views.targets.videoStatistics'))
+    expect(api.refresh).toHaveBeenCalledWith('streamer', 'videos', expect.any(AbortSignal))
+    expect(wrapper.get('[role="status"]').text()).toContain(videoLabel)
     const guard = buttons().find(button => button.text() === i18n.global.t('archiveData.kinds.guards'))!
     expect(guard.attributes('disabled')).toBeDefined()
     await guard.trigger('click')

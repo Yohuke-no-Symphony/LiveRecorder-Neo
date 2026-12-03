@@ -108,8 +108,8 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
             "Medals" => fields.Set(row => row.AutomaticCollection.Medals, enabled),
             "Guards" => fields.Set(row => row.AutomaticCollection.Guards, enabled),
             FOLLOWERS => fields.Set(row => row.AutomaticCollection.Followers, enabled),
-            VIDEO_DIRECTORY => fields.Set(row => row.AutomaticCollection.VideoDirectory, enabled),
-            VIDEO_STATISTICS => fields.Set(row => row.AutomaticCollection.VideoStatistics, enabled),
+            VIDEO_DIRECTORY => fields.Set(row => row.AutomaticCollection.VideoDirectory, enabled)
+                .Set(row => row.AutomaticCollection.VideoStatistics, enabled),
             _ => throw Invalid()
         };
         await using (await CommandLockAsync(ct))
@@ -118,12 +118,6 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
             if (result.MatchedCount == 0)
             {
                 throw Missing();
-            }
-            if (kind == VIDEO_STATISTICS && !enabled)
-            {
-                await Jobs.UpdateManyAsync(PublishedDirectories(streamerId, null) &
-                    JobFilter.Where(row => row.StatisticsBatchId == null && row.StatisticsScheduledAtUtc == null),
-                    JobUpdate.Set(row => row.AutomaticStatisticsSkipped, true), cancellationToken: ct);
             }
         }
         return await ReadStatusAsync(streamerId, ct);
@@ -155,25 +149,26 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
                 enabled && policy.GuardsEnabled && automatic.Guards ? guardNext : null, guardAt, guard?.Error)
                 { AutomaticEnabled = automatic.Guards }
         };
-        foreach (var kind in new[] { FOLLOWERS, VIDEO_DIRECTORY, VIDEO_STATISTICS })
+        foreach (var kind in new[] { FOLLOWERS, VIDEO_DIRECTORY })
         {
-            var filter = JobFilter.Where(row => row.StreamerId == streamerId && row.Kind == kind);
+            var filter = RootJobFilter(streamer, kind);
             var job = await Jobs.Find(filter & JobFilter.Eq(row => row.IsActive, true)).SortBy(row => row.DueAtUtc).FirstOrDefaultAsync(ct)
                 ?? await Jobs.Find(filter).SortByDescending(row => row.CreatedAtUtc).ThenByDescending(row => row.Id).FirstOrDefaultAsync(ct);
-            var observed = await Jobs.Find(filter & JobFilter.Ne(row => row.ObservedAtUtc, null) &
-                    JobFilter.In(row => row.State, ["Completed", "Unavailable"]))
+            var status = job is null ? null : (await ReadJobStatusAsync(job, ct)).Status;
+            var observations = kind == VIDEO_DIRECTORY
+                ? JobFilter.Eq(row => row.StreamerId, streamer.Id) &
+                    JobFilter.Eq(row => row.StreamerUid, streamer.Uid.ToString(CultureInfo.InvariantCulture)) &
+                    JobFilter.In(row => row.Kind, [VIDEO_DIRECTORY, VIDEO_STATISTICS, VIDEO_COMMENTS, VIDEO_REPLIES])
+                : filter & JobFilter.In(row => row.State, ["Completed", "Unavailable"]);
+            var observed = await Jobs.Find(observations & JobFilter.Ne(row => row.ObservedAtUtc, null))
                 .SortByDescending(row => row.ObservedAtUtc).Project(row => row.ObservedAtUtc).FirstOrDefaultAsync(ct);
             var cron = kind == FOLLOWERS ? policy.FollowerCron : policy.VideoCron;
             var allowed = enabled && KindEnabled(policy, kind);
-            var auto = kind switch
-            {
-                FOLLOWERS => automatic.Followers,
-                VIDEO_DIRECTORY => automatic.VideoDirectory,
-                _ => automatic.VideoStatistics
-            };
-            var next = job?.IsActive == true ? job.DueAtUtc : cron is null ? job?.FinishedAtUtc + Interval(policy, kind)
-                : PlatformCollectionCron.GetNextOccurrenceUtc(cron, Now, zone);
-            kinds.Add(new(kind, allowed ? job?.State ?? "Idle" : "Disabled", allowed && auto ? next : null, observed, job?.Error)
+            var auto = kind == FOLLOWERS ? automatic.Followers : automatic.Videos;
+            var next = status?.DueAtUtc ?? (cron is null ? job?.FinishedAtUtc + Interval(policy, kind)
+                : PlatformCollectionCron.GetNextOccurrenceUtc(cron, Now, zone));
+            kinds.Add(new(kind, allowed ? status?.State ?? "Idle" : "Disabled", allowed && auto ? next : null,
+                observed, status?.Error)
                 { AutomaticEnabled = auto });
         }
         return new(enabled, kinds.ToArray());
@@ -183,6 +178,7 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
     public async Task<PlatformCollectionKindStatus> QueueAsync(string streamerId, string kind, CancellationToken ct, TaskProvenance? provenance = null)
     {
         kind = NormalizeKind(kind);
+        var requestedAt = Now;
         await using var guard = await CommandLockAsync(ct);
         var streamer = await RequireStreamerAsync(streamerId, ct);
         var policy = await PolicyAsync(ct);
@@ -205,22 +201,7 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
             return new(kind, medal.State, null, medal.FinishedAtUtc, medal.Error);
         }
         await EnsureIndexesAsync(ct);
-        if (kind == VIDEO_STATISTICS)
-        {
-            var directory = await ReadPublishedDirectoryAsync(streamerId, ct) ?? throw Invalid(409);
-            if (directory.StreamerUid != streamer.Uid.ToString(CultureInfo.InvariantCulture))
-            {
-                throw Invalid(409);
-            }
-            if (directory.ItemCount == 0)
-            {
-                return new(kind, "Completed", null, null, null);
-            }
-            await EnqueueStatisticsAsync(directory, ct);
-            return new(kind, "Queued", Now, null, null);
-        }
-        var (job, _) = await QueueJobAsync(streamer, kind, policy, ct, provenance);
-        return new(kind, job.State, job.DueAtUtc, job.ObservedAtUtc, job.Error);
+        return (await QueueJobAsync(streamer, kind, policy, ct, provenance, requestedAt)).Status;
     }
 
     /// <summary>读取主播最近已完整发布的视频目录批次。</summary>
@@ -264,39 +245,19 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
                 }
                 if (policy.VideosEnabled)
                 {
-                    if (automatic.VideoDirectory && (policy.VideoCron is null || videoSlot.HasValue))
+                    if (automatic.Videos && (policy.VideoCron is null || videoSlot.HasValue))
                     {
                         await ScheduleAsync(streamer, VIDEO_DIRECTORY, policy, videoSlot, ct);
                     }
-                    var directory = await ReadPublishedDirectoryAsync(streamer.Id, ct);
-                    if (directory is { StatisticsDispatchCancelledAtUtc: null } &&
-                        long.TryParse(directory.StreamerUid, NumberStyles.None, CultureInfo.InvariantCulture,
-                        out var uid) && uid == streamer.Uid && (directory.StatisticsBatchId is not null ||
-                            automatic.VideoStatistics && StatisticsDue(directory, automatic.VideoDirectory,
-                                policy, now, videoSlot)))
-                    {
-                        await EnqueueStatisticsAsync(directory, ct);
-                    }
-                    await ResumeStatisticsAsync(streamer, directory?.Id, automatic.VideoStatistics, ct);
+                    await ResumeStatisticsAsync(streamer, ct);
                 }
             }
         }
     }
 
-    private static bool StatisticsDue(PlatformCollectionJob directory, bool collectDirectory, PlatformCollectionSettings policy,
-        DateTime now, DateTime? cronSlot)
-    {
-        if (directory.StatisticsScheduledAtUtc is not { } last)
-        {
-            return !directory.AutomaticStatisticsSkipped || !collectDirectory && (policy.VideoCron is null || cronSlot.HasValue);
-        }
-        return policy.VideoCron is null ? last <= now.AddHours(-policy.VideoIntervalHours)
-            : !collectDirectory && cronSlot is { } slot && last < slot;
-    }
-
     private async Task ScheduleAsync(Streamer streamer, string kind, PlatformCollectionSettings policy, DateTime? cronSlot, CancellationToken ct)
     {
-        var latest = await Jobs.Find(row => row.StreamerId == streamer.Id && row.Kind == kind)
+        var latest = await Jobs.Find(RootJobFilter(streamer, kind))
             .SortByDescending(row => row.CreatedAtUtc).ThenByDescending(row => row.Id).FirstOrDefaultAsync(ct);
         if (latest is not null)
         {
@@ -308,22 +269,42 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
                 return;
             }
         }
-        await QueueJobAsync(streamer, kind, policy, ct, TaskProvenance.Automatic());
+        await InsertJobAsync(streamer, kind, policy, TaskProvenance.Automatic(), ct);
     }
 
-    private async Task<(PlatformCollectionJob Job, bool Queued)> QueueJobAsync(Streamer streamer, string kind,
-        PlatformCollectionSettings policy, CancellationToken ct, TaskProvenance? provenance, DateTime? refreshStartedAt = null)
+    private async Task<(PlatformCollectionKindStatus Status, bool Queued)> QueueJobAsync(Streamer streamer, string kind,
+        PlatformCollectionSettings policy, CancellationToken ct, TaskProvenance? provenance, DateTime requestedAt)
     {
-        var pending = JobFilter.Where(row => row.IsActive);
-        if (refreshStartedAt is { } since)
-        {
-            pending |= JobFilter.Where(row => row.State == "Completed" && row.FinishedAtUtc >= since);
-        }
-        var existing = await Jobs.Find(JobFilter.Where(row => row.StreamerId == streamer.Id && row.Kind == kind) & pending).FirstOrDefaultAsync(ct);
+        var scope = RootJobFilter(streamer, kind);
+        var existing = await Jobs.Find(scope & JobFilter.Eq(row => row.IsActive, true)).FirstOrDefaultAsync(ct);
         if (existing is not null)
         {
-            return (existing, false);
+            return ((await ReadJobStatusAsync(existing, ct)).Status, false);
         }
+        var latest = await Jobs.Find(scope).SortByDescending(row => row.CreatedAtUtc)
+            .ThenByDescending(row => row.Id).FirstOrDefaultAsync(ct);
+        if (latest is { State: "Completed", ArchiveDataPurged: false })
+        {
+            var (status, finishedAt) = await ReadJobStatusAsync(latest, ct);
+            if (status.State is "Queued" or "Running" || status.State == "Completed" && finishedAt >= requestedAt)
+            {
+                return (status, false);
+            }
+        }
+        return (await InsertJobAsync(streamer, kind, policy, provenance, ct), true);
+    }
+
+    private static FilterDefinition<PlatformCollectionJob> RootJobFilter(Streamer streamer, string kind)
+    {
+        var scope = JobFilter.Where(row => row.StreamerId == streamer.Id && row.Kind == kind);
+        return kind == VIDEO_DIRECTORY
+            ? scope & JobFilter.Eq(row => row.StreamerUid, streamer.Uid.ToString(CultureInfo.InvariantCulture))
+            : scope;
+    }
+
+    private async Task<PlatformCollectionKindStatus> InsertJobAsync(Streamer streamer, string kind,
+        PlatformCollectionSettings policy, TaskProvenance? provenance, CancellationToken ct)
+    {
         var now = Now;
         var job = new PlatformCollectionJob
         {
@@ -333,7 +314,7 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
             VideoFromUtc = kind == VIDEO_DIRECTORY && policy.VideoLookbackDays is { } days ? now.AddDays(-days) : null
         };
         await Jobs.InsertOneAsync(job, cancellationToken: ct);
-        return (job, true);
+        return new(kind, job.State, now, null, null);
     }
 
     private async Task EnsureIndexesAsync(CancellationToken ct)
@@ -345,6 +326,7 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
         var jobKeys = Builders<PlatformCollectionJob>.IndexKeys;
         await Jobs.Indexes.CreateManyAsync([
             new(jobKeys.Ascending(row => row.StreamerId).Ascending(row => row.Kind).Descending(row => row.CreatedAtUtc)),
+            new(jobKeys.Ascending(row => row.StreamerId).Ascending(row => row.StreamerUid).Descending(row => row.ObservedAtUtc)),
             new(jobKeys.Ascending(row => row.StreamerId).Ascending(row => row.Kind).Ascending(row => row.State).Ascending(row => row.Aid)),
             new(jobKeys.Ascending(row => row.DirectoryJobId).Ascending(row => row.Kind).Ascending(row => row.StatisticsBatchId)),
             new(jobKeys.Ascending(row => row.StreamerId).Ascending(row => row.Kind).Ascending(row => row.IsActive).Ascending(row => row.Bvid)),
@@ -378,8 +360,7 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
         "GUARD" or "GUARDS" => "Guards",
         "MEDAL" or "MEDALS" => "Medals",
         "FOLLOWERS" => FOLLOWERS,
-        "VIDEOS" or "VIDEODIRECTORY" => VIDEO_DIRECTORY,
-        "VIDEOSTATISTICS" => VIDEO_STATISTICS,
+        "VIDEOS" or "VIDEODIRECTORY" or "VIDEOSTATISTICS" => VIDEO_DIRECTORY,
         _ => throw Invalid()
     };
 

@@ -1,6 +1,5 @@
 export const ARCHIVE_SNAPSHOT_KINDS = ['followers', 'medals', 'guards', 'videos'] as const
 export type ArchiveSnapshotKind = typeof ARCHIVE_SNAPSHOT_KINDS[number]
-export type ArchiveRefreshKind = ArchiveSnapshotKind | 'VideoStatistics'
 
 export interface ArchivePage<T>
 {

@@ -5,6 +5,17 @@ namespace Yohuke.LiveRecorder.Infrastructure.Tasks;
 
 internal static partial class TaskHistoryProjection
 {
+    internal static List<BsonDocument> VideoBatchStatus(string directoryId)
+    {
+        var pipeline = ById(PlatformCollection(), directoryId);
+        pipeline.Add(new("$project", new BsonDocument
+        {
+            { "_id", 0 }, { "State", 1 }, { "FinishedAtUtc", 1 }, { "Error", "$Data.Error" },
+            { "ObservedAtUtc", "$Data.ObservedAtUtc" }, { "DueAtUtc", "$Data.DueAtUtc" }
+        }));
+        return pipeline;
+    }
+
     private static List<BsonDocument> PlatformCollection()
     {
         var videos = And(Eq("$Kind", "VideoDirectory"), Eq("$State", "Completed"), Eq("$DirectoryComplete", true));
@@ -14,7 +25,8 @@ internal static partial class TaskHistoryProjection
             Eq(IfNull("$AutomaticStatisticsSkipped", false), false),
             Eq(IfNull("$StatisticsScheduledAtUtc", BsonNull.Value), BsonNull.Value)));
         var cancelledDispatch = Ne(IfNull("$StatisticsDispatchCancelledAtUtc", BsonNull.Value), BsonNull.Value);
-        var pendingDispatch = And(videos, Gt(IfNull("$ItemCount", 0), 0), scheduling, Eq(cancelledDispatch, false));
+        var pendingDispatch = And(videos, Gt(IfNull("$ItemCount", 0), 0), scheduling, Eq(cancelledDispatch, false),
+            Ne(IfNull("$ArchiveDataPurged", false), true));
         var undispatched = Maximum(0, new BsonDocument("$subtract", new BsonArray { IfNull("$ItemCount", 0), "$_statistics.Total" }));
         var queued = Cond(pendingDispatch, undispatched, 0);
         var cancelled = Cond(cancelledDispatch, undispatched, 0);
@@ -33,11 +45,13 @@ internal static partial class TaskHistoryProjection
         {
             { "CollectionJob", Fields("_id", "Kind", "State", "CreatedAtUtc", "FinishedAtUtc", "ObservedAtUtc", "RequestStartedAtUtc",
                 "PublishingStartedAtUtc", "PublishedAtUtc", "CollectionStartedAtUtc", "WorkerId", "Page", "Attempts", "TotalCount", "ItemCount", "IsActive",
-                "CollectVideoComments", "DirectoryComplete", "StatisticsScheduledAtUtc", "StatisticsBatchId", "LastStatisticsBatchId",
+                "CollectVideoComments", "DirectoryComplete", "ArchiveDataPurged", "StatisticsScheduledAtUtc", "StatisticsBatchId", "LastStatisticsBatchId",
                 "StatisticsDispatchCancelledAtUtc", "AutomaticStatisticsSkipped", "Error") },
             { "Statistics", Cond(videos, stats, BsonNull.Value) },
             { "Comments", "$_comments" }, { "Replies", "$_replies" },
             { "Error", IfNull("$Error", IfNull("$_statistics.Error", IfNull("$_comments.Error", "$_replies.Error"))) },
+            { "ObservedAtUtc", Maximum("$ObservedAtUtc", "$_statistics.ObservedAtUtc", "$_comments.ObservedAtUtc", "$_replies.ObservedAtUtc") },
+            { "DueAtUtc", new BsonDocument("$min", new BsonArray { "$_statistics.DueAtUtc", "$_comments.DueAtUtc", "$_replies.DueAtUtc" }) },
             { "LastUpdatedAtUtc", Maximum("$_statistics.LastUpdatedAtUtc", "$_comments.LastUpdatedAtUtc", "$_replies.LastUpdatedAtUtc", "$StatisticsDispatchCancelledAtUtc",
                 "$FinishedAtUtc", "$ObservedAtUtc", "$RequestStartedAtUtc", "$CreatedAtUtc") }
         };
@@ -81,6 +95,8 @@ internal static partial class TaskHistoryProjection
             { "Running", SumWhen(And(active, Eq("$State", "Running"))) }, { "Completed", SumWhen(Eq("$State", "Completed")) },
             { "Failed", SumWhen(failed) }, { "Cancelled", SumWhen(Eq("$State", "Cancelled")) }, { "Skipped", SumWhen(Eq("$State", "Skipped")) },
             { "StartedAtUtc", new BsonDocument("$min", "$CollectionStartedAtUtc") },
+            { "ObservedAtUtc", new BsonDocument("$max", "$ObservedAtUtc") },
+            { "DueAtUtc", new BsonDocument("$min", Cond(active, "$DueAtUtc", BsonNull.Value)) },
             { "FinishedAtUtc", new BsonDocument("$max", "$FinishedAtUtc") }, { "LastUpdatedAtUtc", new BsonDocument("$max", "$_lastUpdate") },
             { "WaitReason", Top("_waitRank", Cond(queued, reason, BsonNull.Value)) },
             { "WorkerId", Top("_workerRank", "$WorkerId") }, { "Error", Top("_failureRank", Cond(failed, "$Error", BsonNull.Value)) }

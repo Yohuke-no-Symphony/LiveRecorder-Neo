@@ -10,7 +10,7 @@
           </v-btn>
         </template>
         <v-list density="compact" :aria-label="t('archiveData.refresh')">
-          <v-list-item v-for="kind in refreshKinds" :key="kind" :title="refreshTitle(kind)"
+          <v-list-item v-for="kind in ARCHIVE_SNAPSHOT_KINDS" :key="kind" :title="kindTitle(kind)"
                        :prepend-icon="kindIcons[kind]" :disabled="busy || !enabledKinds.includes(kind)" @click="refresh(kind)"/>
         </v-list>
       </v-menu>
@@ -23,7 +23,7 @@
         </template>
       </v-alert>
       <v-alert v-if="queuedKind" type="success" variant="tonal" density="compact" role="status">
-        {{ t('archiveData.queued', { kind: refreshTitle(queuedKind) }) }}
+        {{ t('archiveData.queued', { kind: kindTitle(queuedKind) }) }}
       </v-alert>
       <p class="text-body-2 text-medium-emphasis">{{ t('archiveData.automaticHint') }}</p>
       <v-progress-linear v-if="loading && !state" indeterminate :aria-label="t('archiveData.collection')"/>
@@ -33,10 +33,10 @@
         </thead>
         <tbody>
           <tr v-for="job in state.jobs" :key="job.kind" :data-collection-kind="job.kind">
-            <th scope="row">{{ jobTitle(job.kind) }}</th>
+            <th scope="row">{{ kindTitle(job.kind) }}</th>
             <td>
               <v-switch :model-value="changingKind === job.kind ? automaticDraft : job.automaticEnabled" :disabled="busy" :loading="changingKind === job.kind"
-                        :aria-label="t('archiveData.automaticFor', { kind: jobTitle(job.kind) })" color="primary"
+                        :aria-label="t('archiveData.automaticFor', { kind: kindTitle(job.kind) })" color="primary"
                         density="compact" hide-details inset @update:model-value="setAutomatic(job.kind, Boolean($event))"/>
             </td>
             <td>{{ jobStatus(job.status) }}</td>
@@ -61,7 +61,7 @@ import ContentCard from '@/components/common/ContentCard.vue'
 import AnalyticsTable from '@/components/analytics/AnalyticsTable.vue'
 import { usePolling } from '@/composables/usePolling'
 import { formatDate } from '@/utilities/format'
-import { ARCHIVE_SNAPSHOT_KINDS, type ArchiveCollectionStatus, type ArchiveRefreshKind } from '@/models/archiveSnapshots'
+import { ARCHIVE_SNAPSHOT_KINDS, type ArchiveCollectionStatus, type ArchiveSnapshotKind } from '@/models/archiveSnapshots'
 import { PERMISSIONS } from '@/models/auth'
 import { useAuthStore } from '@/stores/auth'
 import { archiveStatusLabel } from './archiveSnapshotPresentation'
@@ -75,26 +75,28 @@ const state = shallowRef<ArchiveCollectionStatus>()
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
-const queuedKind = ref<ArchiveRefreshKind>()
+const queuedKind = ref<ArchiveSnapshotKind>()
 const changingKind = ref('')
 const automaticDraft = ref(false)
-const refreshKinds: readonly ArchiveRefreshKind[] = [...ARCHIVE_SNAPSHOT_KINDS, 'VideoStatistics']
 const kindIcons = {
   followers: 'mdi-account-multiple-outline',
   medals: 'mdi-medal-outline',
   guards: 'mdi-shield-star-outline',
   videos: 'mdi-video-outline',
-  VideoStatistics: 'mdi-chart-box-outline',
-} satisfies Record<ArchiveRefreshKind, string>
-const enabledKinds = computed(() => refreshKinds.filter(canRefresh))
+} satisfies Record<ArchiveSnapshotKind, string>
+const enabledKinds = computed(() => ARCHIVE_SNAPSHOT_KINDS.filter(canRefresh))
 let controller: AbortController | undefined
 let actionController: AbortController | undefined
 const headers = computed(() => [t('archives.tabs'), t('archiveData.automatic'), t('archiveData.status'), t('archiveData.observed'), t('views.targets.nextCollection'), t('views.targets.collectionError')])
 
-function jobTitle(kind: string): string
+function snapshotKind(jobKind: string): string
 {
-  return kind === 'VideoDirectory' ? t('views.targets.videoCatalog') : kind === 'VideoStatistics'
-    ? t('views.targets.videoStatistics') : t('archiveData.kinds.' + kind.toLowerCase())
+  return jobKind === 'VideoDirectory' ? 'videos' : jobKind.toLowerCase()
+}
+
+function kindTitle(kind: string): string
+{
+  return t('archiveData.kinds.' + snapshotKind(kind))
 }
 
 function jobStatus(status: string): string
@@ -103,15 +105,9 @@ function jobStatus(status: string): string
     ? t('views.targets.collectionDisabled') : archiveStatusLabel(status)
 }
 
-function refreshTitle(kind: ArchiveRefreshKind): string
+function canRefresh(kind: ArchiveSnapshotKind): boolean
 {
-  return kind === 'VideoStatistics' ? t('views.targets.videoStatistics') : t('archiveData.kinds.' + kind)
-}
-
-function canRefresh(kind: ArchiveRefreshKind): boolean
-{
-  const matching = kind === 'videos' ? 'videodirectory' : kind.toLowerCase()
-  return state.value?.enabled === true && state.value.jobs.some(job => job.kind.toLowerCase() === matching && job.status !== 'Disabled')
+  return state.value?.enabled === true && state.value.jobs.some(job => snapshotKind(job.kind) === kind && job.status !== 'Disabled')
 }
 
 async function load(): Promise<void>
@@ -162,7 +158,7 @@ async function setAutomatic(kind: string, enabled: boolean): Promise<void>
   }
 }
 
-async function refresh(kind: ArchiveRefreshKind): Promise<void>
+async function refresh(kind: ArchiveSnapshotKind): Promise<void>
 {
   if (busy.value || !allowed.value || !canRefresh(kind)) { return }
   busy.value = true

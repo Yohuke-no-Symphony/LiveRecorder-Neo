@@ -99,13 +99,9 @@ public sealed partial class PlatformCollectionService
         if (passedCutoff || reachedEnd)
         {
             await MarkPublicationStartedAsync(job, "Complete", ct);
-            var filter = Builders<Streamer>.Filter;
-            var statisticsSkipped = await Streamers.Find(filter.Eq(row => row.Id, job.StreamerId) &
-                filter.Eq(row => row.AutomaticCollection.VideoStatistics, false)).AnyAsync(ct);
             var publishedAt = Now;
             await UpdateJobAsync(job, update.Set(row => row.DirectoryComplete, true).Set(row => row.ObservedAtUtc, observedAt)
                 .Set(row => row.State, "Completed").Set(row => row.IsActive, false)
-                .Set(row => row.AutomaticStatisticsSkipped, statisticsSkipped)
                 .Set(row => row.FinishedAtUtc, publishedAt).Set(row => row.PublishedAtUtc, publishedAt), ct);
         }
         else
@@ -134,17 +130,15 @@ public sealed partial class PlatformCollectionService
         }
     }
 
-    private async Task ResumeStatisticsAsync(Streamer streamer, string? latestDirectoryId, bool automatic, CancellationToken ct)
+    private async Task ResumeStatisticsAsync(Streamer streamer, CancellationToken ct)
     {
         var uid = streamer.Uid.ToString(CultureInfo.InvariantCulture);
-        var dispatch = JobFilter.Ne(row => row.StatisticsBatchId, null);
-        if (automatic)
-        {
-            dispatch |= JobFilter.Ne(row => row.AutomaticStatisticsSkipped, true) & JobFilter.Where(row =>
+        var dispatch = JobFilter.Ne(row => row.StatisticsBatchId, null) |
+            JobFilter.Ne(row => row.AutomaticStatisticsSkipped, true) & JobFilter.Where(row =>
                 row.PublishedAtUtc != null && row.StatisticsScheduledAtUtc == null);
-        }
         using var cursor = await Jobs.Find(PublishedDirectories(streamer.Id, null) & dispatch & JobFilter.Where(row =>
-            row.Id != latestDirectoryId && row.StreamerUid == uid && row.StatisticsDispatchCancelledAtUtc == null)).ToCursorAsync(ct);
+            row.StreamerUid == uid && row.StatisticsDispatchCancelledAtUtc == null))
+            .SortByDescending(row => row.CreatedAtUtc).ThenByDescending(row => row.Id).ToCursorAsync(ct);
         while (await cursor.MoveNextAsync(ct))
         {
             foreach (var directory in cursor.Current)

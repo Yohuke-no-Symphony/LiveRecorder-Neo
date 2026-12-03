@@ -106,15 +106,13 @@ public sealed class PlatformCollectionWorkerTests
     {
         using var body = JsonDocument.Parse("""
             {"code":0,"data":{"aid":170001,"bvid":"BV17x411w7KC","owner":{"mid":7},
-              "staff":[{"mid":7},{"mid":9007199254740993}],"stat":{"view":42}}}
+              "staff":[{"mid":7},{"mid":9007199254740993}],"stat":{"view":42,"like":11,"coin":7,"favorite":5,"reply":13}}}
             """);
 
         var result = PlatformCollectionParser.Parse(body.RootElement, Lease(PlatformCollectionAssignment.VIDEO_STATISTICS), DateTime.UtcNow);
 
         Assert.Equal("Complete", result.Status);
-        var video = Assert.IsType<PlatformVideoStatistics>(result.Video);
-        Assert.Equal(OWNER, video.StreamerUid);
-        Assert.Equal(42, video.ViewCount);
+        Assert.Equal(new PlatformVideoStatistics(BVID, "170001", OWNER, 42, 11, 7, 5, 13), result.Video);
     }
 
     [Theory]

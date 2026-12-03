@@ -415,7 +415,7 @@ describe('主播历史快照', () =>
   })
   it('采集任务弹窗从菜单提交可用类型并刷新状态', async () =>
   {
-    api.collection.mockResolvedValue({ enabled: true, jobs: [{ kind: 'VideoDirectory', status: 'Queued' }, { kind: 'VideoStatistics', status: 'Queued' }] })
+    api.collection.mockResolvedValue({ enabled: true, jobs: [{ kind: 'VideoDirectory', status: 'Queued' }] })
     const wrapper = mount(ArchiveCollectionPanel, { props: { streamerId: 'streamer', title: '采集任务', titleId: 'task-title' }, global: { plugins: [i18n], stubs } })
     mounted.push(wrapper)
     await flushPromises()
@@ -430,8 +430,11 @@ describe('主播历史快照', () =>
     expect(api.refresh).toHaveBeenCalledWith('streamer', 'videos', expect.any(AbortSignal))
     expect(api.collection).toHaveBeenCalledTimes(2)
     expect(wrapper.get('[role="status"]').text()).toBe('已提交投稿视频采集任务')
-    expect(wrapper.text()).toContain('投稿视频指标')
-    expect(wrapper.text()).toContain('已排队')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+    const row = wrapper.get('tr[data-collection-kind="VideoDirectory"]')
+    expect(row.get('th').text()).toBe('投稿视频')
+    expect(row.text()).toContain('已排队')
+    expect(wrapper.findAll('button').map(button => button.text())).not.toContain('投稿视频指标')
   })
   it('全局数据采集校验支持全量视频并拒绝无效间隔', () =>
   {

@@ -8,4 +8,5 @@ public sealed class PlatformAutomaticCollection
     public bool Followers { get; init; } = true;
     public bool VideoDirectory { get; init; } = true;
     public bool VideoStatistics { get; init; } = true;
+    public bool Videos => VideoDirectory || VideoStatistics;
 }

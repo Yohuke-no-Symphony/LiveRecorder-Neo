@@ -10,10 +10,6 @@ public sealed partial class PlatformCollectionService
         string? requestedKind = null)
     {
         var selected = requestedKind is null ? null : NormalizeKind(requestedKind);
-        if (selected == VIDEO_STATISTICS)
-        {
-            throw Invalid();
-        }
         var requestedAt = Now;
         await using var command = await CommandLockAsync(ct);
         var policy = await PolicyAsync(ct);

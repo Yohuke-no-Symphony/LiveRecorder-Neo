@@ -63,11 +63,10 @@ public sealed class PlatformCollectionTests
     }
 
     [MongoHttpFact]
-    public async Task VideoDirectoryAndStatisticsCanRunOnTheirOwnAutomaticSchedules()
+    public async Task VideoAliasesShareOneAutomaticPreferenceAndDeduplicateTheEntireManualBatch()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
         var (collection, time, worker, target) = await PrepareAsync(fixture, true);
-        await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
         var firstSlot = new DateTime(2026, 12, 3, 10, 0, 10, DateTimeKind.Utc);
         time.Advance(firstSlot - time.GetUtcNow().UtcDateTime);
         await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(value =>
@@ -77,8 +76,23 @@ public sealed class PlatformCollectionTests
             return value;
         });
         var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
-        await collection.SetAutomaticAsync(target.Id, "VideoStatistics", false, default);
+        var streamers = fixture.Context.Collection<Streamer>("streamers");
+        foreach (var directoryEnabled in new[] { false, true })
+        {
+            await streamers.UpdateOneAsync(row => row.Id == target.Id, Builders<Streamer>.Update
+                .Set(row => row.AutomaticCollection.VideoDirectory, directoryEnabled)
+                .Set(row => row.AutomaticCollection.VideoStatistics, !directoryEnabled));
+            var legacy = await collection.ReadStatusAsync(target.Id, default);
+            Assert.True(Assert.Single(legacy.Kinds, row => row.Kind == "VideoDirectory").AutomaticEnabled);
+        }
+        var disabled = await collection.SetAutomaticAsync(target.Id, "VideoStatistics", false, default);
+        Assert.False(Assert.Single(disabled.Kinds, row => row.Kind == "VideoDirectory").AutomaticEnabled);
+        Assert.DoesNotContain(disabled.Kinds, row => row.Kind == "VideoStatistics");
         await collection.TickAsync(default);
+        Assert.Equal(0, await jobs.CountDocumentsAsync(row => row.StreamerId == target.Id));
+
+        await Task.WhenAll(collection.QueueAsync(target.Id, "Videos", default),
+            collection.QueueAsync(target.Id, "VideoDirectory", default), collection.QueueAsync(target.Id, "VideoStatistics", default));
         var directory = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
         Assert.Equal("VideoDirectory", directory.Kind);
         const string BVID = "BV0000000001";
@@ -86,31 +100,57 @@ public sealed class PlatformCollectionTests
         await collection.CompleteAsync(worker.Id, worker.SecretHash, directory.JobId, directory.LeaseToken,
             new("Complete", directory.Kind, firstSlot, Directory: new(1, 30, 1,
                 [new(BVID, "1", directory.StreamerUid, "测试投稿", firstSlot.AddHours(-1))])), default);
+        await collection.QueueAsync(target.Id, "VideoDirectory", default);
         await collection.TickAsync(default);
-        Assert.Equal(0, await jobs.CountDocumentsAsync(row => row.Kind == "VideoStatistics"));
-        var detail = (await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>(
-            "/api/admin/worker-tasks/platformCollection/" + directory.JobId))!;
-        Assert.Equal("Completed", detail.State);
-        Assert.Equal("Skipped", detail.Stages[3].State);
-
         await collection.QueueAsync(target.Id, "VideoStatistics", default);
+        await collection.TickAsync(default);
+        Assert.Equal(1, await jobs.CountDocumentsAsync(row => row.Kind == "VideoDirectory"));
+        var child = await jobs.Find(row => row.Kind == "VideoStatistics").SingleAsync();
+        Assert.Equal(directory.JobId, child.DirectoryJobId);
+
+        Assert.False(await jobs.Find(row => row.Kind == "VideoComments" || row.Kind == "VideoReplies").AnyAsync());
+
         time.Advance(TimeSpan.FromMinutes(1));
         var statistics = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
-        Assert.Equal("VideoStatistics", statistics.Kind);
+        Assert.Equal(child.Id, statistics.JobId);
         await collection.CompleteAsync(worker.Id, worker.SecretHash, statistics.JobId, statistics.LeaseToken,
             new("Complete", statistics.Kind, time.GetUtcNow().UtcDateTime, Video: new(BVID, "1", directory.StreamerUid,
                 1, null, null, null, null)), default);
-
-        await collection.SetAutomaticAsync(target.Id, "VideoDirectory", false, default);
-        await collection.SetAutomaticAsync(target.Id, "VideoStatistics", true, default);
-        await collection.TickAsync(default);
-        Assert.Equal(1, await jobs.CountDocumentsAsync(row => row.Kind == "VideoStatistics"));
+        var enabled = await collection.SetAutomaticAsync(target.Id, "Videos", true, default);
+        Assert.True(Assert.Single(enabled.Kinds, row => row.Kind == "VideoDirectory").AutomaticEnabled);
         time.Advance(TimeSpan.FromMinutes(9));
         await collection.TickAsync(default);
         await collection.TickAsync(default);
-        Assert.Equal(1, await jobs.CountDocumentsAsync(row => row.Kind == "VideoDirectory"));
-        var next = await jobs.Find(row => row.Kind == "VideoStatistics" && row.IsActive).SingleAsync();
-        Assert.Equal(directory.JobId, next.DirectoryJobId);
+        var next = await jobs.Find(row => row.Kind == "VideoDirectory" && row.IsActive).SingleAsync();
+        Assert.NotEqual(directory.JobId, next.Id);
+        Assert.Equal(1, await jobs.CountDocumentsAsync(row => row.Kind == "VideoStatistics"));
+        var queued = await collection.ReadStatusAsync(target.Id, default);
+        Assert.Equal(firstSlot.AddMinutes(1), Assert.Single(queued.Kinds, row => row.Kind == "VideoDirectory").ObservedAtUtc);
+    }
+
+    [MongoHttpFact]
+    public async Task ClearingAPublishedDirectoryBeforeDispatchAllowsAnotherManualCollection()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (collection, time, _, target) = await PrepareAsync(fixture, true);
+        await collection.SetAutomaticAsync(target.Id, "videos", false, default);
+        var now = time.GetUtcNow().UtcDateTime;
+        var directory = new PlatformCollectionJob
+        {
+            StreamerId = target.Id, StreamerUid = target.Uid.ToString(), Kind = "VideoDirectory",
+            State = "Completed", DirectoryComplete = true, IsActive = false, ItemCount = 1, CollectVideoComments = true,
+            CreatedAtUtc = now, ObservedAtUtc = now, FinishedAtUtc = now, PublishedAtUtc = now
+        };
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        await jobs.InsertOneAsync(directory);
+        var cleanup = fixture.App.Services.GetRequiredService<PlatformArchiveCleanupService>();
+        Assert.Equal(1, await cleanup.RunAsync(target.Id, "videos", true, null, false, default));
+        var cleared = await jobs.Find(row => row.Id == directory.Id).SingleAsync();
+        Assert.All(PlatformCollectionTaskStages.Summarize(cleared).Skip(3), stage => Assert.Equal("Skipped", stage.State));
+        var status = await collection.ReadStatusAsync(target.Id, default);
+        Assert.Equal("Completed", Assert.Single(status.Kinds, row => row.Kind == "VideoDirectory").State);
+        Assert.Equal("Queued", (await collection.QueueAsync(target.Id, "videos", default)).State);
+        Assert.NotEqual(cleared.Id, (await jobs.Find(row => row.IsActive).SingleAsync()).Id);
     }
 
     [MongoHttpFact]
@@ -160,7 +200,7 @@ public sealed class PlatformCollectionTests
     }
 
     [MongoHttpFact]
-    public async Task PublishesVideoDirectoryOnlyAfterItsLastInScopePageAndKeepsStatisticsSeparate()
+    public async Task PublishesVideoDirectoryOnlyAfterItsLastInScopePageAndDispatchesStatisticsOnce()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
         var (collection, time, worker, target) = await PrepareAsync(fixture, true);
@@ -224,7 +264,9 @@ public sealed class PlatformCollectionTests
         var snapshots = fixture.Context.Collection<PlatformVideoStatisticsSnapshot>(PlatformVideoStatisticsSnapshot.COLLECTION);
         var observed = Assert.Single(await snapshots.Find(row => row.StreamerId == target.Id).ToListAsync());
         Assert.Equal(0, observed.Views);
+        Assert.Equal(2, observed.Likes);
         Assert.Equal(3, observed.Coins);
+        Assert.Equal(4, observed.Replies);
         Assert.Null(observed.Favorites);
     }
 
@@ -298,7 +340,7 @@ public sealed class PlatformCollectionTests
     public async Task DisablingCollectionCancelsUnstartedVideoDispatchAndReenableCreatesFreshBatch()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
-        var (collection, time, _, target) = await PrepareAsync(fixture, true);
+        var (collection, time, worker, target) = await PrepareAsync(fixture, true);
         await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
         var publishedAt = new DateTime(2026, 12, 3, 9, 30, 0, DateTimeKind.Utc);
         time.Advance(publishedAt - time.GetUtcNow().UtcDateTime);
@@ -338,12 +380,17 @@ public sealed class PlatformCollectionTests
         Assert.Equal(0, await jobs.CountDocumentsAsync(row => row.Kind == PlatformCollectionAssignment.VIDEO_STATISTICS));
         Assert.Equal("Cancelled", (await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>(detailPath))!.State);
         await collection.QueueAsync(target.Id, PlatformCollectionAssignment.VIDEO_STATISTICS, default);
-        var resumed = (await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>(detailPath))!;
-        Assert.Equal("Queued", resumed.State);
-        Assert.Equal("Waiting", resumed.Stages[3].State);
-        Assert.Null(resumed.Stages[3].FinishedAtUtc);
-        Assert.Equal(1, await jobs.CountDocumentsAsync(row => row.Kind == PlatformCollectionAssignment.VIDEO_STATISTICS && row.IsActive));
-        Assert.Null((await jobs.Find(row => row.Id == directory.Id).SingleAsync()).StatisticsDispatchCancelledAtUtc);
+        var fresh = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.Equal("VideoDirectory", fresh.Kind);
+        Assert.NotEqual(directory.Id, fresh.JobId);
+        await collection.CredentialsAsync(worker.Id, worker.SecretHash, fresh.JobId, fresh.LeaseToken, default);
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, fresh.JobId, fresh.LeaseToken,
+            new("Complete", fresh.Kind, time.GetUtcNow().UtcDateTime, Directory: new(1, 30, 1,
+                [new("BV0000000001", "1", fresh.StreamerUid, "新批次投稿", publishedAt)])), default);
+        await collection.TickAsync(default);
+        var child = await jobs.Find(row => row.Kind == PlatformCollectionAssignment.VIDEO_STATISTICS && row.IsActive).SingleAsync();
+        Assert.Equal(fresh.JobId, child.DirectoryJobId);
+        Assert.Equal("Cancelled", (await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>(detailPath))!.State);
     }
 
     [MongoHttpFact]
@@ -416,23 +463,25 @@ public sealed class PlatformCollectionTests
         });
         var now = time.GetUtcNow().UtcDateTime;
         var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
-        var directory = new PlatformCollectionJob
-        {
-            StreamerId = target.Id, StreamerUid = target.Uid.ToString(), Kind = "VideoDirectory", State = "Completed",
-            IsActive = false, DirectoryComplete = true, ItemCount = 1, CreatedAtUtc = now, FinishedAtUtc = now,
-            PublishedAtUtc = now, ObservedAtUtc = now
-        };
-        await jobs.InsertOneAsync(directory);
-        await fixture.Context.Collection<PlatformVideo>(PlatformVideo.COLLECTION).InsertOneAsync(new()
-        {
-            DirectoryJobId = directory.Id, StreamerId = target.Id, StreamerUid = directory.StreamerUid,
-            Title = "归档视频", Bvid = BVID, Aid = AID
-        });
-        await service.QueueAsync(target.Id, "VideoStatistics", default);
+        var uid = target.Uid.ToString();
+        var video = new PlatformVideoDirectoryItem(BVID, AID, uid, "归档视频", now.AddDays(-1));
+        var directoryId = await CollectVideoDirectoryAsync(service, legacy, target.Id, now, video);
+        time.Advance(TimeSpan.FromSeconds(11));
         var stat = Assert.IsType<PlatformCollectionAssignment>(await service.ClaimAsync(legacy.Id, legacy.SecretHash, default));
         Assert.Equal("VideoStatistics", stat.Kind);
+        Assert.Equal(directoryId, stat.DirectoryJobId);
         await service.CompleteAsync(legacy.Id, legacy.SecretHash, stat.JobId, stat.LeaseToken,
-            new("Complete", stat.Kind, now, Video: new(BVID, AID, directory.StreamerUid, 10, 0, 0, 0, 2)), default);
+            new("Complete", stat.Kind, time.GetUtcNow().UtcDateTime, Video: new(BVID, AID, uid, 101, 23, 5, 7, 19)), default);
+        var snapshots = fixture.Context.Collection<PlatformVideoStatisticsSnapshot>(PlatformVideoStatisticsSnapshot.COLLECTION);
+        var metrics = await snapshots.Find(row => row.StreamerId == target.Id && row.Bvid == BVID).SingleAsync();
+        Assert.Equal(101, metrics.Views);
+        Assert.Equal(23, metrics.Likes);
+        Assert.Equal(5, metrics.Coins);
+        Assert.Equal(7, metrics.Favorites);
+        Assert.Equal(19, metrics.Replies);
+
+        await service.QueueAsync(target.Id, "VideoStatistics", default);
+        Assert.Equal(1, await jobs.CountDocumentsAsync(row => row.Kind == "VideoDirectory"));
         time.Advance(TimeSpan.FromSeconds(11));
         Assert.Null(await service.ClaimAsync(legacy.Id, legacy.SecretHash, default));
         var workers = fixture.Context.Collection<TranscodeWorker>("transcodeWorkers");
@@ -444,7 +493,7 @@ public sealed class PlatformCollectionTests
             var lease = Assert.IsType<PlatformCollectionAssignment>(await service.ClaimAsync(legacy.Id, legacy.SecretHash, default));
             Assert.Equal(BVID, lease.Bvid);
             Assert.Equal(AID, lease.Aid);
-            Assert.Equal(directory.Id, lease.DirectoryJobId);
+            Assert.Equal(directoryId, lease.DirectoryJobId);
             await service.CredentialsAsync(legacy.Id, legacy.SecretHash, lease.JobId, lease.LeaseToken, default);
             return lease;
         }
@@ -465,8 +514,10 @@ public sealed class PlatformCollectionTests
         Assert.Equal(1, stored.CompletedPages);
         Assert.Equal(2, stored.Page);
         Assert.Equal("Running", stored.State);
+        var streamerStatus = await service.ReadStatusAsync(target.Id, default);
+        Assert.Equal("Running", Assert.Single(streamerStatus.Kinds, row => row.Kind == "VideoDirectory").State);
         var activeTask = (await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>(
-            "/api/admin/worker-tasks/platformCollection/" + directory.Id))!;
+            "/api/admin/worker-tasks/platformCollection/" + directoryId))!;
         var activeStage = Assert.Single(activeTask.Stages, stage => stage.Id == "CollectingVideoComments");
         Assert.Equal("Running", activeTask.State);
         Assert.Equal("Running", activeStage.State);
@@ -498,7 +549,7 @@ public sealed class PlatformCollectionTests
             }
         }
         var detail = (await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>(
-            "/api/admin/worker-tasks/platformCollection/" + directory.Id))!;
+            "/api/admin/worker-tasks/platformCollection/" + directoryId))!;
         Assert.Equal("Completed", detail.State);
         var roots = Assert.Single(detail.Stages, stage => stage.Id == "CollectingVideoComments");
         var replies = Assert.Single(detail.Stages, stage => stage.Id == "CollectingVideoReplies");
@@ -514,9 +565,13 @@ public sealed class PlatformCollectionTests
         Assert.Equal("111", authored.RootRpid);
         var thread = await archive.ThreadAsync(target.Id, BVID, "111", 1, asOf, default);
         Assert.Equal(authored, Assert.Single(thread.Items));
+        Assert.Equal("111", authored.ParentRpid);
+        var rootThread = await archive.ThreadAsync(target.Id, BVID, null, 1, asOf, default);
+        Assert.Equal("原文", Assert.Single(rootThread.Items).Text);
+        Assert.Equal(2, rootThread.ArchivedCount);
 
         time.Advance(TimeSpan.FromDays(8));
-        await service.QueueAsync(target.Id, "VideoStatistics", default);
+        var nextDirectoryId = await CollectVideoDirectoryAsync(service, legacy, target.Id, time.GetUtcNow().UtcDateTime, video);
         var next = await jobs.Find(row => row.Kind == "VideoComments" && row.IsActive).SingleAsync();
         Assert.NotNull(next.CommentCutoffUtc);
         await settings.UpdateAsync(value =>
@@ -524,7 +579,7 @@ public sealed class PlatformCollectionTests
             value.DataCollection = value.EffectiveDataCollection() with { VideoCommentsEnabled = false };
             return value;
         });
-        await jobs.UpdateOneAsync(row => row.Id == directory.Id,
+        await jobs.UpdateOneAsync(row => row.Id == nextDirectoryId,
             Builders<PlatformCollectionJob>.Update.Set(row => row.StatisticsBatchId, "interrupted-dispatch"));
         await service.TickAsync(default);
         Assert.Equal("Cancelled", (await jobs.Find(row => row.Id == next.Id).SingleAsync()).State);
@@ -535,7 +590,7 @@ public sealed class PlatformCollectionTests
     public async Task ClearedCommentArchiveRequiresASuccessfulFullScanBeforeIncrementalCollection()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
-        var (service, time, _, target) = await PrepareAsync(fixture, true);
+        var (service, time, worker, target) = await PrepareAsync(fixture, true);
         await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(value =>
         {
             value.DataCollection = value.EffectiveDataCollection() with { VideoCommentsEnabled = true };
@@ -547,21 +602,13 @@ public sealed class PlatformCollectionTests
         var oldObservation = now.AddHours(-2);
         var published = oldObservation.AddDays(-1);
         var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
-        var directory = new PlatformCollectionJob
-        {
-            Kind = "VideoDirectory", StreamerId = target.Id, StreamerUid = target.Uid.ToString(), State = "Completed",
-            IsActive = false, DirectoryComplete = true, ItemCount = 1, FinishedAtUtc = now, ObservedAtUtc = now
-        };
         var oldScan = new PlatformCollectionJob
         {
             Kind = "VideoComments", StreamerId = target.Id, Bvid = BVID, Aid = AID, State = "Completed",
             IsActive = false, FinishedAtUtc = oldObservation, NewestCommentUtc = published
         };
-        await jobs.InsertManyAsync([directory, oldScan]);
-        await fixture.Context.Collection<PlatformVideo>(PlatformVideo.COLLECTION).InsertOneAsync(new()
-        {
-            DirectoryJobId = directory.Id, StreamerId = target.Id, StreamerUid = directory.StreamerUid, Aid = AID, Bvid = BVID
-        });
+        await jobs.InsertOneAsync(oldScan);
+        var video = new PlatformVideoDirectoryItem(BVID, AID, target.Uid.ToString(), "归档投稿", published);
         var archive = fixture.App.Services.GetRequiredService<VideoCommentArchive>();
         var page = new PlatformCommentPage(AID, null, 1, 20, false,
             [new("100", "200", "观众", "历史评论", published, null, null, 0, 0)]);
@@ -588,9 +635,11 @@ public sealed class PlatformCollectionTests
 
         async Task<PlatformCollectionJob> QueueNextAsync()
         {
-            await service.QueueAsync(target.Id, "VideoStatistics", default);
+            time.Advance(TimeSpan.FromSeconds(11));
+            await CollectVideoDirectoryAsync(service, worker, target.Id, time.GetUtcNow().UtcDateTime, video);
             await jobs.UpdateManyAsync(row => row.Kind == "VideoStatistics" && row.IsActive,
-                Builders<PlatformCollectionJob>.Update.Set(row => row.IsActive, false));
+                Builders<PlatformCollectionJob>.Update.Set(row => row.IsActive, false).Set(row => row.State, "Completed")
+                    .Set(row => row.FinishedAtUtc, time.GetUtcNow().UtcDateTime));
             return await jobs.Find(row => row.Kind == "VideoComments" && row.IsActive).SingleAsync();
         }
     }
@@ -666,37 +715,44 @@ public sealed class PlatformCollectionTests
     public async Task NewDirectoriesCollectNewVideosWhileOlderRootOrReplyBackfillIsStillActive()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
-        var (service, time, _, target) = await PrepareAsync(fixture, true);
+        var (service, time, worker, target) = await PrepareAsync(fixture, true);
         await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(value =>
         {
-            value.DataCollection = value.EffectiveDataCollection() with { VideoCommentsEnabled = true };
+            value.DataCollection = value.EffectiveDataCollection() with { VideoCommentsEnabled = true, VideoIntervalHours = 1 };
             return value;
         });
         var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
-        var videos = fixture.Context.Collection<PlatformVideo>(PlatformVideo.COLLECTION);
-        async Task PublishDirectory(string id, params int[] ids)
+        async Task<string> PublishScheduledDirectoryAsync(int count)
         {
-            time.Advance(TimeSpan.FromMinutes(2));
+            time.Advance(TimeSpan.FromHours(1));
+            await service.TickAsync(default);
+            var directory = Assert.IsType<PlatformCollectionAssignment>(await service.ClaimAsync(worker.Id, worker.SecretHash, default));
+            Assert.Equal("VideoDirectory", directory.Kind);
             var now = time.GetUtcNow().UtcDateTime;
-            await jobs.InsertOneAsync(new()
+            var videos = Enumerable.Range(1, count).Select(number => new PlatformVideoDirectoryItem("BV" + number.ToString("D10"),
+                number.ToString(), directory.StreamerUid, "已归档投稿 " + number, now.AddDays(-number))).ToArray();
+            await service.CredentialsAsync(worker.Id, worker.SecretHash, directory.JobId, directory.LeaseToken, default);
+            await service.CompleteAsync(worker.Id, worker.SecretHash, directory.JobId, directory.LeaseToken,
+                new("Complete", directory.Kind, now, Directory: new(1, directory.PageSize, count, videos)), default);
+            await service.TickAsync(default);
+            foreach (var _ in videos)
             {
-                Id = id, StreamerId = target.Id, StreamerUid = target.Uid.ToString(), Kind = "VideoDirectory", State = "Completed",
-                IsActive = false, DirectoryComplete = true, CreatedAtUtc = now, PublishedAtUtc = now, FinishedAtUtc = now,
-                ObservedAtUtc = now, ItemCount = ids.Length
-            });
-            await videos.InsertManyAsync(ids.Select(number => new PlatformVideo
-            {
-                StreamerId = target.Id, StreamerUid = target.Uid.ToString(), DirectoryJobId = id, Aid = number.ToString(),
-                Bvid = "BV" + number.ToString("D10"), Title = "已归档投稿 " + number
-            }));
-            await service.QueueAsync(target.Id, "VideoStatistics", default);
+                time.Advance(TimeSpan.FromSeconds(11));
+                var statistics = Assert.IsType<PlatformCollectionAssignment>(await service.ClaimAsync(worker.Id, worker.SecretHash, default));
+                Assert.Equal("VideoStatistics", statistics.Kind);
+                var video = Assert.Single(videos, row => row.Bvid == statistics.Bvid);
+                await service.CompleteAsync(worker.Id, worker.SecretHash, statistics.JobId, statistics.LeaseToken,
+                    new("Complete", statistics.Kind, time.GetUtcNow().UtcDateTime,
+                        Video: new(video.Bvid, video.Aid, video.StreamerUid, 12, 3, 1, 2, 4)), default);
+            }
+            return directory.JobId;
         }
 
-        await PublishDirectory("first-directory", 1);
+        await PublishScheduledDirectoryAsync(1);
         var original = await jobs.Find(row => row.Kind == "VideoComments").SingleAsync();
-        await PublishDirectory("second-directory", 1, 2);
-        Assert.Equal(2, await jobs.CountDocumentsAsync(row => row.DirectoryJobId == "second-directory" && row.Kind == "VideoStatistics"));
-        Assert.Equal("2", (await jobs.Find(row => row.DirectoryJobId == "second-directory" && row.Kind == "VideoComments").SingleAsync()).Aid);
+        var second = await PublishScheduledDirectoryAsync(2);
+        Assert.Equal(2, await jobs.CountDocumentsAsync(row => row.DirectoryJobId == second && row.Kind == "VideoStatistics"));
+        Assert.Equal("2", (await jobs.Find(row => row.DirectoryJobId == second && row.Kind == "VideoComments").SingleAsync()).Aid);
 
         await jobs.UpdateOneAsync(row => row.Id == original.Id,
             Builders<PlatformCollectionJob>.Update.Set(row => row.IsActive, false).Set(row => row.State, "Completed"));
@@ -705,9 +761,22 @@ public sealed class PlatformCollectionTests
             Kind = "VideoReplies", StreamerId = original.StreamerId, StreamerUid = original.StreamerUid, DirectoryJobId = original.DirectoryJobId,
             StatisticsBatchId = original.StatisticsBatchId, Bvid = original.Bvid, Aid = original.Aid, RootRpid = "21", IsActive = true
         });
-        await PublishDirectory("third-directory", 1, 2, 3);
-        Assert.Equal(3, await jobs.CountDocumentsAsync(row => row.DirectoryJobId == "third-directory" && row.Kind == "VideoStatistics"));
-        Assert.Equal("3", (await jobs.Find(row => row.DirectoryJobId == "third-directory" && row.Kind == "VideoComments").SingleAsync()).Aid);
+        var third = await PublishScheduledDirectoryAsync(3);
+        Assert.Equal(3, await jobs.CountDocumentsAsync(row => row.DirectoryJobId == third && row.Kind == "VideoStatistics"));
+        Assert.Equal("3", (await jobs.Find(row => row.DirectoryJobId == third && row.Kind == "VideoComments").SingleAsync()).Aid);
+    }
+
+    private static async Task<string> CollectVideoDirectoryAsync(PlatformCollectionService service, TranscodeWorker worker,
+        string streamerId, DateTime observedAt, PlatformVideoDirectoryItem video)
+    {
+        await service.QueueAsync(streamerId, "Videos", default);
+        var directory = Assert.IsType<PlatformCollectionAssignment>(await service.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.Equal(PlatformCollectionAssignment.VIDEO_DIRECTORY, directory.Kind);
+        await service.CredentialsAsync(worker.Id, worker.SecretHash, directory.JobId, directory.LeaseToken, default);
+        await service.CompleteAsync(worker.Id, worker.SecretHash, directory.JobId, directory.LeaseToken,
+            new("Complete", directory.Kind, observedAt, Directory: new(1, directory.PageSize, 1, [video])), default);
+        await service.TickAsync(default);
+        return directory.JobId;
     }
 
     private static async Task<(PlatformCollectionService Service, BandwidthTestTimeProvider Time, TranscodeWorker Worker,

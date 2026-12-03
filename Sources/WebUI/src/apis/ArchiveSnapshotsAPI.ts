@@ -1,6 +1,6 @@
 import { post, query, request } from './APIBase'
 import type { ArchiveAudienceQuery, ArchiveCleanupRequest, ArchiveCollectionStatus, ArchivePage, ArchiveSnapshot, ArchiveSnapshotAudience,
-  ArchiveRefreshKind, ArchiveSnapshotComparison, ArchiveSnapshotKind, ArchiveSnapshotQuery, ArchiveVideoCommentPage, ArchiveVideoDirectory } from '@/models/archiveSnapshots'
+  ArchiveSnapshotComparison, ArchiveSnapshotKind, ArchiveSnapshotQuery, ArchiveVideoCommentPage, ArchiveVideoDirectory } from '@/models/archiveSnapshots'
 
 const streamerPath = (id: string) => 'archives/streamers/' + encodeURIComponent(id)
 
@@ -14,7 +14,7 @@ export const ArchiveSnapshotsAPI = {
     request<ArchiveCollectionStatus>(streamerPath(id) + '/collection/automatic/' + encodeURIComponent(kind), {
       method: 'PUT', body: JSON.stringify({ enabled }), signal,
     }),
-  refresh: (id: string, kind: ArchiveRefreshKind, signal?: AbortSignal) =>
+  refresh: (id: string, kind: ArchiveSnapshotKind, signal?: AbortSignal) =>
     request<void>(streamerPath(id) + '/collection/refresh', { method: 'POST', body: JSON.stringify({ kind }), signal }),
   snapshots: (id: string, filters: ArchiveSnapshotQuery, signal?: AbortSignal) =>
     request<ArchivePage<ArchiveSnapshot>>(streamerPath(id) + '/snapshots' + query({ ...filters }), { signal }),
