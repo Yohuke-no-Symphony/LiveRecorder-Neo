@@ -19,7 +19,8 @@ public sealed class VideoCommentArchive(IMongoContext context)
     private IMongoCollection<VideoCommentAuthorAlias> Authors => context.Collection<VideoCommentAuthorAlias>(VideoCommentAuthorAlias.COLLECTION);
 
     /// <summary>按页保存变化的评论。相同租约页的重复提交使用相同文档键。</summary>
-    public async Task WritePageAsync(PlatformCollectionJob job, PlatformCommentPage page, DateTime observedAtUtc, CancellationToken ct)
+    public async Task WritePageAsync(PlatformCollectionJob job, PlatformCommentPage page, DateTime observedAtUtc,
+        CancellationToken ct, DateTime? receivedAtUtc = null)
     {
         if (page.Items.Length == 0)
         {
@@ -30,7 +31,7 @@ public sealed class VideoCommentArchive(IMongoContext context)
         var scope = Scope(job.StreamerId, bvid) & Filter.In(row => row.Comment.Rpid, items.Select(item => item.Rpid));
         var previous = (await Latest(scope & Filter.Lte(row => row.Comment.ObservedAtUtc, observedAtUtc)).ToListAsync(ct))
             .ToDictionary(item => item.Rpid);
-        var receivedAt = DateTime.UtcNow;
+        var receivedAt = receivedAtUtc ?? DateTime.UtcNow;
         var writes = new List<WriteModel<VideoCommentVersion>>();
         foreach (var item in items)
         {
@@ -57,6 +58,18 @@ public sealed class VideoCommentArchive(IMongoContext context)
             await Versions.BulkWriteAsync(writes, cancellationToken: ct);
         }
         await IndexPageAuthorsAsync(job.StreamerId, scope, ct);
+    }
+
+    internal async Task<Dictionary<string, DateTime>> ReadRootArchiveStartsAsync(string streamerId, IEnumerable<string> bvids,
+        CancellationToken ct)
+    {
+        var scope = Filter.Eq(row => row.Comment.StreamerId, streamerId) & Filter.Eq(row => row.Comment.RootRpid, null) &
+                    Filter.In(row => row.Comment.Bvid, bvids);
+        var roots = await Versions.Aggregate().Match(scope)
+            .SortBy(row => row.Comment.Bvid).ThenBy(row => row.CreatedAtUtc)
+            .Group(row => row.Comment.Bvid, group => new { Bvid = group.Key, FirstReceivedAtUtc = group.First().CreatedAtUtc })
+            .ToListAsync(ct);
+        return roots.ToDictionary(row => row.Bvid, row => row.FirstReceivedAtUtc, StringComparer.Ordinal);
     }
 
     private static bool SameVersion(ArchivedVideoComment prior, ArchivedVideoComment comment) =>

@@ -8,7 +8,6 @@ public sealed partial class PlatformCollectionService
 {
     private const int ROTATING_THREADS_PER_VIDEO = 4;
     private static readonly TimeSpan CommentOverlap = TimeSpan.FromDays(1);
-    private static readonly TimeSpan FullScanInterval = TimeSpan.FromDays(7);
     private static readonly UpdateDefinitionBuilder<PlatformCommentThread> ThreadUpdate = Builders<PlatformCommentThread>.Update;
     private IMongoCollection<PlatformCommentThread> Threads => context.Collection<PlatformCommentThread>(PlatformCommentThread.COLLECTION);
 
@@ -25,19 +24,10 @@ public sealed partial class PlatformCollectionService
         {
             return;
         }
-        var checkpoints = (await Jobs.Aggregate().Match(row => row.StreamerId == directory.StreamerId &&
-                row.Kind == VIDEO_COMMENTS && row.State == "Completed" && aids.Contains(row.Aid!))
-            .Group(row => row.Aid, group => new
-            {
-                Aid = group.Key,
-                Newest = group.Max(row => row.NewestCommentUtc),
-                LastFullScan = group.Max(row => row.CommentCutoffUtc == null ? row.FinishedAtUtc : null)
-            }).ToListAsync(ct)).ToDictionary(row => row.Aid!);
+        var checkpoints = await ReadCommentCheckpointsAsync(directory.StreamerId, eligible, ct);
         var work = eligible.Select(video =>
         {
-            var hasHistory = checkpoints.TryGetValue(video.Aid, out var checkpoint);
-            var cutoff = hasHistory && checkpoint!.LastFullScan >= startedAt - FullScanInterval
-                ? checkpoint.Newest - CommentOverlap : null;
+            var cutoff = checkpoints.GetValueOrDefault(video.Bvid) - CommentOverlap;
             var id = $"{batchId}:comments:{video.Bvid}";
             return new UpdateOneModel<PlatformCollectionJob>(JobFilter.Eq(row => row.Id, id),
                 JobUpdate.SetOnInsert(row => row.Kind, VIDEO_COMMENTS).SetOnInsert(row => row.StreamerId, directory.StreamerId)
@@ -54,6 +44,34 @@ public sealed partial class PlatformCollectionService
         await Jobs.BulkWriteAsync(work, cancellationToken: ct);
     }
 
+    private async Task<Dictionary<string, DateTime?>> ReadCommentCheckpointsAsync(string streamerId,
+        IReadOnlyList<PlatformVideo> videos, CancellationToken ct)
+    {
+        var archiveStarts = await commentArchive.ReadRootArchiveStartsAsync(streamerId, videos.Select(video => video.Bvid), ct);
+        if (archiveStarts.Count == 0)
+        {
+            return new(StringComparer.Ordinal);
+        }
+
+        var scopes = videos.Where(video => archiveStarts.ContainsKey(video.Bvid)).Select(video =>
+        {
+            var archivedAt = archiveStarts[video.Bvid];
+            return JobFilter.Eq(row => row.Aid, video.Aid) & JobFilter.Eq(row => row.Bvid, video.Bvid) &
+                (JobFilter.Gte(row => row.FirstCommentPageReceivedAtUtc, archivedAt) |
+                    (JobFilter.Eq(row => row.FirstCommentPageReceivedAtUtc, null) & JobFilter.Gte(row => row.FinishedAtUtc, archivedAt)));
+        });
+        var completed = JobFilter.Where(row => row.StreamerId == streamerId && row.Kind == VIDEO_COMMENTS && row.State == "Completed");
+        var checkpoints = await Jobs.Aggregate().Match(completed & JobFilter.Or(scopes))
+            .Group(row => row.Bvid, group => new
+            {
+                Bvid = group.Key,
+                Newest = group.Max(row => row.NewestCommentUtc),
+                LastFullScan = group.Max(row => row.CommentCutoffUtc == null ? row.FinishedAtUtc : null)
+            }).ToListAsync(ct);
+        return checkpoints.Where(row => row.LastFullScan is not null)
+            .ToDictionary(row => row.Bvid!, row => row.Newest, StringComparer.Ordinal);
+    }
+
     private async Task AcceptCommentsAsync(PlatformCollectionJob job, PlatformCommentPage page, DateTime observedAt, CancellationToken ct)
     {
         if (page.Aid != job.Aid || page.RootRpid != job.RootRpid || page.Page != job.Page || job.Bvid is null ||
@@ -61,7 +79,8 @@ public sealed partial class PlatformCollectionService
         {
             throw Invalid(409);
         }
-        await commentArchive.WritePageAsync(job, page, observedAt, ct);
+        var receivedAt = Now;
+        await commentArchive.WritePageAsync(job, page, observedAt, ct, receivedAt);
         var isRoot = job.Kind == VIDEO_COMMENTS;
         if (isRoot)
         {
@@ -76,6 +95,10 @@ public sealed partial class PlatformCollectionService
         var update = JobUpdate.Set(row => row.CompletedTokenHash, job.LeaseTokenHash)
             .Set(row => row.ObservedAtUtc, observedAt).Set(row => row.Error, null)
             .Set(row => row.CompletedPages, job.Page).Inc(row => row.ItemCount, page.Items.Length);
+        if (isRoot && job.Page == 1)
+        {
+            update = update.Set(row => row.FirstCommentPageReceivedAtUtc, receivedAt);
+        }
         if (isRoot && page.Items.Length > 0)
         {
             update = update.Max(row => row.NewestCommentUtc, page.Items.Max(row => row.PublishedAtUtc));

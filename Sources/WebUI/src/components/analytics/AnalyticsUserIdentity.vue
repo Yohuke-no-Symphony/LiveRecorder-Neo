@@ -9,7 +9,7 @@
         <span v-if="showUid" class="analytics-user-uid text-caption text-medium-emphasis">UID {{ userId }}</span>
       </span>
     </component>
-    <AudienceUidCopy v-if="uid && !displayOnly" :user-id="uid" v-slot="{ copied, copy, label }">
+    <AudienceUidCopy v-if="uid && !displayOnly && !hideUidCopy" :user-id="uid" v-slot="{ copied, copy, label }">
       <v-btn :icon="copied ? 'mdi-check' : 'mdi-content-copy'" :color="copied ? 'success' : undefined"
              variant="text" size="x-small" type="button" class="analytics-user-copy"
              :aria-label="`${label} ${uid}`" :title="label" @click.stop="copy"/>
@@ -25,7 +25,14 @@ import EventAvatar from '@/components/events/EventAvatar.vue'
 import {audienceAvatarUrl, audienceProfileUrl, audienceUserId} from '@/utilities/eventAssets'
 
 defineOptions({inheritAttrs: false})
-const props = defineProps<{ userId: string; userName: string; showUid?: boolean; asButton?: boolean; displayOnly?: boolean }>()
+const props = defineProps<{
+  userId: string
+  userName: string
+  showUid?: boolean
+  hideUidCopy?: boolean
+  asButton?: boolean
+  displayOnly?: boolean
+}>()
 const {t} = useI18n()
 const name = computed(() => props.userName.trim() || t('views.analytics.guest'))
 const uid = computed(() => audienceUserId(props.userId))

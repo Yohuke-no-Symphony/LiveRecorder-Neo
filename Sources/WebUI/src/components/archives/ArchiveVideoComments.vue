@@ -10,7 +10,7 @@
       <ul v-if="page.items.length" class="comment-list">
         <li v-for="item in page.items" :key="item.rpid">
           <div class="comment-meta">
-            <AnalyticsUserIdentity :user-id="item.uid" :user-name="item.name || item.uid" show-uid/>
+            <AnalyticsUserIdentity :user-id="item.uid" :user-name="item.name ?? ''" hide-uid-copy/>
             <time class="text-caption text-medium-emphasis" :datetime="item.publishedAtUtc">{{ formatDate(item.publishedAtUtc) }}</time>
           </div>
           <p class="comment-text">

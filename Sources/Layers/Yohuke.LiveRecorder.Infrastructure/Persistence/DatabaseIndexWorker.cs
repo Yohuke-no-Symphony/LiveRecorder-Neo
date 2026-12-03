@@ -29,6 +29,8 @@ public sealed class DatabaseIndexWorker(IMongoContext context, IBootstrapStore b
                             .Ascending(row => row.Comment.Rpid).Descending(row => row.Comment.ObservedAtUtc)),
                         new(comments.Ascending(row => row.Comment.StreamerId).Ascending(row => row.Comment.Bvid)
                             .Ascending(row => row.Comment.RootRpid).Descending(row => row.Comment.PublishedAtUtc)),
+                        new(comments.Ascending(row => row.Comment.StreamerId).Ascending(row => row.Comment.RootRpid)
+                            .Ascending(row => row.Comment.Bvid).Ascending(row => row.CreatedAtUtc)),
                         new(comments.Ascending(row => row.Comment.Uid).Descending(row => row.Comment.PublishedAtUtc)),
                         new(comments.Ascending(row => row.Comment.Rpid))
                     ], stoppingToken);

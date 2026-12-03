@@ -147,7 +147,7 @@ describe('主播历史快照', () =>
     const invalid = { text: '[缺图]', url: 'https://outside.example/image.png' }
     api.comments.mockImplementation((_streamer: string, _bvid: string, _page: number, root?: string) => Promise.resolve({
       coverage: 'Complete', archivedCount: 2, archivedReplies: root ? {} : { '100': 1 }, page: 1, pageSize: 30, total: 1,
-      items: root ? [{ ...base, rpid: '101', text: '楼内发言[打call]', replyCount: 0 }] : [{
+      items: root ? [{ ...base, name: '', rpid: '101', text: '楼内发言[打call]', replyCount: 0 }] : [{
         ...base, rpid: '100', text: '主楼发言' + normal.text + normal.text + exclusive.text + invalid.text,
         replyCount: 1, emoticons: [normal, exclusive, invalid],
       }],
@@ -165,6 +165,8 @@ describe('主播历史快照', () =>
     expect(wrapper.get('.video-detail-header').findAll('a').map(link => link.text())).toEqual(['指标', '评论'])
     expect(wrapper.text()).toContain('已归档 2 条')
     expect(wrapper.text()).toContain('主楼发言')
+    expect(wrapper.get('.video-comments .analytics-user-action').text()).toBe(base.name)
+    expect(wrapper.find('.video-comments .analytics-user-copy').exists()).toBe(false)
     const message = wrapper.get('.comment-text')
     const images = message.findAll('img')
     expect(images.map(img => [img.attributes('alt'), img.attributes('src')]))
@@ -176,6 +178,8 @@ describe('主播历史快照', () =>
     await flushPromises()
     expect(api.comments).toHaveBeenLastCalledWith('streamer', bvid, 1, '100', expect.any(AbortSignal))
     expect(wrapper.get('.thread-replies .comment-text').text()).toBe('楼内发言[打call]')
+    expect(wrapper.get('.thread-replies .analytics-user-action').text()).toBe('访客')
+    expect(wrapper.find('.thread-replies .analytics-user-copy').exists()).toBe(false)
     const signal = api.comments.mock.lastCall![4] as AbortSignal
     auth.user!.permissions = [PERMISSIONS.viewArchiveSnapshots]
     await flushPromises()

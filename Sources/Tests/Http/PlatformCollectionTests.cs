@@ -515,7 +515,7 @@ public sealed class PlatformCollectionTests
         var thread = await archive.ThreadAsync(target.Id, BVID, "111", 1, asOf, default);
         Assert.Equal(authored, Assert.Single(thread.Items));
 
-        time.Advance(TimeSpan.FromHours(1));
+        time.Advance(TimeSpan.FromDays(8));
         await service.QueueAsync(target.Id, "VideoStatistics", default);
         var next = await jobs.Find(row => row.Kind == "VideoComments" && row.IsActive).SingleAsync();
         Assert.NotNull(next.CommentCutoffUtc);
@@ -529,6 +529,70 @@ public sealed class PlatformCollectionTests
         await service.TickAsync(default);
         Assert.Equal("Cancelled", (await jobs.Find(row => row.Id == next.Id).SingleAsync()).State);
         Assert.False(await jobs.Find(row => row.StatisticsBatchId == "interrupted-dispatch" && row.Kind == "VideoComments").AnyAsync());
+    }
+
+    [MongoHttpFact]
+    public async Task ClearedCommentArchiveRequiresASuccessfulFullScanBeforeIncrementalCollection()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (service, time, _, target) = await PrepareAsync(fixture, true);
+        await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(value =>
+        {
+            value.DataCollection = value.EffectiveDataCollection() with { VideoCommentsEnabled = true };
+            return value;
+        });
+        const string BVID = "BV0000000001";
+        const string AID = "1";
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(time.GetUtcNow().ToUnixTimeMilliseconds()).UtcDateTime;
+        var oldObservation = now.AddHours(-2);
+        var published = oldObservation.AddDays(-1);
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        var directory = new PlatformCollectionJob
+        {
+            Kind = "VideoDirectory", StreamerId = target.Id, StreamerUid = target.Uid.ToString(), State = "Completed",
+            IsActive = false, DirectoryComplete = true, ItemCount = 1, FinishedAtUtc = now, ObservedAtUtc = now
+        };
+        var oldScan = new PlatformCollectionJob
+        {
+            Kind = "VideoComments", StreamerId = target.Id, Bvid = BVID, Aid = AID, State = "Completed",
+            IsActive = false, FinishedAtUtc = oldObservation, NewestCommentUtc = published
+        };
+        await jobs.InsertManyAsync([directory, oldScan]);
+        await fixture.Context.Collection<PlatformVideo>(PlatformVideo.COLLECTION).InsertOneAsync(new()
+        {
+            DirectoryJobId = directory.Id, StreamerId = target.Id, StreamerUid = directory.StreamerUid, Aid = AID, Bvid = BVID
+        });
+        var archive = fixture.App.Services.GetRequiredService<VideoCommentArchive>();
+        var page = new PlatformCommentPage(AID, null, 1, 20, false,
+            [new("100", "200", "观众", "历史评论", published, null, null, 0, 0)]);
+        await archive.WritePageAsync(oldScan, page, oldObservation, default, oldObservation);
+
+        var versions = fixture.Context.Collection<VideoCommentVersion>(VideoCommentVersion.COLLECTION);
+        await versions.DeleteManyAsync(row => row.Comment.StreamerId == target.Id && row.Comment.Bvid == BVID);
+        var interrupted = await QueueNextAsync();
+        Assert.Null(interrupted.CommentCutoffUtc);
+        await archive.WritePageAsync(interrupted, page, now, default, now);
+        var update = Builders<PlatformCollectionJob>.Update;
+        await jobs.UpdateOneAsync(row => row.Id == interrupted.Id, update.Set(row => row.State, "Failed")
+            .Set(row => row.IsActive, false).Set(row => row.FirstCommentPageReceivedAtUtc, now));
+        await jobs.UpdateOneAsync(row => row.Id == oldScan.Id, update.Set(row => row.FirstCommentPageReceivedAtUtc, oldObservation)
+            .Set(row => row.FinishedAtUtc, now));
+
+        var restarted = await QueueNextAsync();
+        Assert.Null(restarted.CommentCutoffUtc);
+        await jobs.UpdateOneAsync(row => row.Id == restarted.Id, update.Set(row => row.State, "Completed")
+            .Set(row => row.IsActive, false).Set(row => row.FirstCommentPageReceivedAtUtc, now)
+            .Set(row => row.FinishedAtUtc, now).Set(row => row.NewestCommentUtc, published));
+        var incremental = await QueueNextAsync();
+        Assert.Equal(published.AddDays(-1), incremental.CommentCutoffUtc);
+
+        async Task<PlatformCollectionJob> QueueNextAsync()
+        {
+            await service.QueueAsync(target.Id, "VideoStatistics", default);
+            await jobs.UpdateManyAsync(row => row.Kind == "VideoStatistics" && row.IsActive,
+                Builders<PlatformCollectionJob>.Update.Set(row => row.IsActive, false));
+            return await jobs.Find(row => row.Kind == "VideoComments" && row.IsActive).SingleAsync();
+        }
     }
 
     [MongoHttpFact]

@@ -19,6 +19,7 @@ public sealed class PlatformCollectionJob : Entity
     public string[]? RotatingRootRpids { get; set; }
     public string? CommentCursor { get; set; }
     public DateTime? CommentCutoffUtc { get; init; }
+    public DateTime? FirstCommentPageReceivedAtUtc { get; set; }
     public DateTime? NewestCommentUtc { get; set; }
     public long? ExpectedReplyCount { get; init; }
     public int CompletedPages { get; set; }
