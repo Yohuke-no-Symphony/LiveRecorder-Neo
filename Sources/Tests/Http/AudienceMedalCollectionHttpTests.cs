@@ -284,6 +284,40 @@ public sealed class AudienceMedalCollectionHttpTests
     }
 
     [MongoHttpFact]
+    public async Task StreamerPreferencesGateSessionMedalsAndGuardSchedulingIndependentlyOfManualCollection()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        var services = fixture.App.Services;
+        await services.GetServices<IHostedService>().OfType<AudienceMedalCollector>().Single().StopAsync(default);
+        await services.GetServices<IHostedService>().OfType<AudienceGuardCollector>().Single().StopAsync(default);
+        await services.GetRequiredService<ISettingsStore>().UpdateAsync(value =>
+        {
+            value.DataCollection = value.EffectiveDataCollection() with
+            {
+                MedalsEnabled = true, CollectMedalsAfterUpload = true, GuardsEnabled = true, GuardCron = null, GuardRecordingCron = null
+            };
+            return value;
+        });
+        var session = await SeedAudienceAsync(fixture, ["43"], pending: true);
+        var collection = services.GetRequiredService<PlatformCollectionService>();
+        var medals = services.GetRequiredService<AudienceMedalCollectionService>();
+        var guards = services.GetRequiredService<AudienceGuardCollectionService>();
+
+        await collection.SetAutomaticAsync(session.StreamerId, "Medals", false, default);
+        await collection.SetAutomaticAsync(session.StreamerId, "Guards", false, default);
+        await medals.TickAsync(default);
+        await guards.TickAsync(default);
+        Assert.Empty((await medals.StatusAsync(default)).Jobs);
+        Assert.Null(await guards.ReadStreamerStatusAsync(session.StreamerId, default));
+
+        await collection.QueueAsync(session.StreamerId, "Medals", default);
+        Assert.Equal(session.Id, Assert.Single((await medals.StatusAsync(default)).Jobs).SessionId);
+        await collection.QueueAsync(session.StreamerId, "Guards", default);
+        Assert.NotNull(await guards.ReadStreamerStatusAsync(session.StreamerId, default));
+    }
+
+    [MongoHttpFact]
     public async Task SessionQueueSamplesFreshUsersAndResumesRemainingUidsAfterRestart()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();

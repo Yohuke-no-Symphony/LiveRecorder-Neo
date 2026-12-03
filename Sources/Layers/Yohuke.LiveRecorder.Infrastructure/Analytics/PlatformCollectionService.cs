@@ -93,6 +93,37 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
         return await ReadStatusAsync(streamerId, ct);
     }
 
+    /// <summary>修改单个采集项的自动触发偏好。</summary>
+    public async Task<PlatformCollectionStatus> SetAutomaticAsync(string streamerId, string kind, bool enabled, CancellationToken ct)
+    {
+        kind = NormalizeKind(kind);
+        var fields = Builders<Streamer>.Update;
+        var update = kind switch
+        {
+            "Medals" => fields.Set(row => row.AutomaticCollection.Medals, enabled),
+            "Guards" => fields.Set(row => row.AutomaticCollection.Guards, enabled),
+            FOLLOWERS => fields.Set(row => row.AutomaticCollection.Followers, enabled),
+            VIDEO_DIRECTORY => fields.Set(row => row.AutomaticCollection.VideoDirectory, enabled),
+            VIDEO_STATISTICS => fields.Set(row => row.AutomaticCollection.VideoStatistics, enabled),
+            _ => throw Invalid()
+        };
+        await using (await CommandLockAsync(ct))
+        {
+            var result = await Streamers.UpdateOneAsync(row => row.Id == streamerId, update, cancellationToken: ct);
+            if (result.MatchedCount == 0)
+            {
+                throw Missing();
+            }
+            if (kind == VIDEO_STATISTICS && !enabled)
+            {
+                await Jobs.UpdateManyAsync(PublishedDirectories(streamerId, null) &
+                    JobFilter.Where(row => row.StatisticsBatchId == null && row.StatisticsScheduledAtUtc == null),
+                    JobUpdate.Set(row => row.AutomaticStatisticsSkipped, true), cancellationToken: ct);
+            }
+        }
+        return await ReadStatusAsync(streamerId, ct);
+    }
+
     /// <summary>返回指定主播的各类采集近况。</summary>
     public async Task<PlatformCollectionStatus> ReadStatusAsync(string streamerId, CancellationToken ct)
     {
@@ -101,6 +132,7 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
         var policy = configuration.EffectiveDataCollection();
         var zone = TimeZoneInfo.FindSystemTimeZoneById(configuration.TimeZone);
         var enabled = streamer.DataCollectionEnabled == true;
+        var automatic = streamer.AutomaticCollection;
         var guard = await guards.ReadStreamerStatusAsync(streamerId, ct);
         var medal = await medals.ReadStreamerStatusAsync(streamerId, ct);
         var guardAt = await guards.ReadLastCompletedAtAsync(streamerId, ct);
@@ -112,9 +144,11 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
             PlatformCollectionCron.GetNextOccurrenceUtc(guardSchedule, Now, zone);
         var kinds = new List<PlatformCollectionKindStatus>
         {
-            new("Medals", enabled && policy.MedalsEnabled ? medal?.State ?? "Idle" : "Disabled", null, medal?.FinishedAtUtc, medal?.Error),
+            new("Medals", enabled && policy.MedalsEnabled ? medal?.State ?? "Idle" : "Disabled", null, medal?.FinishedAtUtc, medal?.Error)
+                { AutomaticEnabled = automatic.Medals },
             new("Guards", enabled && policy.GuardsEnabled ? guard?.State ?? "Idle" : "Disabled",
-                enabled && policy.GuardsEnabled ? guardNext : null, guardAt, guard?.Error)
+                enabled && policy.GuardsEnabled && automatic.Guards ? guardNext : null, guardAt, guard?.Error)
+                { AutomaticEnabled = automatic.Guards }
         };
         foreach (var kind in new[] { FOLLOWERS, VIDEO_DIRECTORY, VIDEO_STATISTICS })
         {
@@ -126,9 +160,16 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
                 .SortByDescending(row => row.ObservedAtUtc).Project(row => row.ObservedAtUtc).FirstOrDefaultAsync(ct);
             var cron = kind == FOLLOWERS ? policy.FollowerCron : policy.VideoCron;
             var allowed = enabled && KindEnabled(policy, kind);
+            var auto = kind switch
+            {
+                FOLLOWERS => automatic.Followers,
+                VIDEO_DIRECTORY => automatic.VideoDirectory,
+                _ => automatic.VideoStatistics
+            };
             var next = job?.IsActive == true ? job.DueAtUtc : cron is null ? job?.FinishedAtUtc + Interval(policy, kind)
                 : PlatformCollectionCron.GetNextOccurrenceUtc(cron, Now, zone);
-            kinds.Add(new(kind, allowed ? job?.State ?? "Idle" : "Disabled", allowed ? next : null, observed, job?.Error));
+            kinds.Add(new(kind, allowed ? job?.State ?? "Idle" : "Disabled", allowed && auto ? next : null, observed, job?.Error)
+                { AutomaticEnabled = auto });
         }
         return new(enabled, kinds.ToArray());
     }
@@ -211,29 +252,41 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
         {
             foreach (var streamer in cursor.Current)
             {
-                if (policy.FollowersEnabled && (policy.FollowerCron is null || followerSlot.HasValue))
+                var automatic = streamer.AutomaticCollection;
+                if (policy.FollowersEnabled && automatic.Followers && (policy.FollowerCron is null || followerSlot.HasValue))
                 {
                     await ScheduleAsync(streamer, FOLLOWERS, policy, followerSlot, ct);
                 }
                 if (policy.VideosEnabled)
                 {
-                    if (policy.VideoCron is null || videoSlot.HasValue)
+                    if (automatic.VideoDirectory && (policy.VideoCron is null || videoSlot.HasValue))
                     {
                         await ScheduleAsync(streamer, VIDEO_DIRECTORY, policy, videoSlot, ct);
                     }
                     var directory = await ReadPublishedDirectoryAsync(streamer.Id, ct);
                     if (directory is { StatisticsDispatchCancelledAtUtc: null } &&
                         long.TryParse(directory.StreamerUid, NumberStyles.None, CultureInfo.InvariantCulture,
-                        out var uid) && uid == streamer.Uid && (directory.StatisticsScheduledAtUtc is null ||
-                            directory.StatisticsBatchId is not null || policy.VideoCron is null &&
-                            directory.StatisticsScheduledAtUtc <= now.AddHours(-policy.VideoIntervalHours)))
+                        out var uid) && uid == streamer.Uid && (directory.StatisticsBatchId is not null ||
+                            automatic.VideoStatistics && StatisticsDue(directory, automatic.VideoDirectory,
+                                policy, now, videoSlot)))
                     {
                         await EnqueueStatisticsAsync(directory, ct);
                     }
-                    await ResumeStatisticsAsync(streamer, directory?.Id, ct);
+                    await ResumeStatisticsAsync(streamer, directory?.Id, automatic.VideoStatistics, ct);
                 }
             }
         }
+    }
+
+    private static bool StatisticsDue(PlatformCollectionJob directory, bool collectDirectory, PlatformCollectionSettings policy,
+        DateTime now, DateTime? cronSlot)
+    {
+        if (directory.StatisticsScheduledAtUtc is not { } last)
+        {
+            return !directory.AutomaticStatisticsSkipped || !collectDirectory && (policy.VideoCron is null || cronSlot.HasValue);
+        }
+        return policy.VideoCron is null ? last <= now.AddHours(-policy.VideoIntervalHours)
+            : !collectDirectory && cronSlot is { } slot && last < slot;
     }
 
     private async Task ScheduleAsync(Streamer streamer, string kind, PlatformCollectionSettings policy, DateTime? cronSlot, CancellationToken ct)

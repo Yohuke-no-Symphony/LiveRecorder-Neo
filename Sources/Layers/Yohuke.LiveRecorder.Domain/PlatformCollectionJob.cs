@@ -38,6 +38,7 @@ public sealed class PlatformCollectionJob : Entity
     public DateTime? LastVideoPublishedAtUtc { get; set; }
     public bool DirectoryComplete { get; set; }
     public DateTime? StatisticsScheduledAtUtc { get; set; }
+    public bool AutomaticStatisticsSkipped { get; set; }
     public string? StatisticsBatchId { get; set; }
     public DateTime? StatisticsBatchStartedAtUtc { get; set; }
     public string? LastStatisticsBatchId { get; set; }

@@ -1,5 +1,6 @@
 export const ARCHIVE_SNAPSHOT_KINDS = ['followers', 'medals', 'guards', 'videos'] as const
 export type ArchiveSnapshotKind = typeof ARCHIVE_SNAPSHOT_KINDS[number]
+export type ArchiveRefreshKind = ArchiveSnapshotKind | 'VideoStatistics'
 
 export interface ArchivePage<T>
 {
@@ -48,7 +49,7 @@ export interface ArchiveVideo
 export interface ArchiveCollectionStatus
 {
   enabled: boolean
-  jobs: { kind: string; status: string; observedAtUtc?: string | null; dueAtUtc?: string | null; error?: string | null }[]
+  jobs: { kind: string; status: string; automaticEnabled: boolean; observedAtUtc?: string | null; dueAtUtc?: string | null; error?: string | null }[]
 }
 
 export interface ArchiveVideoDirectory extends ArchivePage<ArchiveVideo>

@@ -37,7 +37,8 @@ public static class PlatformCollectionTaskStages
             stages.Add(VideoStatisticsStage(job, published, failure, statistics));
             if (job.CollectVideoComments || comments is not null || replies is not null)
             {
-                var discovering = !published || job.StatisticsBatchId is not null || job.StatisticsScheduledAtUtc is null;
+                var discovering = !published || job.StatisticsBatchId is not null ||
+                    !job.AutomaticStatisticsSkipped && job.StatisticsScheduledAtUtc is null;
                 stages.Add(CommentStage("CollectingVideoComments", comments, discovering, failure));
                 stages.Add(CommentStage("CollectingVideoReplies", replies,
                     discovering || comments is { Queued: > 0 } or { Running: > 0 }, failure));
@@ -139,7 +140,7 @@ public static class PlatformCollectionTaskStages
             };
         }
         var dispatchPending = job.StatisticsDispatchCancelledAtUtc is null && job.ItemCount > 0 && (job.StatisticsBatchId is not null ||
-            job.PublishedAtUtc.HasValue && job.StatisticsScheduledAtUtc is null);
+            !job.AutomaticStatisticsSkipped && job.PublishedAtUtc.HasValue && job.StatisticsScheduledAtUtc is null);
         if (statistics is null || statistics.Total == 0)
         {
             return Stage(STAGE, dispatchPending ? "Waiting" : "Skipped");

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,6 +22,97 @@ namespace Yohuke.LiveRecorder.Http.Tests;
 /// <summary>验证平台采集的资料发布、租约节流和各类型独立调度。</summary>
 public sealed class PlatformCollectionTests
 {
+    [MongoHttpFact]
+    public async Task AutomaticPreferenceIsScopedToOneStreamerAndKeepsManualCollectionAvailable()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (collection, _, _, target) = await PrepareAsync(fixture, false);
+        var streamers = fixture.Context.Collection<Streamer>("streamers");
+        await streamers.UpdateOneAsync(row => row.Id == target.Id,
+            Builders<Streamer>.Update.Unset(row => row.AutomaticCollection));
+        var other = new Streamer { Uid = 88, RoomId = 123, DataCollectionEnabled = true };
+        await streamers.InsertOneAsync(other);
+        var path = $"/api/archives/streamers/{target.Id}/collection";
+        var preferencePath = path + "/automatic/Followers";
+
+        using var denied = await fixture.NewBrowser().SendAsync(HttpMethod.Put, preferencePath, new { enabled = false });
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        Assert.All((await collection.ReadStatusAsync(target.Id, default)).Kinds, kind => Assert.True(kind.AutomaticEnabled));
+
+        await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        using var saved = await fixture.Admin.SendAsync(HttpMethod.Put, preferencePath, new { enabled = false });
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var response = await saved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(response.GetProperty("enabled").GetBoolean());
+        foreach (var job in response.GetProperty("jobs").EnumerateArray())
+        {
+            Assert.Equal(job.GetProperty("kind").GetString() != "Followers", job.GetProperty("automaticEnabled").GetBoolean());
+        }
+
+        await collection.TickAsync(default);
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        Assert.Equal(other.Id, (await jobs.Find(row => row.Kind == "Followers").SingleAsync()).StreamerId);
+        using var refreshed = await fixture.Admin.SendAsync(HttpMethod.Post, path + "/refresh", new { kind = "Followers" });
+        Assert.Equal(HttpStatusCode.OK, refreshed.StatusCode);
+        var manual = await jobs.Find(row => row.StreamerId == target.Id && row.Kind == "Followers").SingleAsync();
+        Assert.Equal("User", manual.Provenance?.Origin);
+        var state = (await collection.ReadStatusAsync(target.Id, default)).Kinds.Single(kind => kind.Kind == "Followers");
+        Assert.False(state.AutomaticEnabled);
+        Assert.Equal("Queued", state.State);
+        Assert.Null(state.DueAtUtc);
+    }
+
+    [MongoHttpFact]
+    public async Task VideoDirectoryAndStatisticsCanRunOnTheirOwnAutomaticSchedules()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (collection, time, worker, target) = await PrepareAsync(fixture, true);
+        await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
+        var firstSlot = new DateTime(2026, 12, 3, 10, 0, 10, DateTimeKind.Utc);
+        time.Advance(firstSlot - time.GetUtcNow().UtcDateTime);
+        await fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(value =>
+        {
+            value.TimeZone = "UTC";
+            value.DataCollection = value.EffectiveDataCollection() with { VideoCron = "*/10 * * * *" };
+            return value;
+        });
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        await collection.SetAutomaticAsync(target.Id, "VideoStatistics", false, default);
+        await collection.TickAsync(default);
+        var directory = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.Equal("VideoDirectory", directory.Kind);
+        const string BVID = "BV0000000001";
+        await collection.CredentialsAsync(worker.Id, worker.SecretHash, directory.JobId, directory.LeaseToken, default);
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, directory.JobId, directory.LeaseToken,
+            new("Complete", directory.Kind, firstSlot, Directory: new(1, 30, 1,
+                [new(BVID, "1", directory.StreamerUid, "测试投稿", firstSlot.AddHours(-1))])), default);
+        await collection.TickAsync(default);
+        Assert.Equal(0, await jobs.CountDocumentsAsync(row => row.Kind == "VideoStatistics"));
+        var detail = (await fixture.Admin.Client.GetFromJsonAsync<BackgroundTaskSummary>(
+            "/api/admin/worker-tasks/platformCollection/" + directory.JobId))!;
+        Assert.Equal("Completed", detail.State);
+        Assert.Equal("Skipped", detail.Stages[3].State);
+
+        await collection.QueueAsync(target.Id, "VideoStatistics", default);
+        time.Advance(TimeSpan.FromMinutes(1));
+        var statistics = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.Equal("VideoStatistics", statistics.Kind);
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, statistics.JobId, statistics.LeaseToken,
+            new("Complete", statistics.Kind, time.GetUtcNow().UtcDateTime, Video: new(BVID, "1", directory.StreamerUid,
+                1, null, null, null, null)), default);
+
+        await collection.SetAutomaticAsync(target.Id, "VideoDirectory", false, default);
+        await collection.SetAutomaticAsync(target.Id, "VideoStatistics", true, default);
+        await collection.TickAsync(default);
+        Assert.Equal(1, await jobs.CountDocumentsAsync(row => row.Kind == "VideoStatistics"));
+        time.Advance(TimeSpan.FromMinutes(9));
+        await collection.TickAsync(default);
+        await collection.TickAsync(default);
+        Assert.Equal(1, await jobs.CountDocumentsAsync(row => row.Kind == "VideoDirectory"));
+        var next = await jobs.Find(row => row.Kind == "VideoStatistics" && row.IsActive).SingleAsync();
+        Assert.Equal(directory.JobId, next.DirectoryJobId);
+    }
+
     [MongoHttpFact]
     public async Task FollowersPreserveRealZeroAndExpireAcrossGlobalCooldown()
     {

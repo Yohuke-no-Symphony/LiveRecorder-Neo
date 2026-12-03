@@ -99,9 +99,13 @@ public sealed partial class PlatformCollectionService
         if (passedCutoff || reachedEnd)
         {
             await MarkPublicationStartedAsync(job, "Complete", ct);
+            var filter = Builders<Streamer>.Filter;
+            var statisticsSkipped = await Streamers.Find(filter.Eq(row => row.Id, job.StreamerId) &
+                filter.Eq(row => row.AutomaticCollection.VideoStatistics, false)).AnyAsync(ct);
             var publishedAt = Now;
             await UpdateJobAsync(job, update.Set(row => row.DirectoryComplete, true).Set(row => row.ObservedAtUtc, observedAt)
                 .Set(row => row.State, "Completed").Set(row => row.IsActive, false)
+                .Set(row => row.AutomaticStatisticsSkipped, statisticsSkipped)
                 .Set(row => row.FinishedAtUtc, publishedAt).Set(row => row.PublishedAtUtc, publishedAt), ct);
         }
         else
@@ -130,12 +134,17 @@ public sealed partial class PlatformCollectionService
         }
     }
 
-    private async Task ResumeStatisticsAsync(Streamer streamer, string? latestDirectoryId, CancellationToken ct)
+    private async Task ResumeStatisticsAsync(Streamer streamer, string? latestDirectoryId, bool automatic, CancellationToken ct)
     {
         var uid = streamer.Uid.ToString(CultureInfo.InvariantCulture);
-        using var cursor = await Jobs.Find(PublishedDirectories(streamer.Id, null) & JobFilter.Where(row =>
-            row.Id != latestDirectoryId && row.StreamerUid == uid && row.StatisticsDispatchCancelledAtUtc == null &&
-            (row.StatisticsBatchId != null || row.PublishedAtUtc != null && row.StatisticsScheduledAtUtc == null))).ToCursorAsync(ct);
+        var dispatch = JobFilter.Ne(row => row.StatisticsBatchId, null);
+        if (automatic)
+        {
+            dispatch |= JobFilter.Ne(row => row.AutomaticStatisticsSkipped, true) & JobFilter.Where(row =>
+                row.PublishedAtUtc != null && row.StatisticsScheduledAtUtc == null);
+        }
+        using var cursor = await Jobs.Find(PublishedDirectories(streamer.Id, null) & dispatch & JobFilter.Where(row =>
+            row.Id != latestDirectoryId && row.StreamerUid == uid && row.StatisticsDispatchCancelledAtUtc == null)).ToCursorAsync(ct);
         while (await cursor.MoveNextAsync(ct))
         {
             foreach (var directory in cursor.Current)
@@ -147,8 +156,9 @@ public sealed partial class PlatformCollectionService
 
     private Task CancelStatisticsDispatchAsync(string streamerId, DateTime cancelledAt, CancellationToken ct) =>
         Jobs.UpdateManyAsync(PublishedDirectories(streamerId, null) & JobFilter.Where(row =>
-            row.ItemCount > 0 && row.StatisticsDispatchCancelledAtUtc == null &&
-            (row.StatisticsBatchId != null || row.PublishedAtUtc != null && row.StatisticsScheduledAtUtc == null)),
+            row.ItemCount > 0 && row.StatisticsDispatchCancelledAtUtc == null) &
+            (JobFilter.Ne(row => row.StatisticsBatchId, null) | JobFilter.Ne(row => row.AutomaticStatisticsSkipped, true) &
+                JobFilter.Where(row => row.PublishedAtUtc != null && row.StatisticsScheduledAtUtc == null)),
             JobUpdate.Set(row => row.StatisticsDispatchCancelledAtUtc, cancelledAt), cancellationToken: ct);
 
     private async Task EnqueueStatisticsAsync(PlatformCollectionJob directory, CancellationToken ct)
@@ -167,6 +177,7 @@ public sealed partial class PlatformCollectionService
         {
             await UpdateJobAsync(directory, JobUpdate.Set(row => row.StatisticsBatchId, batchId)
                 .Set(row => row.CollectVideoComments, commentsEnabled)
+                .Set(row => row.AutomaticStatisticsSkipped, false)
                 .Set(row => row.StatisticsBatchStartedAtUtc, startedAt).Set(row => row.StatisticsDispatchCancelledAtUtc, null), ct);
         }
         using var cursor = await Videos.Find(row => row.DirectoryJobId == directory.Id, new FindOptions { BatchSize = 128 })

@@ -72,7 +72,9 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
         await EnsureIndexesAsync(ct);
         var zone = policy.GuardCron is null && policy.GuardRecordingCron is null ? TimeZoneInfo.Utc
             : TimeZoneInfo.FindSystemTimeZoneById(configuration.TimeZone);
-        using var cursor = await Streamers.Find(row => row.DataCollectionEnabled == true && row.RoomId > 0 && row.Uid > 0).ToCursorAsync(ct);
+        var automatic = Builders<Streamer>.Filter.Ne(row => row.AutomaticCollection.Guards, false);
+        using var cursor = await Streamers.Find(automatic & Builders<Streamer>.Filter.Where(row =>
+            row.DataCollectionEnabled == true && row.RoomId > 0 && row.Uid > 0)).ToCursorAsync(ct);
         var rooms = new HashSet<long>();
         while (await cursor.MoveNextAsync(ct))
         {

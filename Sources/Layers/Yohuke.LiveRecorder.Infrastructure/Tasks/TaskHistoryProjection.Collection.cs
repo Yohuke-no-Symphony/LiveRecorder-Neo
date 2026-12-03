@@ -11,6 +11,7 @@ internal static partial class TaskHistoryProjection
         BsonValue selectedBatch = IfNull("$StatisticsBatchId", IfNull("$LastStatisticsBatchId", BsonNull.Value));
         var scheduling = Or(Ne(IfNull("$StatisticsBatchId", BsonNull.Value), BsonNull.Value), And(
             Ne(IfNull("$PublishedAtUtc", BsonNull.Value), BsonNull.Value), Eq(selectedBatch, BsonNull.Value),
+            Eq(IfNull("$AutomaticStatisticsSkipped", false), false),
             Eq(IfNull("$StatisticsScheduledAtUtc", BsonNull.Value), BsonNull.Value)));
         var cancelledDispatch = Ne(IfNull("$StatisticsDispatchCancelledAtUtc", BsonNull.Value), BsonNull.Value);
         var pendingDispatch = And(videos, Gt(IfNull("$ItemCount", 0), 0), scheduling, Eq(cancelledDispatch, false));
@@ -32,7 +33,8 @@ internal static partial class TaskHistoryProjection
         {
             { "CollectionJob", Fields("_id", "Kind", "State", "CreatedAtUtc", "FinishedAtUtc", "ObservedAtUtc", "RequestStartedAtUtc",
                 "PublishingStartedAtUtc", "PublishedAtUtc", "CollectionStartedAtUtc", "WorkerId", "Page", "Attempts", "TotalCount", "ItemCount", "IsActive",
-                "CollectVideoComments", "DirectoryComplete", "StatisticsScheduledAtUtc", "StatisticsBatchId", "LastStatisticsBatchId", "StatisticsDispatchCancelledAtUtc", "Error") },
+                "CollectVideoComments", "DirectoryComplete", "StatisticsScheduledAtUtc", "StatisticsBatchId", "LastStatisticsBatchId",
+                "StatisticsDispatchCancelledAtUtc", "AutomaticStatisticsSkipped", "Error") },
             { "Statistics", Cond(videos, stats, BsonNull.Value) },
             { "Comments", "$_comments" }, { "Replies", "$_replies" },
             { "Error", IfNull("$Error", IfNull("$_statistics.Error", IfNull("$_comments.Error", "$_replies.Error"))) },

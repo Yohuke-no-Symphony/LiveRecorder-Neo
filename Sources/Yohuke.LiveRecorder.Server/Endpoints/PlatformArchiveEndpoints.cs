@@ -52,6 +52,9 @@ public static class PlatformArchiveEndpoints
             await service.SetEnabledAsync(streamerId, request.Enabled, ct);
             return await ReadAsync(streamerId, service, ct);
         });
+        management.MapPut("/automatic/{kind}", async (string streamerId, string kind, PlatformCollectionToggle request,
+            PlatformCollectionService service, CancellationToken ct) =>
+            FormatStatus(await service.SetAutomaticAsync(streamerId, kind, request.Enabled, ct)));
         management.MapPost("/refresh", async (string streamerId, PlatformCollectionRefresh request, PlatformCollectionService service,
             ClaimsPrincipal user, CancellationToken ct) =>
         {
@@ -64,11 +67,13 @@ public static class PlatformArchiveEndpoints
 
     private static async Task<IResult> ReadAsync(string streamerId, PlatformCollectionService service, CancellationToken ct)
     {
-        var status = await service.ReadStatusAsync(streamerId, ct);
-        return Results.Ok(new
-        {
-            status.Enabled,
-            Jobs = status.Kinds.Select(item => new { item.Kind, Status = item.State, item.DueAtUtc, item.ObservedAtUtc, item.Error })
-        });
+        return FormatStatus(await service.ReadStatusAsync(streamerId, ct));
     }
+
+    private static IResult FormatStatus(PlatformCollectionStatus status) => Results.Ok(new
+    {
+        status.Enabled,
+        Jobs = status.Kinds.Select(item => new { item.Kind, Status = item.State, item.DueAtUtc, item.ObservedAtUtc,
+            item.Error, item.AutomaticEnabled })
+    });
 }

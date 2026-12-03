@@ -14,6 +14,7 @@ public sealed class Streamer : Entity
     public bool Enabled { get; set; } = true;
     public bool IsMonitored { get; set; } = true;
     public bool? DataCollectionEnabled { get; set; }
+    public PlatformAutomaticCollection AutomaticCollection { get; set; } = new();
     public string? AccountId { get; set; }
     public int? Quality { get; set; }
     public bool? RecordDanmu { get; set; }

@@ -1,6 +1,8 @@
 import type { MessageSchema } from '@/localization/types'
 
 export const archiveDataZh = {
+  automatic: '自动采集', automaticFor: '自动采集{kind}',
+  automaticHint: '自动采集需同时开启主播总开关及全局对应采集。关闭单项自动采集不影响立即采集。',
   comments: { collect: '采集投稿评论', tab: '评论', count: '已归档 {count} 条', expand: '展开回复', collapse: '收起回复',
     empty: '没有已归档的回复', coverage: { NotCollected: '尚未采集评论', Partial: '部分采集', Unavailable: '评论区不可用', Complete: '已采完' } },
   directoryScope: '目录回溯起点', allVideos: '全量投稿',
@@ -44,6 +46,8 @@ export const archiveDataZh = {
 } as const
 
 export const archiveDataEn: MessageSchema<typeof archiveDataZh> = {
+  automatic: 'Automatic collection', automaticFor: 'Automatically collect {kind}',
+  automaticHint: 'Automatic collection also requires the streamer switch and the matching global setting. Turning it off for an item does not disable Collect now.',
   comments: { collect: 'Collect video comments', tab: 'Comments', count: '{count} archived', expand: 'Show replies', collapse: 'Hide replies',
     empty: 'No archived replies', coverage: { NotCollected: 'Comments have not been collected', Partial: 'Partially collected', Unavailable: 'Comments unavailable', Complete: 'Collection complete' } },
   directoryScope: 'Directory lookback start', allVideos: 'All published videos',
@@ -87,6 +91,8 @@ export const archiveDataEn: MessageSchema<typeof archiveDataZh> = {
 }
 
 export const archiveDataJa: MessageSchema<typeof archiveDataZh> = {
+  automatic: '自動収集', automaticFor: '{kind}を自動収集',
+  automaticHint: '自動収集には配信者の総スイッチと対応する全体設定も必要です。項目の自動収集を無効にしても、今すぐ収集は利用できます。',
   comments: { collect: '投稿コメントを収集', tab: 'コメント', count: '収集済み {count} 件', expand: '返信を表示', collapse: '返信を閉じる',
     empty: '保存された返信はありません', coverage: { NotCollected: 'コメント未収集', Partial: '一部収集済み', Unavailable: 'コメントを取得できません', Complete: '収集完了' } },
   directoryScope: '投稿一覧の遡及開始', allVideos: 'すべての投稿',

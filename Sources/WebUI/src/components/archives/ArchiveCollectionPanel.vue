@@ -10,7 +10,7 @@
           </v-btn>
         </template>
         <v-list density="compact" :aria-label="t('archiveData.refresh')">
-          <v-list-item v-for="kind in ARCHIVE_SNAPSHOT_KINDS" :key="kind" :title="t('archiveData.kinds.' + kind)"
+          <v-list-item v-for="kind in refreshKinds" :key="kind" :title="refreshTitle(kind)"
                        :prepend-icon="kindIcons[kind]" :disabled="busy || !enabledKinds.includes(kind)" @click="refresh(kind)"/>
         </v-list>
       </v-menu>
@@ -23,10 +23,29 @@
         </template>
       </v-alert>
       <v-alert v-if="queuedKind" type="success" variant="tonal" density="compact" role="status">
-        {{ t('archiveData.queued', { kind: t('archiveData.kinds.' + queuedKind) }) }}
+        {{ t('archiveData.queued', { kind: refreshTitle(queuedKind) }) }}
       </v-alert>
+      <p class="text-body-2 text-medium-emphasis">{{ t('archiveData.automaticHint') }}</p>
       <v-progress-linear v-if="loading && !state" indeterminate :aria-label="t('archiveData.collection')"/>
-      <OperationsDataTable v-if="rows.length" :label="t('archiveData.collection')" :headers="headers" :rows="rows" :text-columns="[1, 2, 3, 4]"/>
+      <AnalyticsTable v-if="state?.jobs.length" :label="t('archiveData.collection')" density="compact" max-height="25rem">
+        <thead>
+          <tr><th v-for="header in headers" :key="header" scope="col">{{ header }}</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="job in state.jobs" :key="job.kind" :data-collection-kind="job.kind">
+            <th scope="row">{{ jobTitle(job.kind) }}</th>
+            <td>
+              <v-switch :model-value="changingKind === job.kind ? automaticDraft : job.automaticEnabled" :disabled="busy" :loading="changingKind === job.kind"
+                        :aria-label="t('archiveData.automaticFor', { kind: jobTitle(job.kind) })" color="primary"
+                        density="compact" hide-details inset @update:model-value="setAutomatic(job.kind, Boolean($event))"/>
+            </td>
+            <td>{{ jobStatus(job.status) }}</td>
+            <td>{{ formatDate(job.observedAtUtc) }}</td>
+            <td>{{ formatDate(job.dueAtUtc) }}</td>
+            <td>{{ job.error || '—' }}</td>
+          </tr>
+        </tbody>
+      </AnalyticsTable>
     </div>
     <template #actions>
       <v-btn variant="text" :disabled="busy" @click="emit('close')">{{ t('views.common.close') }}</v-btn>
@@ -39,10 +58,10 @@ import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArchiveSnapshotsAPI } from '@/apis/ArchiveSnapshotsAPI'
 import ContentCard from '@/components/common/ContentCard.vue'
-import OperationsDataTable from '@/components/operationsAnalytics/OperationsDataTable.vue'
+import AnalyticsTable from '@/components/analytics/AnalyticsTable.vue'
 import { usePolling } from '@/composables/usePolling'
 import { formatDate } from '@/utilities/format'
-import { ARCHIVE_SNAPSHOT_KINDS, type ArchiveCollectionStatus, type ArchiveSnapshotKind } from '@/models/archiveSnapshots'
+import { ARCHIVE_SNAPSHOT_KINDS, type ArchiveCollectionStatus, type ArchiveRefreshKind } from '@/models/archiveSnapshots'
 import { PERMISSIONS } from '@/models/auth'
 import { useAuthStore } from '@/stores/auth'
 import { archiveStatusLabel } from './archiveSnapshotPresentation'
@@ -56,29 +75,42 @@ const state = shallowRef<ArchiveCollectionStatus>()
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
-const queuedKind = ref<ArchiveSnapshotKind>()
+const queuedKind = ref<ArchiveRefreshKind>()
+const changingKind = ref('')
+const automaticDraft = ref(false)
+const refreshKinds: readonly ArchiveRefreshKind[] = [...ARCHIVE_SNAPSHOT_KINDS, 'VideoStatistics']
 const kindIcons = {
   followers: 'mdi-account-multiple-outline',
   medals: 'mdi-medal-outline',
   guards: 'mdi-shield-star-outline',
   videos: 'mdi-video-outline',
-} satisfies Record<ArchiveSnapshotKind, string>
-const enabledKinds = computed(() => ARCHIVE_SNAPSHOT_KINDS.filter(canRefresh))
-const lifetime = new AbortController()
+  VideoStatistics: 'mdi-chart-box-outline',
+} satisfies Record<ArchiveRefreshKind, string>
+const enabledKinds = computed(() => refreshKinds.filter(canRefresh))
 let controller: AbortController | undefined
-const headers = computed(() => [t('archives.tabs'), t('archiveData.status'), t('archiveData.observed'), t('views.targets.nextCollection'), t('views.targets.collectionError')])
-const rows = computed(() => (state.value?.jobs ?? []).map(job =>
-{
-  const title = job.kind === 'VideoDirectory' ? t('views.targets.videoCatalog') : job.kind === 'VideoStatistics'
-    ? t('views.targets.videoStatistics') : t('archiveData.kinds.' + job.kind.toLowerCase())
-  const status = job.status === 'Idle' ? t('views.targets.collectionIdle') : job.status === 'Disabled'
-    ? t('views.targets.collectionDisabled') : archiveStatusLabel(job.status)
-  return [title, status, formatDate(job.observedAtUtc), formatDate(job.dueAtUtc), job.error || '—']
-}))
+let actionController: AbortController | undefined
+const headers = computed(() => [t('archives.tabs'), t('archiveData.automatic'), t('archiveData.status'), t('archiveData.observed'), t('views.targets.nextCollection'), t('views.targets.collectionError')])
 
-function canRefresh(kind: ArchiveSnapshotKind): boolean
+function jobTitle(kind: string): string
 {
-  const matching = kind === 'videos' ? 'videodirectory' : kind
+  return kind === 'VideoDirectory' ? t('views.targets.videoCatalog') : kind === 'VideoStatistics'
+    ? t('views.targets.videoStatistics') : t('archiveData.kinds.' + kind.toLowerCase())
+}
+
+function jobStatus(status: string): string
+{
+  return status === 'Idle' ? t('views.targets.collectionIdle') : status === 'Disabled'
+    ? t('views.targets.collectionDisabled') : archiveStatusLabel(status)
+}
+
+function refreshTitle(kind: ArchiveRefreshKind): string
+{
+  return kind === 'VideoStatistics' ? t('views.targets.videoStatistics') : t('archiveData.kinds.' + kind)
+}
+
+function canRefresh(kind: ArchiveRefreshKind): boolean
+{
+  const matching = kind === 'videos' ? 'videodirectory' : kind.toLowerCase()
   return state.value?.enabled === true && state.value.jobs.some(job => job.kind.toLowerCase() === matching && job.status !== 'Disabled')
 }
 
@@ -102,17 +134,49 @@ async function load(): Promise<void>
   finally { if (!signal.aborted) { loading.value = false } }
 }
 
-async function refresh(kind: ArchiveSnapshotKind): Promise<void>
+async function setAutomatic(kind: string, enabled: boolean): Promise<void>
+{
+  if (busy.value || !allowed.value || !state.value?.jobs.some(job => job.kind === kind)) { return }
+  busy.value = true
+  automaticDraft.value = enabled
+  changingKind.value = kind
+  error.value = ''
+  queuedKind.value = undefined
+  controller?.abort()
+  loading.value = false
+  actionController = new AbortController()
+  const { signal } = actionController
+  const id = props.streamerId
+  try
+  {
+    const result = await ArchiveSnapshotsAPI.setAutomaticCollection(id, kind, enabled, signal)
+    if (!signal.aborted && id === props.streamerId && allowed.value) { state.value = result }
+  }
+  catch (cause)
+  {
+    if (!signal.aborted && id === props.streamerId) { error.value = cause instanceof Error ? cause.message : t('components.common.operationFailed') }
+  }
+  finally
+  {
+    if (!signal.aborted) { busy.value = false; changingKind.value = '' }
+  }
+}
+
+async function refresh(kind: ArchiveRefreshKind): Promise<void>
 {
   if (busy.value || !allowed.value || !canRefresh(kind)) { return }
   busy.value = true
   queuedKind.value = undefined
   error.value = ''
+  controller?.abort()
+  loading.value = false
+  actionController = new AbortController()
+  const { signal } = actionController
   const id = props.streamerId
   try
   {
-    await ArchiveSnapshotsAPI.refresh(id, kind, lifetime.signal)
-    if (!lifetime.signal.aborted && id === props.streamerId && allowed.value)
+    await ArchiveSnapshotsAPI.refresh(id, kind, signal)
+    if (!signal.aborted && id === props.streamerId && allowed.value)
     {
       queuedKind.value = kind
       await load()
@@ -120,13 +184,21 @@ async function refresh(kind: ArchiveSnapshotKind): Promise<void>
   }
   catch (cause)
   {
-    if (!lifetime.signal.aborted) { error.value = cause instanceof Error ? cause.message : t('components.common.operationFailed') }
+    if (!signal.aborted && id === props.streamerId) { error.value = cause instanceof Error ? cause.message : t('components.common.operationFailed') }
   }
-  finally { busy.value = false }
+  finally { if (!signal.aborted) { busy.value = false } }
 }
 
-watch([() => props.streamerId, allowed], () => { state.value = undefined; queuedKind.value = undefined; void load() }, { immediate: true })
+watch([() => props.streamerId, allowed], () =>
+{
+  actionController?.abort()
+  busy.value = loading.value = false
+  changingKind.value = ''
+  state.value = undefined
+  queuedKind.value = undefined
+  void load()
+}, { immediate: true })
 watch(busy, active => emit('busy', active))
 usePolling(async () => { if (!busy.value && !loading.value && !error.value) { await load() } }, 5000, false)
-onScopeDispose(() => { controller?.abort(); lifetime.abort(); emit('busy', false) })
+onScopeDispose(() => { controller?.abort(); actionController?.abort(); emit('busy', false) })
 </script>

@@ -66,7 +66,7 @@ public sealed partial class AudienceMedalCollectionService
         foreach (var session in pending)
         {
             var jobId = SessionJobId(session.Id);
-            if (await StreamerAllowsCollectionAsync(session.StreamerId, ct) &&
+            if (await StreamerAllowsAutomaticMedalsAsync(session.StreamerId, ct) &&
                 !await Jobs.Find(job => job.Id == jobId || job.SessionId == session.Id &&
                     (Active.Contains(job.State) || job.State == "Completed" && job.CreatedAtUtc >= session.PendingMedalCollectionAtUtc)).AnyAsync(ct))
             {
@@ -77,8 +77,12 @@ public sealed partial class AudienceMedalCollectionService
         }
     }
 
-    private Task<bool> StreamerAllowsCollectionAsync(string streamerId, CancellationToken ct) =>
-        context.Collection<Streamer>("streamers").Find(row => row.Id == streamerId && row.DataCollectionEnabled == true).AnyAsync(ct);
+    private Task<bool> StreamerAllowsAutomaticMedalsAsync(string streamerId, CancellationToken ct)
+    {
+        var filter = Builders<Streamer>.Filter;
+        return context.Collection<Streamer>("streamers").Find(filter.Where(row => row.Id == streamerId &&
+            row.DataCollectionEnabled == true) & filter.Ne(row => row.AutomaticCollection.Medals, false)).AnyAsync(ct);
+    }
 
     private async Task PrepareSessionAsync(AudienceMedalJob job, CancellationToken ct)
     {
