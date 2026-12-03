@@ -36,7 +36,9 @@
       </template>
     </ContentCard>
     <p class="text-body-2 text-medium-emphasis">{{ t('archiveData.selectVideo') }}</p>
-    <v-dialog :model-value="detailOpen" class="video-detail-dialog" max-width="1440" height="calc(100dvh - 48px)" scrollable
+    <v-dialog :model-value="detailOpen" class="video-detail-dialog" :max-width="showComments ? 1440 : 960"
+              :height="showComments ? 'calc(100dvh - 48px)' : undefined"
+              :max-height="showComments ? undefined : 'calc(100dvh - 72px)'" scrollable
               :aria-labelledby="videoTitle ? `${titleId} ${bvidId}` : titleId"
               @update:model-value="!$event && closeVideo()" @after-leave="restoreFocus">
       <v-card class="video-detail">

@@ -6,7 +6,7 @@
         <ArchiveCleanupDialog :kind="audienceKind" :streamer-id="streamerId" :streamer-name="streamerName" @cleaned="afterCleanup"/>
       </template>
       <ArchiveDateFilter :key="streamerId + kind + (bvid ?? '')" @apply="applyRange">
-        <template #[metricSlot]>
+        <template v-if="kind !== 'videos'" #end>
           <v-select v-if="page?.items.length" v-model="metric" :items="metricOptions" :label="t('archiveData.metric')" density="compact" hide-details/>
           <SkeletonBlock v-else-if="loading && !page" class="metric-placeholder" height="40px"/>
         </template>
@@ -15,7 +15,12 @@
       <ArchiveTableLoading v-if="loading && !page" :kind="kind"/>
       <v-progress-linear v-else-if="loading" class="mt-3" indeterminate :aria-label="title"/>
       <template v-if="page?.items.length">
-        <EChartSurface v-if="metric && chartData.length" :option="chart" :label="title + ' · ' + archiveMetricLabel(metric)" :height="240"/>
+        <div v-if="metricCharts.length" :class="{ 'video-metric-charts': kind === 'videos' }">
+          <div v-for="{ key, label, option } in metricCharts" :key="key" :class="{ 'video-metric-views': key === 'views' }">
+            <h3 v-if="kind === 'videos'" class="text-subtitle-2">{{ label }}</h3>
+            <EChartSurface :option="option" :label="title + ' · ' + label" :height="kind === 'videos' ? 180 : 240"/>
+          </div>
+        </div>
         <AnalyticsTable :label="title" density="compact" :max-height="embedded ? undefined : '25rem'">
           <thead><tr><th scope="col">{{ t('archiveData.observed') }}</th><th scope="col">{{ t('archiveData.status') }}</th>
             <th v-for="key in metricKeys" :key="key" scope="col" class="text-end">{{ archiveMetricLabel(key) }}</th>
@@ -97,7 +102,6 @@ const comparisonError = ref('')
 const audienceId = ref('')
 let controller: AbortController | undefined
 let comparisonController: AbortController | undefined
-const metricSlot = computed(() => props.kind === 'videos' ? 'before-apply' : 'end')
 const title = computed(() => t('archiveData.kinds.' + props.kind))
 const canReadArchives = computed(() => auth.hasPermission(PERMISSIONS.viewLiveArchives))
 const audienceKind = computed(() => props.kind === 'guards' || props.kind === 'medals' ? props.kind : undefined)
@@ -107,20 +111,30 @@ const choices = computed(() => [...observations.value.values()].sort((a, b) => a
   .map(item => ({ value: item.id, title: time(item.observedAtUtc) + ' · ' + archiveStatusLabel(item.status) })))
 const validComparison = computed(() => beforeId.value !== afterId.value &&
   Date.parse(observations.value.get(beforeId.value)?.observedAtUtc ?? '') < Date.parse(observations.value.get(afterId.value)?.observedAtUtc ?? ''))
-const chartData = computed(() => (page.value?.items ?? []).map(item => [Date.parse(item.observedAtUtc), item.metrics[metric.value] ?? null] as const)
-  .sort((a, b) => a[0] - b[0]))
-const chart = computed<EChartsCoreOption>(() => ({
-  animation: false, grid: { left: 12, right: 12, top: 20, bottom: 8, outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
-  tooltip: analyticsChartTooltip<{ value: [number, number | null] }[]>(events =>
+const metricCharts = computed(() =>
+{
+  const keys = props.kind === 'videos' ? metricKeys.value : [metric.value].filter(Boolean)
+  const items = (page.value?.items ?? []).map(item => ({ timestamp: Date.parse(item.observedAtUtc), metrics: item.metrics }))
+    .sort((a, b) => a.timestamp - b.timestamp)
+  const axisDate = new Intl.DateTimeFormat(locale.value, { month: '2-digit', day: '2-digit' })
+  return keys.map(key =>
   {
-    const item = events[0]?.value
-    return item ? { title: time(new Date(item[0]).toISOString()), rows: [{ label: archiveMetricLabel(metric.value), value: archiveMetricValue(item[1]) }] } : undefined
-  }, { trigger: 'axis' }),
-  xAxis: { type: 'time', axisLabel: { hideOverlap: true, formatter: (value: number) => new Intl.DateTimeFormat(locale.value,
-    { month: '2-digit', day: '2-digit' }).format(value) } },
-  yAxis: { type: 'value', minInterval: 1 },
-  series: [{ type: 'line', data: chartData.value, connectNulls: false, showSymbol: true }],
-}))
+    const label = archiveMetricLabel(key)
+    const data = items.map(item => [item.timestamp, item.metrics[key] ?? null])
+    const option: EChartsCoreOption = {
+      animation: false, grid: { left: 12, right: 12, top: 20, bottom: 8, outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
+      tooltip: analyticsChartTooltip<{ dataIndex: number }[]>(events =>
+      {
+        const item = items[events[0]?.dataIndex ?? -1]
+        return item && { title: time(new Date(item.timestamp).toISOString()), rows: [{ label, value: archiveMetricValue(item.metrics[key]) }] }
+      }, { trigger: 'axis' }),
+      xAxis: { type: 'time', axisLabel: { hideOverlap: true, formatter: (value: number) => axisDate.format(value) } },
+      yAxis: { type: 'value', minInterval: 1 },
+      series: [{ type: 'line', data, connectNulls: false, showSymbol: true }],
+    }
+    return { key, label, option }
+  })
+})
 const comparisonHeaders = computed(() => [t('archiveData.metric'), t('archiveData.before'), t('archiveData.after'), t('archiveData.delta')])
 const comparisonRows = computed(() => comparison.value ? [...new Set([...Object.keys(comparison.value.before.metrics), ...Object.keys(comparison.value.after.metrics)])]
   .map(key => [archiveMetricLabel(key), archiveMetricValue(comparison.value!.before.metrics[key]), archiveMetricValue(comparison.value!.after.metrics[key]),
@@ -145,7 +159,7 @@ async function load(number: number): Promise<void>
     {
       page.value = result
       observations.value = new Map([...observations.value, ...result.items.map(item => [item.id, item] as const)])
-      if (metricKeys.value.length && !metricKeys.value.includes(metric.value)) { metric.value = metricKeys.value[0]! }
+      if (props.kind !== 'videos' && metricKeys.value.length && !metricKeys.value.includes(metric.value)) { metric.value = metricKeys.value[0]! }
     }
   }
   catch (cause) { if (!signal.aborted) { error.value = cause instanceof Error ? cause.message : t('components.common.operationFailed') } }
@@ -202,6 +216,27 @@ onScopeDispose(() => { controller?.abort(); comparisonController?.abort() })
 
 <style scoped>
 .metric-placeholder { flex: 1 1 10rem; max-width: min(17rem, 100%); }
+.video-metric-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-block: 16px;
+}
+.video-metric-charts > div {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid rgba(var(--v-theme-on-surface), .12);
+  border-radius: 12px;
+}
+.video-metric-charts > .video-metric-views {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+@media (max-width: 600px) {
+  .video-metric-charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .embedded-history {
   border: 0;
   border-radius: 0;

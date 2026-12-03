@@ -112,6 +112,39 @@ describe('主播历史快照', () =>
     await wrapper.get('select[aria-label="指标"]').setValue('likes')
     expect(wrapper.getComponent({ name: 'EChartSurface' }).props('option').series[0].data[0][1]).toBeNull()
   })
+  it('投稿的每个指标同时显示独立图表，日期筛选更新所有图表', async () =>
+  {
+    const newer = { ...observations[1]!, metrics: { views: 1625, likes: 423, coins: 60, favorites: 49, replies: 12 } }
+    const older = { ...observations[0]!, metrics: { views: 1500, likes: 0, coins: null, favorites: 40, replies: 10 } }
+    api.snapshots
+      .mockResolvedValueOnce({ items: [newer, older], page: 1, pageSize: 20, total: 2 })
+      .mockResolvedValueOnce({ items: [newer], page: 1, pageSize: 20, total: 1 })
+    const wrapper = mount(ArchiveSnapshotHistory, { props: { streamerId: 'streamer', kind: 'videos', bvid: 'BV1Kpkqz3EZi', embedded: true },
+      global: { plugins: [i18n], stubs } })
+    mounted.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.find('select[aria-label="指标"]').exists()).toBe(false)
+    const grid = wrapper.get('.video-metric-charts')
+    expect(grid.findAll('h3').map(heading => heading.text())).toEqual(['播放量', '点赞', '投币', '收藏', '评论'])
+    const olderTime = Date.parse(older.observedAtUtc)
+    const newerTime = Date.parse(newer.observedAtUtc)
+    const series = () => wrapper.findAllComponents({ name: 'EChartSurface' }).map(chart => chart.props('option').series[0])
+    expect(series().map(item => item.data)).toEqual([
+      [[olderTime, 1500], [newerTime, 1625]], [[olderTime, 0], [newerTime, 423]], [[olderTime, null], [newerTime, 60]],
+      [[olderTime, 40], [newerTime, 49]], [[olderTime, 10], [newerTime, 12]],
+    ])
+    expect(series().every(item => item.connectNulls === false)).toBe(true)
+
+    await wrapper.get('input[aria-label="起始日期"]').setValue('2026-12-02')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(api.snapshots).toHaveBeenLastCalledWith('streamer', {
+      kind: 'videos', bvid: 'BV1Kpkqz3EZi', fromUtc: new Date(2026, 11, 2).toISOString(), toUtc: undefined, page: 1,
+    }, expect.any(AbortSignal))
+    expect(series().map(item => item.data)).toEqual([1625, 423, 60, 49, 12].map(value => [[newerTime, value]]))
+  })
   it('大航海默认显示在舰总人数，筛选后保留手选指标', async () =>
   {
     const item = { ...observations[0], metrics: { governor: 1, captain: 5, memberCount: 7 } }
