@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Net;
 using Yohuke.DanmuCore.Apis;
 using Yohuke.DanmuCore.Apis.Models.Bilibili;
 using Yohuke.LiveRecorder.Analytics.Contracts;
@@ -14,16 +13,9 @@ internal sealed class PlatformCollectionReader : IDisposable
     private readonly BilibiliApi api;
     private readonly SemaphoreSlim readGate = new(1, 1);
 
-    internal PlatformCollectionReader(HttpMessageHandler? handler = null)
+    internal PlatformCollectionReader(HttpMessageHandler? handler = null, PlatformCollectionRequestGate? requestGate = null)
     {
-        requests = new(handler ?? new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            UseCookies = false,
-            AutomaticDecompression = DecompressionMethods.All,
-            ConnectTimeout = TimeSpan.FromSeconds(10),
-            PooledConnectionLifetime = TimeSpan.FromMinutes(10)
-        });
+        requests = new(handler, requestGate, paceInSerial: true);
         client = new(requests) { Timeout = Timeout.InfiniteTimeSpan };
         api = new(timeout: Timeout.InfiniteTimeSpan, httpClient: client);
     }
@@ -35,7 +27,8 @@ internal sealed class PlatformCollectionReader : IDisposable
         await readGate.WaitAsync(ct);
         try
         {
-            requests.Configure(assignment.RequestIntervalSeconds, assignment.LeaseUntilUtc);
+            requests.Configure(assignment.RequestIntervalSeconds, assignment.LeaseUntilUtc,
+                assignment.RequiresRequestPermit ? assignment.LeaseToken : null);
             return await ReadCoreAsync(assignment, uid, credentials?.Cookie, ct, log);
         }
         finally
@@ -103,10 +96,10 @@ internal sealed class PlatformCollectionReader : IDisposable
         return result;
     }
 
-    private PlatformCollectionResult Failure<T>(BilibiliReadResult<T> read, string kind, DateTime observed) => read switch
+    private static PlatformCollectionResult Failure<T>(BilibiliReadResult<T> read, string kind, DateTime observed) => read switch
     {
         { Status: BilibiliReadStatus.RateLimited } => new("RateLimited", kind, observed, Error: "PlatformCooldown",
-            RetryAfterSeconds: requests.RetryAfterSeconds),
+            RetryAfterSeconds: PlatformCollectionRateHandler.RetryAfterSeconds(read.RetryAfter)),
         { Status: BilibiliReadStatus.VideoUnavailable } => new("Unavailable", kind, observed, Error: "VideoUnavailable"),
         { Status: BilibiliReadStatus.VisibilityUnavailable } => new("Unavailable", kind, observed, Error: "VisibilityUnavailable"),
         { Status: BilibiliReadStatus.CommentsClosed } => new("Unavailable", kind, observed, Error: "CommentsClosed"),

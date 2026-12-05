@@ -7,16 +7,31 @@ namespace Yohuke.LiveRecorder.Analytics.Worker.Execution;
 
 internal sealed class AudienceMedalWallReader : IDisposable
 {
-    private readonly HttpClient? client;
+    private readonly PlatformCollectionRateHandler requests;
+    private readonly HttpClient client;
     private readonly BilibiliApi api;
 
-    internal AudienceMedalWallReader(HttpMessageHandler? handler = null)
+    internal AudienceMedalWallReader(HttpMessageHandler? handler = null, PlatformCollectionRequestGate? requestGate = null)
     {
-        client = handler is null ? null : new(handler);
+        requests = new(handler, requestGate);
+        client = new(requests) { Timeout = Timeout.InfiniteTimeSpan };
         api = new(timeout: TimeSpan.FromSeconds(20), httpClient: client);
     }
 
-    internal async Task<AudienceMedalWorkerResult> ReadAsync(string uid, AudienceMedalCredentials credentials, CancellationToken ct)
+    internal Task<AudienceMedalWorkerResult> ReadAsync(AudienceMedalAssignment assignment, AudienceMedalCredentials credentials, CancellationToken ct)
+    {
+        requests.Configure(credentials.RequestIntervalSeconds ?? 0, assignment.LeaseUntilUtc,
+            assignment.RequiresRequestPermit ? assignment.LeaseToken : null);
+        return ReadCoreAsync(assignment.Uid, credentials, ct);
+    }
+
+    internal Task<AudienceMedalWorkerResult> ReadAsync(string uid, AudienceMedalCredentials credentials, CancellationToken ct)
+    {
+        requests.Configure(0, DateTime.MaxValue, null);
+        return ReadCoreAsync(uid, credentials, ct);
+    }
+
+    private async Task<AudienceMedalWorkerResult> ReadCoreAsync(string uid, AudienceMedalCredentials credentials, CancellationToken ct)
     {
         if (!long.TryParse(uid, NumberStyles.None, CultureInfo.InvariantCulture, out var targetUid) || targetUid <= 0 ||
             targetUid.ToString(CultureInfo.InvariantCulture) != uid)
@@ -31,10 +46,9 @@ internal sealed class AudienceMedalWallReader : IDisposable
         {
             return new("AccountUnavailable", []);
         }
-        if (result.Status == BilibiliReadStatus.RateLimited && result.ApiCode != -429)
+        if (result.Status == BilibiliReadStatus.RateLimited)
         {
-            return new("RateLimited", [], RetryAfterSeconds: result.RetryAfter is { } retry
-                ? (int)Math.Clamp(Math.Ceiling(retry.TotalSeconds), 0, int.MaxValue) : null);
+            return new("RateLimited", [], RetryAfterSeconds: PlatformCollectionRateHandler.RetryAfterSeconds(result.RetryAfter));
         }
         if (result.Data is not { } wall)
         {
@@ -65,6 +79,6 @@ internal sealed class AudienceMedalWallReader : IDisposable
     public void Dispose()
     {
         api.Dispose();
-        client?.Dispose();
+        client.Dispose();
     }
 }

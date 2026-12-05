@@ -12,7 +12,7 @@ namespace Yohuke.LiveRecorder.Analytics.Worker;
 
 internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer logs, AnalyticsWorkspace workspace,
     AnalyticsExecutionTransport transport, AudienceMedalSampling medals, GuardRosterSampling? guards = null,
-    PlatformCollectionSampling? platform = null) : IAnalyticsWorkerTasks
+    PlatformCollectionSampling? platform = null, PlatformCollectionRequestGate? requestGate = null) : IAnalyticsWorkerTasks
 {
     private readonly Dictionary<(string JobId, int Attempt), AnalyticsJobExecution> jobs = [];
     private readonly AnalyticsIndexExecution index = new(transport, workspace);
@@ -87,6 +87,10 @@ internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer
             var idle = 0;
             while (!ct.IsCancellationRequested && idle < samples.Count)
             {
+                if (requestGate is not null)
+                {
+                    await requestGate.WaitUntilNextClaimAsync(ct);
+                }
                 var sampler = samples[samplingCursor];
                 samplingCursor = (samplingCursor + 1) % samples.Count;
                 var delay = await SampleOneAsync(sampler.Name, sampler.Run, ct);
@@ -115,10 +119,17 @@ internal sealed class AnalyticsWorkerRuntime(Action<string> log, WorkerLogBuffer
         catch (WorkerLeaseLostException)
         {
         }
+        catch (PlatformCollectionPermitException error)
+        {
+            if (error.InnerException is { } failure)
+            {
+                Log(name + " sampling permit could not be confirmed (" + failure.GetType().Name + ").", "Warning");
+            }
+        }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException
+        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or TimeoutException or OperationCanceledException
             or System.Text.Json.JsonException or FormatException)
         {
             Log(name + " sampling was interrupted (" + error.GetType().Name + ").", "Warning");

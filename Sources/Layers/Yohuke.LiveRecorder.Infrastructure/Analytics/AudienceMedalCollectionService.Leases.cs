@@ -13,11 +13,11 @@ public sealed partial class AudienceMedalCollectionService
     private IMongoCollection<TranscodeWorker> Workers => context.Collection<TranscodeWorker>("transcodeWorkers");
     private static UpdateDefinitionBuilder<AudienceMedalClock> ClockUpdate => Builders<AudienceMedalClock>.Update;
 
-    /// <summary>为具有采样能力的分析节点签发全站唯一的单 UID 租约。</summary>
+    /// <summary>为具有采样能力的分析节点签发一个观众采集租约。</summary>
     public async Task<AudienceMedalAssignment?> ClaimAsync(string workerId, string credentialHash, CancellationToken ct)
     {
         await using var identity = await WorkerIdentityLock.AcquireAsync(paths, workerId, ct);
-        await RequireWorkerAsync(workerId, credentialHash, ct);
+        var worker = await RequireWorkerAsync(workerId, credentialHash, ct);
         await using var guard = await CommandLockAsync(ct);
         var configured = (await settings.GetAsync(ct)).EffectiveDataCollection();
         if (!configured.MedalsEnabled)
@@ -25,9 +25,8 @@ public sealed partial class AudienceMedalCollectionService
             return null;
         }
         var policy = configured.ToLegacyMedals();
-        var clock = await Clock.Find(row => row.Id == "global").FirstOrDefaultAsync(ct);
-        if (clock?.LeaseUntilUtc > Now || clock?.GuardLeaseUntilUtc > Now || clock?.CooldownUntilUtc > Now ||
-            clock?.LastRequestAtUtc?.AddSeconds(policy.RequestIntervalSeconds) > Now)
+        var clock = await coordinator.ReadAsync(ct);
+        if (coordinator.IsBlocked(clock, workerId))
         {
             return null;
         }
@@ -39,6 +38,13 @@ public sealed partial class AudienceMedalCollectionService
             if (!await SourceExistsAsync(job, ct))
             {
                 await CancelMissingSourceAsync(job, ct);
+                continue;
+            }
+            var streamerUid = configured.ParallelCollectionEnabled ? await ParallelStreamerUidAsync(job, ct) : null;
+            var parallel = streamerUid is not null;
+            if (parallel && (worker.Capabilities.ParallelPlatformCollectionVersion < PlatformCollectionAssignment.PARALLEL_EXECUTION_VERSION ||
+                clock.ParallelLeases.Any(lease => lease.UntilUtc > Now && (lease.WorkerId == workerId || lease.StreamerUid == streamerUid))))
+            {
                 continue;
             }
             var item = await Items.Find(row => row.JobId == job.Id && row.State == "Pending")
@@ -61,21 +67,45 @@ public sealed partial class AudienceMedalCollectionService
                 await FinishItemAsync(job, item, "Skipped", ct);
                 continue;
             }
-            if (job.AccountId is null || !await bilibili.IsMedalAccountValidAsync(job.AccountId, ct))
+            var accountId = job.AccountId;
+            if (parallel)
+            {
+                var preferred = job.AutomaticStreamerId is null ? job.AccountId : job.PreferredAccountId;
+                accountId = (await coordinator.SelectAccountAsync(bilibili, configured, clock, preferred, true, ct)).Id;
+                if (accountId is null)
+                {
+                    continue;
+                }
+            }
+            else if (accountId is null || !await bilibili.IsMedalAccountValidAsync(accountId, ct))
             {
                 await PauseAsync(job, ct);
                 continue;
             }
+            if (!await coordinator.CanIssueAsync(clock, configured, parallel, workerId, streamerUid ?? "", ct))
+            {
+                continue;
+            }
             var token = TranscodeWorkerService.NewSecret();
-            var until = Now.AddMinutes(2);
+            var hash = TranscodeWorkerService.SecretHash(token);
+            var now = Now;
+            var until = now.AddMinutes(2);
+            if (parallel)
+            {
+                await coordinator.ReserveAsync(clock, new(PlatformCollectionCoordinator.MEDALS, job.Id, workerId,
+                    credentialHash, hash, streamerUid!, now, until, accountId, item.Uid), ct);
+            }
             await Jobs.UpdateOneAsync(row => row.Id == job.Id && (row.State == "Queued" || row.State == "Running"),
-                StartCollection(job, Set.Set(row => row.State, "Running").Set(row => row.ExecutingWorkerId, workerId)), cancellationToken: ct);
-            await SetClockAsync(ClockUpdate.Set(row => row.JobId, job.Id).Set(row => row.Uid, item.Uid)
-                .Set(row => row.WorkerId, workerId).Set(row => row.WorkerCredentialHash, credentialHash)
-                .Set(row => row.LeaseTokenHash, TranscodeWorkerService.SecretHash(token))
-                .Set(row => row.LeaseUntilUtc, until).Set(row => row.AccountVersion, null)
-                .Set(row => row.RateLimitedUntilUtc, null), ct);
-            return new(job.Id, item.Uid, token, until);
+                StartCollection(job, Set.Set(row => row.State, "Running").Set(row => row.ExecutingWorkerId, workerId)
+                    .Set(row => row.AccountId, accountId)), cancellationToken: ct);
+            if (!parallel)
+            {
+                await SetClockAsync(ClockUpdate.Set(row => row.JobId, job.Id).Set(row => row.Uid, item.Uid)
+                    .Set(row => row.WorkerId, workerId).Set(row => row.WorkerCredentialHash, credentialHash)
+                    .Set(row => row.LeaseTokenHash, hash).Set(row => row.LeaseUntilUtc, until)
+                    .Set(row => row.AccountVersion, null), ct);
+            }
+            return new(job.Id, item.Uid, token, until, parallel);
         }
         return null;
     }
@@ -87,24 +117,41 @@ public sealed partial class AudienceMedalCollectionService
         await using var identity = await WorkerIdentityLock.AcquireAsync(paths, workerId, ct);
         var worker = await RequireWorkerAsync(workerId, credentialHash, ct);
         await using var guard = await CommandLockAsync(ct);
-        var clock = await RequireLeaseAsync(workerId, credentialHash, jobId, token, ct);
+        var clock = await coordinator.ReadAsync(ct);
+        var parallel = RequireLease(clock, workerId, credentialHash, jobId, token);
         var job = await RequireAsync(jobId, ct);
         var policy = (await settings.GetAsync(ct)).EffectiveDataCollection();
-        if (!policy.MedalsEnabled || clock.AccountVersion is not null || job.State != "Running" || job.Kind == "Scheduled" ||
-            !await SourceExistsAsync(job, ct) || await eligibility.SourceAsync(clock.Uid!, job.SessionId, ct, requireCollection: true) is null)
+        var accountVersion = parallel is null ? clock.AccountVersion : parallel.AccountVersion;
+        var uid = parallel?.Uid ?? clock.Uid!;
+        if (!policy.MedalsEnabled || accountVersion is not null || job.State != "Running" || job.Kind == "Scheduled" ||
+            !await SourceExistsAsync(job, ct) || await eligibility.SourceAsync(uid, job.SessionId, ct, requireCollection: true) is null)
         {
             throw ExpiredLease();
         }
-        var account = await bilibili.ReadMedalCredentialsAsync(job.AccountId!, ct);
+        if (parallel is not null && await coordinator.DeferDuringCooldownAsync(clock, parallel, ct) is not null)
+        {
+            throw ExpiredLease();
+        }
+        var account = await bilibili.ReadMedalCredentialsAsync(parallel?.AccountId ?? job.AccountId!, ct);
         if (account is null)
         {
-            await PauseAsync(job, ct);
-            await ReleaseLeaseAsync(clock, false, ct);
+            await ReleaseMedalLeaseAsync(clock, parallel, false, ct);
+            if (parallel is null)
+            {
+                await PauseAsync(job, ct);
+            }
             throw ExpiredLease();
         }
         var now = Now;
-        await SetClockAsync(ClockUpdate.Set(row => row.AccountVersion, account.Value.Version).Set(row => row.LastRequestAtUtc, now)
-            .Max(row => row.CooldownUntilUtc, now.AddSeconds(policy.RequestIntervalSeconds)), ct);
+        if (parallel is not null)
+        {
+            await coordinator.BindAccountVersionAsync(parallel, account.Value.Version, ct);
+        }
+        else
+        {
+            await SetClockAsync(ClockUpdate.Set(row => row.AccountVersion, account.Value.Version).Set(row => row.LastRequestAtUtc, now)
+                .Max(row => row.CooldownUntilUtc, now.AddSeconds(policy.RequestIntervalSeconds)), ct);
+        }
         return account.Value.Credentials with
         {
             RequestIntervalSeconds = worker.Capabilities.AudienceMedalExecutionVersion >= AudienceMedalAssignment.FRACTIONAL_INTERVAL_VERSION
@@ -121,53 +168,63 @@ public sealed partial class AudienceMedalCollectionService
         await using var identity = await WorkerIdentityLock.AcquireAsync(paths, workerId, ct);
         await RequireWorkerAsync(workerId, credentialHash, ct);
         await using var guard = await CommandLockAsync(ct);
-        var clock = await Clock.Find(row => row.Id == "global").FirstOrDefaultAsync(ct);
-        if (clock?.CompletedJobId == jobId && clock.CompletedWorkerId == workerId && clock.CompletedWorkerHash == credentialHash &&
-            clock.CompletedTokenHash == TranscodeWorkerService.SecretHash(token))
+        var clock = await coordinator.ReadAsync(ct);
+        var hash = token.Length is > 0 and <= 256 ? TranscodeWorkerService.SecretHash(token) : throw ExpiredLease();
+        if (clock.CompletedJobId == jobId && clock.CompletedWorkerId == workerId && clock.CompletedWorkerHash == credentialHash &&
+            clock.CompletedTokenHash == hash)
         {
             return;
         }
-        clock = await RequireLeaseAsync(workerId, credentialHash, jobId, token, ct);
-        if (clock.AccountVersion is null)
+        if (await Items.Find(row => row.JobId == jobId && row.CompletedTokenHash == hash && row.CompletedWorkerId == workerId &&
+            row.CompletedCredentialHash == credentialHash).AnyAsync(ct))
+        {
+            await coordinator.ReleaseParallelAsync(hash, ct);
+            return;
+        }
+        var parallel = RequireLease(clock, workerId, credentialHash, jobId, token);
+        var accountVersion = parallel is null ? clock.AccountVersion : parallel.AccountVersion;
+        if (accountVersion is null)
         {
             throw ExpiredLease();
         }
         var policy = (await settings.GetAsync(ct)).EffectiveDataCollection();
         var job = await RequireAsync(jobId, ct);
+        var uid = parallel?.Uid ?? clock.Uid!;
+        var accountId = parallel?.AccountId ?? job.AccountId!;
         var active = policy.MedalsEnabled && job.State == "Running" && await SourceExistsAsync(job, ct);
         if (active && result.Status is ("RateLimited" or "AccountUnavailable") &&
-            await eligibility.SourceAsync(clock.Uid!, job.SessionId, ct, requireCollection: true) is not null)
+            await eligibility.SourceAsync(uid, job.SessionId, ct, requireCollection: true) is not null)
         {
             await store.AppendAsync(new()
             {
-                Id = TranscodeWorkerService.SecretHash(job.Id + ":" + clock.Uid + ":" + clock.LeaseTokenHash), JobId = job.Id, Uid = clock.Uid!,
-                AccountId = job.AccountId!, ObservedAtUtc = Now, Status = "Failed", Error = result.Status
+                Id = TranscodeWorkerService.SecretHash(job.Id + ":" + uid + ":" + hash), JobId = job.Id, Uid = uid,
+                AccountId = accountId, ObservedAtUtc = Now, Status = "Failed", Error = result.Status
             }, ct);
         }
         if (result.Status == "RateLimited")
         {
-            var count = Math.Min(7, clock.RateLimitedAttempts + 1);
-            var seconds = Math.Max(policy.RequestIntervalSeconds, result.RetryAfterSeconds ?? 60 * (1 << (count - 1)));
-            var until = Now.AddSeconds(seconds);
-            await ReleaseLeaseAsync(clock, true, ct, ClockUpdate.Set(row => row.RateLimitedAttempts, count)
-                .Max(row => row.CooldownUntilUtc, until).Max(row => row.RateLimitedUntilUtc, until));
+            await coordinator.RateLimitedAsync(new(PlatformCollectionCoordinator.MEDALS, jobId, workerId, credentialHash,
+                hash, Now, parallel is not null, uid), policy, result.RetryAfterSeconds, ct);
             return;
         }
         if (active)
         {
             if (result.Status == "AccountUnavailable")
             {
-                await bilibili.ExpireMedalAccountAsync(job.AccountId!, clock.AccountVersion, ct);
-                await PauseAsync(job, ct);
+                await bilibili.ExpireMedalAccountAsync(accountId, accountVersion, ct);
+                if (parallel is null)
+                {
+                    await PauseAsync(job, ct);
+                }
             }
             else
             {
-                var item = new AudienceMedalWorkItem { Id = job.Id + ":" + clock.Uid, Uid = clock.Uid!, JobId = job.Id };
+                var item = new AudienceMedalWorkItem { Id = job.Id + ":" + uid, Uid = uid, JobId = job.Id };
                 if (await eligibility.SourceAsync(item.Uid, job.SessionId, ct, requireCollection: true) is not null)
                 {
                     await store.AppendAsync(new()
                     {
-                        Id = item.Id, JobId = job.Id, Uid = item.Uid, ObservedAtUtc = Now, AccountId = job.AccountId!,
+                        Id = item.Id, JobId = job.Id, Uid = item.Uid, ObservedAtUtc = Now, AccountId = accountId,
                         Status = result.Status, Error = result.Status == "Failed" ? result.Error ?? "RequestFailed" : null,
                         Medals = result.Medals.Select(row => new AudienceMedalBadge(row.TargetUid, row.TargetName, row.Name,
                             row.Level, row.Wearing)).ToArray()
@@ -178,13 +235,13 @@ public sealed partial class AudienceMedalCollectionService
                 {
                     await FinishItemAsync(job, item, "Skipped", ct);
                 }
-                if (clock.RateLimitedAttempts > 0 && result.Status != "Failed")
+                if (result.Status != "Failed")
                 {
-                    await SetClockAsync(ClockUpdate.Set(row => row.RateLimitedAttempts, 0), ct);
+                    await coordinator.ResetAfterSuccessAsync(parallel?.IssuedAtUtc ?? clock.LastRequestAtUtc ?? Now, ct);
                 }
             }
         }
-        await ReleaseLeaseAsync(clock, true, ct);
+        await ReleaseMedalLeaseAsync(clock, parallel, true, ct);
     }
 
     private async Task<TranscodeWorker> RequireWorkerAsync(string workerId, string credentialHash, CancellationToken ct)
@@ -199,21 +256,41 @@ public sealed partial class AudienceMedalCollectionService
         return worker;
     }
 
-    private async Task<AudienceMedalClock> RequireLeaseAsync(string workerId, string credentialHash, string jobId,
-        string token, CancellationToken ct)
+    private PlatformRequestLease? RequireLease(AudienceMedalClock clock, string workerId, string credentialHash,
+        string jobId, string token)
     {
-        var clock = await Clock.Find(row => row.Id == "global").FirstOrDefaultAsync(ct);
-        if (clock is null || clock.WorkerId != workerId || clock.WorkerCredentialHash != credentialHash ||
-            clock.JobId != jobId || clock.LeaseUntilUtc is not { } until || until <= Now || token.Length is < 1 or > 256 ||
-            clock.LeaseTokenHash != TranscodeWorkerService.SecretHash(token))
+        var hash = token.Length is > 0 and <= 256 ? TranscodeWorkerService.SecretHash(token) : throw ExpiredLease();
+        if (PlatformCollectionCoordinator.FindLease(clock, hash) is { } parallel)
+        {
+            return parallel.Kind == PlatformCollectionCoordinator.MEDALS && parallel.WorkerId == workerId &&
+                parallel.CredentialHash == credentialHash && parallel.JobId == jobId && parallel.UntilUtc > Now
+                ? parallel : throw ExpiredLease();
+        }
+        if (clock.WorkerId != workerId || clock.WorkerCredentialHash != credentialHash ||
+            clock.JobId != jobId || !(clock.LeaseUntilUtc > Now) || clock.LeaseTokenHash != hash)
         {
             throw ExpiredLease();
         }
-        return clock;
+        return null;
     }
 
-    private Task ReleaseLeaseAsync(AudienceMedalClock clock, bool acknowledge, CancellationToken ct,
-        UpdateDefinition<AudienceMedalClock>? additional = null)
+    private async Task ReleaseMedalLeaseAsync(AudienceMedalClock clock, PlatformRequestLease? parallel, bool acknowledge,
+        CancellationToken ct)
+    {
+        if (parallel is null)
+        {
+            await ReleaseLeaseAsync(clock, acknowledge, ct);
+            return;
+        }
+        if (acknowledge)
+        {
+            await coordinator.AcknowledgeMedalAsync(parallel.JobId, parallel.Uid!, parallel.TokenHash, parallel.WorkerId,
+                parallel.CredentialHash, ct);
+        }
+        await coordinator.ReleaseParallelAsync(parallel.TokenHash, ct);
+    }
+
+    private Task ReleaseLeaseAsync(AudienceMedalClock clock, bool acknowledge, CancellationToken ct)
     {
         var release = ClockUpdate.Set(row => row.LeaseUntilUtc, null).Set(row => row.LeaseTokenHash, null)
             .Set(row => row.AccountVersion, null);
@@ -222,7 +299,23 @@ public sealed partial class AudienceMedalCollectionService
             release = release.Set(row => row.CompletedTokenHash, clock.LeaseTokenHash).Set(row => row.CompletedJobId, clock.JobId)
                 .Set(row => row.CompletedWorkerHash, clock.WorkerCredentialHash).Set(row => row.CompletedWorkerId, clock.WorkerId);
         }
-        return SetClockAsync(additional is null ? release : ClockUpdate.Combine(release, additional), ct);
+        return SetClockAsync(release, ct);
+    }
+
+    private async Task<string?> ParallelStreamerUidAsync(AudienceMedalJob job, CancellationToken ct)
+    {
+        var streamerId = job.AutomaticStreamerId;
+        if (streamerId is null && job.SessionId is { } sessionId && job.Id == SessionJobId(sessionId))
+        {
+            streamerId = await Sessions.Find(row => row.Id == sessionId).Project(row => row.StreamerId).FirstOrDefaultAsync(ct);
+        }
+        if (streamerId is null)
+        {
+            return null;
+        }
+        var uid = await context.Collection<Streamer>("streamers").Find(row => row.Id == streamerId)
+            .Project(row => row.Uid).FirstOrDefaultAsync(ct);
+        return uid > 0 ? uid.ToString(CultureInfo.InvariantCulture) : null;
     }
 
     private Task<bool> SourceExistsAsync(AudienceMedalJob job, CancellationToken ct)

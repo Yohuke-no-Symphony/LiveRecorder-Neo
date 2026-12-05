@@ -38,32 +38,42 @@ public sealed partial class AudienceMedalCollectionService
         var clock = await Clock.Find(row => row.Id == "global").Project(row => new
         {
             row.JobId, row.WorkerId, row.LeaseUntilUtc, row.CooldownUntilUtc, row.RateLimitedUntilUtc,
-            row.LastRequestAtUtc, row.RateLimitedAttempts
+            row.LastRequestAtUtc, row.RateLimitedAttempts, row.ParallelLeases
         }).FirstOrDefaultAsync(ct);
         var policy = (await settings.GetAsync(ct)).EffectiveDataCollection();
         var intervalEnd = clock?.LastRequestAtUtc?.AddSeconds(policy.RequestIntervalSeconds) ?? DateTime.MinValue;
         var cooldown = clock?.CooldownUntilUtc ?? DateTime.MinValue;
-        var nextRequest = intervalEnd > cooldown ? intervalEnd : cooldown;
+        var serialRequest = intervalEnd > cooldown ? intervalEnd : cooldown;
         var rateLimited = clock?.RateLimitedUntilUtc > now ||
             clock?.RateLimitedUntilUtc is null && clock?.RateLimitedAttempts > 0 && cooldown > intervalEnd;
         var capable = await Workers.Find(node => node.Enabled && node.Kind == "Analytics"
             && node.Capabilities.AudienceMedalExecutionVersion >= AudienceMedalAssignment.MIN_EXECUTION_VERSION)
-            .Project(node => node.Id).ToListAsync(ct);
-        var online = capable.Where(worker => connections.IsOnline(worker) || clock?.LeaseUntilUtc > now && clock.WorkerId == worker)
-            .ToHashSet(StringComparer.Ordinal);
+            .Project(node => new { node.Id, node.Capabilities.ParallelPlatformCollectionVersion }).ToListAsync(ct);
+        var activeParallel = clock?.ParallelLeases?.Where(lease => lease.Kind == PlatformCollectionCoordinator.MEDALS &&
+            lease.UntilUtc > now).ToArray() ?? [];
+        var online = capable.Where(worker => connections.IsOnline(worker.Id) ||
+            clock?.LeaseUntilUtc > now && clock.WorkerId == worker.Id || activeParallel.Any(lease => lease.WorkerId == worker.Id)).ToArray();
 
-        var hasRequestDelay = false;
+        DateTime? hasRequestDelayUntil = null;
         foreach (var job in dispatchable)
         {
-            var available = job.WorkerId is null ? online.Count > 0 : online.Contains(job.WorkerId);
-            var hasLease = clock?.JobId == job.Id && clock.LeaseUntilUtc > now && clock.WorkerId is { } worker && online.Contains(worker);
+            var parallel = policy.ParallelCollectionEnabled && (job.AutomaticStreamerId is not null ||
+                job.SessionId is { } sessionId && job.Id == SessionJobId(sessionId));
+            var available = online.Any(worker => (job.WorkerId is null || job.WorkerId == worker.Id) &&
+                (!parallel || worker.ParallelPlatformCollectionVersion >= PlatformCollectionAssignment.PARALLEL_EXECUTION_VERSION));
+            var nextRequest = parallel ? cooldown : serialRequest;
+            var hasLease = clock?.JobId == job.Id && clock.LeaseUntilUtc > now ||
+                activeParallel.Any(lease => lease.JobId == job.Id);
             if (hasLease)
             {
                 job.CollectionWaitReason = null;
             }
             else if (nextRequest > now)
             {
-                hasRequestDelay = true;
+                if (hasRequestDelayUntil is null || nextRequest > hasRequestDelayUntil)
+                {
+                    hasRequestDelayUntil = nextRequest;
+                }
                 var started = job.CollectionStartedAtUtc.HasValue || job.Processed > 0;
                 job.CollectionWaitReason = started ? null : rateLimited ? "RateLimited" : "RequestInterval";
             }
@@ -73,6 +83,6 @@ public sealed partial class AudienceMedalCollectionService
             }
             job.WaitingForWorker = job.CollectionWaitReason == "WaitingForWorker";
         }
-        return hasRequestDelay ? nextRequest : null;
+        return hasRequestDelayUntil;
     }
 }

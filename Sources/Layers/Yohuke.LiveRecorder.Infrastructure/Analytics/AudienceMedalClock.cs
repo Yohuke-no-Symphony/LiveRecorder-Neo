@@ -21,4 +21,8 @@ internal sealed class AudienceMedalClock
     public int RateLimitedAttempts { get; set; }
     public DateTime? LastRequestAtUtc { get; set; }
     public DateTime? LastScanUtc { get; set; }
+    public List<PlatformRequestLease> ParallelLeases { get; set; } = [];
+    public Dictionary<string, DateTime> AccountLastUsedAtUtc { get; set; } = new(StringComparer.Ordinal);
+    public DateTime? ExclusiveWaitingUntilUtc { get; set; }
+    public PlatformRequestDeferral? PendingDeferral { get; set; }
 }

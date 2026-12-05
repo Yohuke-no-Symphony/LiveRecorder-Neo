@@ -244,6 +244,7 @@ public sealed class AudienceMedalCollectionHttpTests
         {
             await clock.UpdateOneAsync(row => row.Id == "global",
                 Builders<AudienceMedalClock>.Update.Set(row => row.CooldownUntilUtc, DateTime.UnixEpoch)
+                    .Set(row => row.RateLimitedUntilUtc, DateTime.UnixEpoch)
                     .Set(row => row.LastRequestAtUtc, DateTime.UnixEpoch));
             var assignment = Assert.IsType<AudienceMedalAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
             Assert.Equal(nextJob.Id, assignment.JobId);
@@ -315,6 +316,84 @@ public sealed class AudienceMedalCollectionHttpTests
         Assert.Equal(session.Id, Assert.Single((await medals.StatusAsync(default)).Jobs).SessionId);
         await collection.QueueAsync(session.StreamerId, "Guards", default);
         Assert.NotNull(await guards.ReadStreamerStatusAsync(session.StreamerId, default));
+    }
+
+    [MongoHttpFact]
+    public async Task AutomaticSessionRetryAcknowledgesTheSamePendingMedalItemAcrossParallelLeases()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await fixture.InstallAsync();
+        var services = fixture.App.Services;
+        await services.GetServices<IHostedService>().OfType<AudienceMedalCollector>().Single().StopAsync(default);
+        var session = await SeedAudienceAsync(fixture, ["43"], pending: true);
+        var protector = services.GetRequiredService<ISecretProtector>();
+        BilibiliAccount Account(long uid) => new()
+        {
+            Uid = uid,
+            ProtectedCredentials = protector.Protect(JsonSerializer.Serialize(
+                new BilibiliLoginCredentials { Cookie = $"SESSDATA=test;bili_jct=test;DedeUserID={uid}" }))
+        };
+        var worker = new TranscodeWorker
+        {
+            Kind = "Analytics", SecretHash = TranscodeWorkerService.SecretHash("parallel-medals"),
+            Capabilities = new()
+            {
+                AudienceMedalExecutionVersion = AudienceMedalAssignment.EXECUTION_VERSION,
+                ParallelPlatformCollectionVersion = PlatformCollectionAssignment.PARALLEL_EXECUTION_VERSION
+            }
+        };
+        var accounts = fixture.Context.Collection<BilibiliAccount>("bilibili_accounts");
+        var expired = Account(99);
+        var replacement = Account(105);
+        await accounts.InsertOneAsync(expired);
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").InsertOneAsync(worker);
+        var collection = services.GetRequiredService<AudienceMedalCollectionService>();
+        await collection.TickAsync(default);
+        Assert.Equal(expired.Id, Assert.Single((await collection.StatusAsync(default)).Jobs).AccountId);
+        await accounts.UpdateOneAsync(row => row.Id == expired.Id, Builders<BilibiliAccount>.Update.Set(row => row.Status, "Expired"));
+        Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.Equal("Paused", Assert.Single((await collection.StatusAsync(default)).Jobs).State);
+
+        await accounts.InsertOneAsync(replacement);
+        await services.GetRequiredService<ISettingsStore>().UpdateAsync(value =>
+        {
+            value.DataCollection = value.EffectiveDataCollection() with
+            {
+                MedalsEnabled = true, CollectMedalsAfterUpload = true, ParallelCollectionEnabled = true,
+                CollectionAccountIds = [replacement.Id], RateLimitRetryMinutes = 3
+            };
+            return value;
+        });
+        await collection.TickAsync(default);
+        var first = Assert.IsType<AudienceMedalAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.Equal("session-" + session.Id, first.JobId);
+        Assert.True(first.RequiresRequestPermit);
+        var credentials = await collection.ReadCredentialsAsync(worker.Id, worker.SecretHash, first.JobId, first.LeaseToken, default);
+        Assert.Equal("105", credentials.AccountUid);
+        var limited = new AudienceMedalWorkerResult("RateLimited", [], RetryAfterSeconds: 30);
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, first.JobId, first.LeaseToken, limited, default);
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, first.JobId, first.LeaseToken, limited, default);
+        Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        var clock = fixture.Context.Collection<AudienceMedalClock>("audience_medal_clock");
+        var cooling = await clock.Find(row => row.Id == "global").SingleAsync();
+        Assert.Equal(1, cooling.RateLimitedAttempts);
+        Assert.True(cooling.RateLimitedUntilUtc > DateTime.UtcNow.AddMinutes(2));
+        var waiting = Assert.Single((await collection.StatusAsync(default)).Jobs);
+        Assert.Equal(0, waiting.Processed);
+
+        await clock.UpdateOneAsync(row => row.Id == "global", Builders<AudienceMedalClock>.Update
+            .Set(row => row.CooldownUntilUtc, DateTime.UnixEpoch).Set(row => row.RateLimitedUntilUtc, DateTime.UnixEpoch));
+        var retried = Assert.IsType<AudienceMedalAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.Equal(first.JobId, retried.JobId);
+        Assert.Equal(first.Uid, retried.Uid);
+        await collection.ReadCredentialsAsync(worker.Id, worker.SecretHash, retried.JobId, retried.LeaseToken, default);
+        var hidden = new AudienceMedalWorkerResult("Hidden", []);
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, retried.JobId, retried.LeaseToken, hidden, default);
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, retried.JobId, retried.LeaseToken, hidden, default);
+        var completed = Assert.Single((await collection.StatusAsync(default)).Jobs);
+        Assert.Equal("Completed", completed.State);
+        Assert.Equal(1, completed.Processed);
+        Assert.Equal(1, completed.Hidden);
     }
 
     [MongoHttpFact]

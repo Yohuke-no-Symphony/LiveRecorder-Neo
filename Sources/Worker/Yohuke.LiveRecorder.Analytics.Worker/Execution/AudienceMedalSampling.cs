@@ -23,8 +23,12 @@ internal sealed class AudienceMedalSampling(AudienceMedalWorkerTransport transpo
         var credentials = await transport.CredentialsAsync(lease, timeout.Token);
         var started = Stopwatch.GetTimestamp();
         timeout.Token.ThrowIfCancellationRequested();
-        var result = await wall.ReadAsync(lease.Uid, credentials, timeout.Token);
+        var result = await wall.ReadAsync(lease, credentials, timeout.Token);
         await transport.CompleteAsync(lease, result, timeout.Token);
+        if (lease.RequiresRequestPermit)
+        {
+            return TimeSpan.Zero;
+        }
         if (credentials.RequestIntervalSeconds is not > 0 || result.Status is "RateLimited" or "AccountUnavailable")
         {
             return null;

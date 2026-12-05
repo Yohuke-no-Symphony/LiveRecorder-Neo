@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
@@ -197,6 +198,297 @@ public sealed class PlatformCollectionTests
         await collection.TickAsync(default);
         Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
         Assert.Equal(1, await snapshots.CountDocumentsAsync(row => row.StreamerId == target.Id));
+    }
+
+    [MongoHttpFact]
+    public async Task ConcurrentAutomaticClaimsAllowDifferentStreamersAndOneLeasePerWorkerAndUid()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (collection, time, firstWorker, target) = await PrepareAsync(fixture, false);
+        var services = fixture.App.Services;
+        await services.GetServices<IHostedService>().OfType<AudienceGuardCollector>().Single().StopAsync(default);
+        var guards = new AudienceGuardCollectionService(fixture.Context, services.GetRequiredService<ISettingsStore>(),
+            services.GetRequiredService<IAppPaths>(), time);
+        var secondWorker = CollectionWorker();
+        var thirdWorker = CollectionWorker();
+        var oldWorker = CollectionWorker(parallel: false);
+        var other = new Streamer { Uid = 88, RoomId = 101, Enabled = false, IsMonitored = false, DataCollectionEnabled = true };
+        var sameUid = new Streamer { Uid = target.Uid, RoomId = 102, Enabled = false, IsMonitored = false, DataCollectionEnabled = true };
+        await fixture.Context.Collection<Streamer>("streamers").InsertManyAsync([other, sameUid]);
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").InsertManyAsync([secondWorker, thirdWorker, oldWorker]);
+        await UpdatePolicyAsync(fixture, policy => policy with { ParallelCollectionEnabled = true, GuardsEnabled = true, GuardCron = null });
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").UpdateOneAsync(row => row.Id == firstWorker.Id,
+            Builders<TranscodeWorker>.Update.Set(row => row.Capabilities.ParallelPlatformCollectionVersion,
+                PlatformCollectionAssignment.PARALLEL_EXECUTION_VERSION));
+        await collection.TickAsync(default);
+        await guards.TickAsync(default);
+
+        var first = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(firstWorker.Id, firstWorker.SecretHash, default));
+        Assert.Null(await collection.ClaimAsync(firstWorker.Id, firstWorker.SecretHash, default));
+        var concurrent = await Task.WhenAll(collection.ClaimAsync(secondWorker.Id, secondWorker.SecretHash, default),
+            collection.ClaimAsync(thirdWorker.Id, thirdWorker.SecretHash, default));
+        var otherStreamer = Assert.Single(concurrent.OfType<PlatformCollectionAssignment>());
+        Assert.Equal(new[] { "88", "9007199254740993" }, new[] { first.StreamerUid, otherStreamer.StreamerUid }.Order());
+        var (activeWorker, idleWorker) = concurrent[0] is not null ? (secondWorker, thirdWorker) : (thirdWorker, secondWorker);
+        Assert.Null(await guards.ClaimAsync(idleWorker.Id, idleWorker.SecretHash, default));
+        await collection.CompleteAsync(activeWorker.Id, activeWorker.SecretHash, otherStreamer.JobId, otherStreamer.LeaseToken,
+            new("Complete", otherStreamer.Kind, time.GetUtcNow().UtcDateTime, FollowerCount: 0), default);
+        var guard = Assert.IsType<GuardRosterAssignment>(await guards.ClaimAsync(idleWorker.Id, idleWorker.SecretHash, default));
+        Assert.Equal(otherStreamer.StreamerUid, guard.StreamerUid);
+        var manual = new Streamer { Uid = 89, RoomId = 103, Enabled = false, IsMonitored = false, DataCollectionEnabled = true };
+        await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(manual);
+        await collection.QueueAsync(manual.Id, "Followers", default, TaskProvenance.User("operator", "Operator"));
+        Assert.Null(await collection.ClaimAsync(oldWorker.Id, oldWorker.SecretHash, default));
+        await UpdatePolicyAsync(fixture, policy => policy with { ParallelCollectionEnabled = false });
+        Assert.Null(await collection.ClaimAsync(oldWorker.Id, oldWorker.SecretHash, default));
+    }
+
+    [MongoHttpFact]
+    public async Task ManualRefreshAndLegacyWorkerUseAnExclusiveLeaseWhenParallelCollectionIsEnabled()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (collection, time, oldWorker, target) = await PrepareAsync(fixture, false);
+        var worker = CollectionWorker();
+        var other = new Streamer { Uid = 88, RoomId = 101, Enabled = false, IsMonitored = false, DataCollectionEnabled = true };
+        await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(other);
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").InsertOneAsync(worker);
+        await UpdatePolicyAsync(fixture, policy => policy with { ParallelCollectionEnabled = true });
+        await collection.QueueAsync(target.Id, "Followers", default, TaskProvenance.User("operator", "Operator"));
+        time.Advance(TimeSpan.FromSeconds(1));
+        await collection.TickAsync(default);
+
+        var manual = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(oldWorker.Id, oldWorker.SecretHash, default));
+        Assert.Equal("9007199254740993", manual.StreamerUid);
+        Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        await collection.CompleteAsync(oldWorker.Id, oldWorker.SecretHash, manual.JobId, manual.LeaseToken,
+            new("Complete", manual.Kind, time.GetUtcNow().UtcDateTime, FollowerCount: 0), default);
+        time.Advance(TimeSpan.FromSeconds(11));
+        var automatic = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.Equal("88", automatic.StreamerUid);
+    }
+
+    [MongoHttpFact]
+    public async Task ParallelRateLimitWaitsForManualFloorAndRetryAfterWithoutConsumingFailureAttempts()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (collection, time, _, _) = await PrepareAsync(fixture, false);
+        var worker = CollectionWorker();
+        var parallel = CollectionWorker();
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").InsertManyAsync([worker, parallel]);
+        await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(
+            new() { Uid = 88, RoomId = 101, Enabled = false, IsMonitored = false, DataCollectionEnabled = true });
+        await UpdatePolicyAsync(fixture, policy => policy with { ParallelCollectionEnabled = true, RateLimitRetryMinutes = 3 });
+        await collection.TickAsync(default);
+        var claim = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        var inFlight = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(parallel.Id, parallel.SecretHash, default));
+        var initial = claim;
+        var additional = new Streamer { Uid = 89, RoomId = 102, Enabled = false, IsMonitored = false, DataCollectionEnabled = true };
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        var clock = fixture.Context.Collection<AudienceMedalClock>("audience_medal_clock");
+        var limitCount = 0;
+
+        foreach (var (retryAfter, expectedSeconds) in new (int? RetryAfter, int WaitSeconds)[] { (30, 180), (240, 240), (null, 180), (null, 180) })
+        {
+            limitCount++;
+            var limited = new PlatformCollectionResult("RateLimited", claim.Kind, time.GetUtcNow().UtcDateTime,
+                Error: "PlatformCooldown", RetryAfterSeconds: retryAfter);
+            var due = time.GetUtcNow().AddSeconds(expectedSeconds);
+            await collection.CompleteAsync(worker.Id, worker.SecretHash, claim.JobId, claim.LeaseToken, limited, default);
+            if (claim == initial)
+            {
+                await collection.CompleteAsync(parallel.Id, parallel.SecretHash, inFlight.JobId, inFlight.LeaseToken,
+                    new("Complete", inFlight.Kind, time.GetUtcNow().UtcDateTime, FollowerCount: 0), default);
+                await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(additional);
+                await collection.TickAsync(default);
+                Assert.True(await jobs.Find(row => row.StreamerId == additional.Id && row.IsActive).AnyAsync());
+                Assert.Null(await collection.ClaimAsync(parallel.Id, parallel.SecretHash, default));
+                await collection.SetEnabledAsync(additional.Id, false, default);
+            }
+            time.Advance(TimeSpan.FromSeconds(1));
+            await collection.CompleteAsync(worker.Id, worker.SecretHash, claim.JobId, claim.LeaseToken, limited, default);
+            var waiting = await jobs.Find(row => row.Id == initial.JobId).SingleAsync();
+            Assert.True(waiting.IsActive);
+            Assert.Equal(0, waiting.Attempts);
+            Assert.Equal(due.ToUnixTimeMilliseconds(), new DateTimeOffset(waiting.DueAtUtc).ToUnixTimeMilliseconds());
+            Assert.Equal(limitCount, (await clock.Find(row => row.Id == "global").SingleAsync()).RateLimitedAttempts);
+            time.Advance(TimeSpan.FromSeconds(expectedSeconds - 2));
+            Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+            time.Advance(TimeSpan.FromSeconds(1));
+            claim = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+            Assert.Equal(initial.JobId, claim.JobId);
+            Assert.Equal(initial.Page, claim.Page);
+        }
+
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, claim.JobId, claim.LeaseToken,
+            new("Complete", claim.Kind, time.GetUtcNow().UtcDateTime, FollowerCount: 0), default);
+        Assert.Equal("Completed", (await jobs.Find(row => row.Id == initial.JobId).SingleAsync()).State);
+        Assert.Equal(0, (await clock.Find(row => row.Id == "global").SingleAsync()).RateLimitedAttempts);
+    }
+
+    [MongoHttpFact]
+    public async Task AutomaticRateLimitBacksOffToSixtyFourMinutesAndResetsAfterSuccess()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (collection, time, worker, target) = await PrepareAsync(fixture, false);
+        await collection.TickAsync(default);
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        var first = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        var assignment = first;
+        foreach (var minutes in new[] { 1, 2, 4, 8, 16, 32, 64, 64 })
+        {
+            var due = time.GetUtcNow().AddMinutes(minutes).ToUnixTimeMilliseconds();
+            await collection.CompleteAsync(worker.Id, worker.SecretHash, assignment.JobId, assignment.LeaseToken,
+                new("RateLimited", assignment.Kind, time.GetUtcNow().UtcDateTime), default);
+            var pending = await jobs.Find(row => row.Id == first.JobId).SingleAsync();
+            Assert.Equal(due, new DateTimeOffset(pending.DueAtUtc).ToUnixTimeMilliseconds());
+            time.Advance(TimeSpan.FromMinutes(minutes));
+            assignment = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+            Assert.Equal(first.JobId, assignment.JobId);
+        }
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, assignment.JobId, assignment.LeaseToken,
+            new("Complete", assignment.Kind, time.GetUtcNow().UtcDateTime, FollowerCount: 1), default);
+        time.Advance(TimeSpan.FromMinutes(1));
+        await collection.QueueAsync(target.Id, "Followers", default);
+        var next = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.NotEqual(first.JobId, next.JobId);
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, next.JobId, next.LeaseToken,
+            new("RateLimited", next.Kind, time.GetUtcNow().UtcDateTime), default);
+        var retried = await jobs.Find(row => row.Id == next.JobId).SingleAsync();
+        Assert.Equal(time.GetUtcNow().AddMinutes(1).ToUnixTimeMilliseconds(), new DateTimeOffset(retried.DueAtUtc).ToUnixTimeMilliseconds());
+    }
+
+    [MongoHttpFact]
+    public async Task RecoversAPersistedCooldownWhenTheProcessStopsBeforeUpdatingTheLeasedPage()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (collection, time, _, _) = await PrepareAsync(fixture, false);
+        var worker = CollectionWorker();
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").InsertOneAsync(worker);
+        await UpdatePolicyAsync(fixture, policy => policy with { ParallelCollectionEnabled = true });
+        await collection.TickAsync(default);
+        var first = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        var clock = fixture.Context.Collection<AudienceMedalClock>("audience_medal_clock");
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        var pending = new PlatformRequestDeferral(PlatformCollectionCoordinator.PLATFORM, first.JobId, worker.Id,
+            worker.SecretHash, TranscodeWorkerService.SecretHash(first.LeaseToken), time.GetUtcNow().UtcDateTime.AddMinutes(3), true);
+        await clock.UpdateOneAsync(row => row.Id == "global", Builders<AudienceMedalClock>.Update
+            .Set(row => row.CooldownUntilUtc, pending.UntilUtc).Set(row => row.RateLimitedUntilUtc, pending.UntilUtc)
+            .Set(row => row.RateLimitedAttempts, 1).Set(row => row.PendingDeferral, pending));
+        Assert.Equal(1, (await jobs.Find(row => row.Id == first.JobId).SingleAsync()).Attempts);
+
+        Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        var waiting = await jobs.Find(row => row.Id == first.JobId).SingleAsync();
+        Assert.True(waiting.IsActive);
+        Assert.Null(waiting.LeaseTokenHash);
+        Assert.Equal(0, waiting.Attempts);
+        Assert.Equal(new DateTimeOffset(pending.UntilUtc).ToUnixTimeMilliseconds(), new DateTimeOffset(waiting.DueAtUtc).ToUnixTimeMilliseconds());
+        var recovered = await clock.Find(row => row.Id == "global").SingleAsync();
+        Assert.Null(recovered.PendingDeferral);
+        Assert.Empty(recovered.ParallelLeases);
+
+        await clock.UpdateOneAsync(row => row.Id == "global", Builders<AudienceMedalClock>.Update.Set(row => row.PendingDeferral, pending));
+        Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.Equal(0, (await jobs.Find(row => row.Id == first.JobId).SingleAsync()).Attempts);
+        Assert.Equal(1, (await clock.Find(row => row.Id == "global").SingleAsync()).RateLimitedAttempts);
+
+        time.Advance(TimeSpan.FromMinutes(3));
+        var resumed = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        Assert.Equal(first.JobId, resumed.JobId);
+        Assert.Equal(first.Page, resumed.Page);
+        Assert.NotEqual(first.LeaseToken, resumed.LeaseToken);
+    }
+
+    [MongoHttpFact]
+    public async Task CollectionPermitRejectsForeignLeaseAndDefersAnExistingLeaseDuringGlobalCooldown()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        await PrepareAsync(fixture, false);
+        var collection = fixture.App.Services.GetRequiredService<PlatformCollectionService>();
+        var firstSecret = TranscodeWorkerService.NewSecret();
+        var secondSecret = TranscodeWorkerService.NewSecret();
+        var firstWorker = CollectionWorker(secret: firstSecret);
+        var secondWorker = CollectionWorker(secret: secondSecret);
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").InsertManyAsync([firstWorker, secondWorker]);
+        await fixture.Context.Collection<Streamer>("streamers").InsertOneAsync(
+            new() { Uid = 88, RoomId = 101, Enabled = false, IsMonitored = false, DataCollectionEnabled = true });
+        await UpdatePolicyAsync(fixture, policy => policy with { ParallelCollectionEnabled = true, RateLimitRetryMinutes = 3 });
+        await collection.TickAsync(default);
+        var first = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(firstWorker.Id, firstWorker.SecretHash, default));
+        var second = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(secondWorker.Id, secondWorker.SecretHash, default));
+        var browser = fixture.NewBrowser();
+        async Task<HttpResponseMessage> RequestPermitAsync(TranscodeWorker worker, string secret, string token)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/worker/analytics/collection/request-permit");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+            request.Headers.Add("X-Worker-Id", worker.Id);
+            request.Headers.Add("X-Collection-Lease-Token", token);
+            return await browser.Client.SendAsync(request);
+        }
+
+        using var foreign = await RequestPermitAsync(firstWorker, firstSecret, second.LeaseToken);
+        Assert.Equal(HttpStatusCode.Conflict, foreign.StatusCode);
+        using var valid = await RequestPermitAsync(firstWorker, firstSecret, first.LeaseToken);
+        Assert.Equal(HttpStatusCode.NoContent, valid.StatusCode);
+        await collection.CompleteAsync(firstWorker.Id, firstWorker.SecretHash, first.JobId, first.LeaseToken,
+            new("RateLimited", first.Kind, DateTime.UtcNow, Error: "PlatformCooldown"), default);
+        using var delayed = await RequestPermitAsync(secondWorker, secondSecret, second.LeaseToken);
+        Assert.Equal(HttpStatusCode.TooManyRequests, delayed.StatusCode);
+        var delay = Assert.IsType<TimeSpan>(delayed.Headers.RetryAfter?.Delta);
+        Assert.InRange(delay.TotalSeconds, 150, 180);
+
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        var source = await jobs.Find(row => row.Id == first.JobId).SingleAsync();
+        var deferred = await jobs.Find(row => row.Id == second.JobId).SingleAsync();
+        Assert.Equal(source.DueAtUtc, deferred.DueAtUtc);
+        Assert.True(deferred.IsActive);
+        Assert.Null(deferred.LeaseTokenHash);
+        Assert.Equal(0, deferred.Attempts);
+    }
+
+    [MongoHttpFact]
+    public async Task ParallelAuthenticatedClaimsReserveDifferentPoolAccountsAndHonorAnExplicitAccount()
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (collection, time, _, _) = await PrepareAsync(fixture, true);
+        var worker = CollectionWorker(videos: true);
+        var secondWorker = CollectionWorker(videos: true);
+        var thirdWorker = CollectionWorker(videos: true);
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").InsertManyAsync([worker, secondWorker, thirdWorker]);
+        await fixture.Context.Collection<Streamer>("streamers").InsertManyAsync([
+            new() { Uid = 88, RoomId = 101, Enabled = false, IsMonitored = false, DataCollectionEnabled = true },
+            new() { Uid = 89, RoomId = 102, Enabled = false, IsMonitored = false, DataCollectionEnabled = true }
+        ]);
+        var accounts = fixture.Context.Collection<BilibiliAccount>("bilibili_accounts");
+        var existing = await accounts.Find(_ => true).SingleAsync();
+        var additional = new BilibiliAccount
+        {
+            Uid = 105,
+            ProtectedCredentials = fixture.App.Services.GetRequiredService<ISecretProtector>().Protect(JsonSerializer.Serialize(
+                new BilibiliLoginCredentials { Cookie = "SESSDATA=other;bili_jct=other;DedeUserID=105" }))
+        };
+        await accounts.InsertOneAsync(additional);
+        await UpdatePolicyAsync(fixture, policy => policy with
+        {
+            ParallelCollectionEnabled = true, AccountId = null, CollectionAccountIds = [existing.Id, additional.Id]
+        });
+        await collection.TickAsync(default);
+
+        var first = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+        var second = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(secondWorker.Id, secondWorker.SecretHash, default));
+        var firstCredentials = await collection.CredentialsAsync(worker.Id, worker.SecretHash, first.JobId, first.LeaseToken, default);
+        var secondCredentials = await collection.CredentialsAsync(secondWorker.Id, secondWorker.SecretHash, second.JobId, second.LeaseToken, default);
+        Assert.Equal(new[] { "105", "99" }, new[] { firstCredentials.AccountUid, secondCredentials.AccountUid }.Order());
+        Assert.Null(await collection.ClaimAsync(thirdWorker.Id, thirdWorker.SecretHash, default));
+        await UpdatePolicyAsync(fixture, policy => policy with { AccountId = firstCredentials.AccountUid == "99" ? existing.Id : additional.Id });
+
+        var result = new PlatformCollectionResult("Complete", PlatformCollectionAssignment.VIDEO_DIRECTORY, time.GetUtcNow().UtcDateTime,
+            Directory: new(1, second.PageSize, 0, []));
+        await collection.CompleteAsync(secondWorker.Id, secondWorker.SecretHash, second.JobId, second.LeaseToken, result, default);
+        Assert.Null(await collection.ClaimAsync(thirdWorker.Id, thirdWorker.SecretHash, default));
+        await collection.CompleteAsync(worker.Id, worker.SecretHash, first.JobId, first.LeaseToken, result, default);
+        var third = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(thirdWorker.Id, thirdWorker.SecretHash, default));
+        var thirdCredentials = await collection.CredentialsAsync(thirdWorker.Id, thirdWorker.SecretHash, third.JobId, third.LeaseToken, default);
+        Assert.Equal(firstCredentials.AccountUid, thirdCredentials.AccountUid);
     }
 
     [MongoHttpFact]
@@ -778,6 +1070,26 @@ public sealed class PlatformCollectionTests
         await service.TickAsync(default);
         return directory.JobId;
     }
+
+    private static TranscodeWorker CollectionWorker(bool parallel = true, bool videos = false, string? secret = null) => new()
+    {
+        Kind = "Analytics", SecretHash = TranscodeWorkerService.SecretHash(secret ?? TranscodeWorkerService.NewSecret()),
+        Capabilities = new()
+        {
+            PlatformCollectionExecutionVersion = PlatformCollectionAssignment.EXECUTION_VERSION,
+            PlatformFollowerExecutionVersion = videos ? 0 : PlatformCollectionAssignment.EXECUTION_VERSION,
+            PlatformVideoExecutionVersion = videos ? PlatformCollectionAssignment.EXECUTION_VERSION : 0,
+            GuardRosterExecutionVersion = GuardRosterAssignment.EXECUTION_VERSION,
+            ParallelPlatformCollectionVersion = parallel ? PlatformCollectionAssignment.PARALLEL_EXECUTION_VERSION : 0
+        }
+    };
+
+    private static Task UpdatePolicyAsync(HttpServerFixture fixture, Func<PlatformCollectionSettings, PlatformCollectionSettings> update) =>
+        fixture.App.Services.GetRequiredService<ISettingsStore>().UpdateAsync(value =>
+        {
+            value.DataCollection = update(value.EffectiveDataCollection());
+            return value;
+        });
 
     private static async Task<(PlatformCollectionService Service, BandwidthTestTimeProvider Time, TranscodeWorker Worker,
         Streamer Target)> PrepareAsync(HttpServerFixture fixture, bool videos)

@@ -30,6 +30,7 @@ export interface CollectionWorker
     guardRosterExecutionVersion: number
     platformCommentExecutionVersion?: number
     platformCollectionExecutionVersion: number
+    parallelPlatformCollectionVersion?: number
   }
 }
 
@@ -44,6 +45,9 @@ export interface DataCollectionSettings
   workerId: string | null
   accountId: string | null
   requestIntervalSeconds: number
+  parallelCollectionEnabled: boolean
+  collectionAccountIds: string[]
+  rateLimitRetryMinutes: number | null
   medalsEnabled: boolean
   collectMedalsAfterUpload: boolean
   medalRefreshAfterDays: number
@@ -67,21 +71,33 @@ export function defaultDataCollectionSettings(): DataCollectionSettings
 {
   return {
     workerId: null, accountId: null, requestIntervalSeconds: 10,
+    parallelCollectionEnabled: false, collectionAccountIds: [], rateLimitRetryMinutes: null,
     medalsEnabled: true, collectMedalsAfterUpload: true, medalRefreshAfterDays: 7,
     guardsEnabled: true, guardIntervalHours: 24, guardCollectDuringRecording: true, guardRecordingIntervalMinutes: 60,
     followersEnabled: false, followerIntervalHours: 24, videosEnabled: false, videoCommentsEnabled: false, videoIntervalHours: 24, videoLookbackDays: 90,
   }
 }
 
+export type DataCollectionSettingsResponse = Omit<DataCollectionSettings, 'parallelCollectionEnabled' | 'collectionAccountIds' | 'rateLimitRetryMinutes'>
+  & Partial<Pick<DataCollectionSettings, 'parallelCollectionEnabled' | 'collectionAccountIds' | 'rateLimitRetryMinutes'>>
+
+export function normalizeDataCollectionSettings(value: DataCollectionSettingsResponse): DataCollectionSettings
+{
+  return { parallelCollectionEnabled: false, collectionAccountIds: [], rateLimitRetryMinutes: null, ...value }
+}
+
 export function validDataCollectionSettings(value: DataCollectionSettings): boolean
 {
   const integer = (number: number, min: number, max: number) => Number.isInteger(number) && number >= min && number <= max
   return [value.medalsEnabled, value.collectMedalsAfterUpload, value.guardsEnabled, value.guardCollectDuringRecording,
-    value.followersEnabled, value.videosEnabled].every(flag => typeof flag === 'boolean')
+    value.followersEnabled, value.videosEnabled, value.parallelCollectionEnabled].every(flag => typeof flag === 'boolean')
     && (value.videoCommentsEnabled === undefined || typeof value.videoCommentsEnabled === 'boolean')
     && (value.accountId === null || typeof value.accountId === 'string')
     && (value.workerId === null || typeof value.workerId === 'string')
     && Number.isFinite(value.requestIntervalSeconds) && value.requestIntervalSeconds >= .1 && value.requestIntervalSeconds <= 86400
+    && Array.isArray(value.collectionAccountIds) && value.collectionAccountIds.every(id => typeof id === 'string' && id.trim().length > 0)
+    && new Set(value.collectionAccountIds).size === value.collectionAccountIds.length
+    && (value.rateLimitRetryMinutes === null || integer(value.rateLimitRetryMinutes, 1, 1440))
     && integer(value.medalRefreshAfterDays, 1, 365) && integer(value.guardIntervalHours, 1, 720)
     && integer(value.guardRecordingIntervalMinutes, 15, 1440) && integer(value.followerIntervalHours, 1, 720)
     && integer(value.videoIntervalHours, 1, 720)

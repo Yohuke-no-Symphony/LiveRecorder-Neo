@@ -33,6 +33,7 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
     private static readonly FilterDefinitionBuilder<PlatformCollectionJob> JobFilter = Builders<PlatformCollectionJob>.Filter;
     private static readonly UpdateDefinitionBuilder<AudienceMedalClock> ClockUpdate = Builders<AudienceMedalClock>.Update;
     private bool indexed;
+    private readonly PlatformCollectionCoordinator coordinator = new(context, time);
 
     private DateTime Now => time.GetUtcNow().UtcDateTime;
     private IMongoCollection<PlatformCollectionJob> Jobs => context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
@@ -54,12 +55,18 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
         {
             await medals.ValidateAccountAsync(proposed.AccountId, ct);
         }
+        foreach (var accountId in proposed.CollectionAccountIds.Except(current.CollectionAccountIds, StringComparer.Ordinal))
+        {
+            await medals.ValidateAccountAsync(accountId, ct);
+        }
         if (proposed.WorkerId is { } id && (id != current.WorkerId || proposed.MedalsEnabled != current.MedalsEnabled ||
             proposed.GuardsEnabled != current.GuardsEnabled || proposed.FollowersEnabled != current.FollowersEnabled ||
-            proposed.VideosEnabled != current.VideosEnabled || proposed.VideoCommentsEnabled != current.VideoCommentsEnabled))
+            proposed.VideosEnabled != current.VideosEnabled || proposed.VideoCommentsEnabled != current.VideoCommentsEnabled ||
+            proposed.ParallelCollectionEnabled != current.ParallelCollectionEnabled))
         {
             var worker = await Workers.Find(row => row.Id == id && row.Kind == "Analytics" && row.Enabled).FirstOrDefaultAsync(ct);
             if (worker is null ||
+                proposed.ParallelCollectionEnabled && worker.Capabilities.ParallelPlatformCollectionVersion < PlatformCollectionAssignment.PARALLEL_EXECUTION_VERSION ||
                 proposed.MedalsEnabled && worker.Capabilities.AudienceMedalExecutionVersion < AudienceMedalAssignment.MIN_EXECUTION_VERSION ||
                 proposed.GuardsEnabled && worker.Capabilities.GuardRosterExecutionVersion < GuardRosterAssignment.EXECUTION_VERSION ||
                 proposed.FollowersEnabled && !Supports(worker, FOLLOWERS) ||

@@ -19,5 +19,6 @@ public sealed record WorkerCapabilities
     public int PlatformFollowerExecutionVersion { get; set; }
     public int PlatformVideoExecutionVersion { get; set; }
     public int PlatformCommentExecutionVersion { get; set; }
+    public int ParallelPlatformCollectionVersion { get; set; }
     public List<EncoderCapability> Encoders { get; set; } = [];
 }

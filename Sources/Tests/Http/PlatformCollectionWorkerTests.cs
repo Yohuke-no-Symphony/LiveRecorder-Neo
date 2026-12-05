@@ -185,6 +185,96 @@ public sealed class PlatformCollectionWorkerTests
         Assert.Equal(1, calls);
     }
 
+    [Fact]
+    public async Task PreservesRetryAfterOnAPlatformRateLimitInsideAnHttpSuccess()
+    {
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (_, _) =>
+        {
+            var response = Json("""{"code":-429,"message":"limited"}""");
+            response.Headers.RetryAfter = new(TimeSpan.FromSeconds(120));
+            return Task.FromResult(response);
+        }));
+
+        var result = await reader.ReadAsync(Lease(PlatformCollectionAssignment.FOLLOWERS), null, default);
+        Assert.Equal("RateLimited", result.Status);
+        Assert.Equal(120, result.RetryAfterSeconds);
+    }
+
+    [Fact]
+    public async Task ParallelSamplersShareTheRequestIntervalAfterAnHttpFailure()
+    {
+        var options = new WorkerConnectionOptions { ApiBaseUrl = "https://coordinator.example", WorkerId = "worker", Secret = "secret" };
+        var tokens = new List<string>();
+        using var permits = new PlatformCollectionPermitTransport(options, new AiWorkerTestHttpHandler(respond: (request, _) =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/api/worker/analytics/collection/request-permit", request.RequestUri!.AbsolutePath);
+            Assert.Equal("Bearer secret", request.Headers.Authorization!.ToString());
+            Assert.Equal("worker", Assert.Single(request.Headers.GetValues("X-Worker-Id")));
+            tokens.Add(Assert.Single(request.Headers.GetValues("X-Collection-Lease-Token")));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+        }));
+        var gate = new PlatformCollectionRequestGate(permits, TimeProvider.System);
+        var firstRequestAt = 0L;
+        using var platform = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (_, _) =>
+        {
+            firstRequestAt = Stopwatch.GetTimestamp();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        }), gate);
+        using var guards = new GuardRosterReader(new AiWorkerTestHttpHandler(respond: (request, _) =>
+        {
+            Assert.True(Stopwatch.GetElapsedTime(firstRequestAt) >= TimeSpan.FromMilliseconds(90));
+            Assert.False(request.Headers.Contains("X-Collection-Lease-Token"));
+            Assert.Null(request.Headers.Authorization);
+            return Task.FromResult(Json("""{"code":0,"data":{"info":{"num":0,"page":0,"now":1},"top3":[],"list":[]}}"""));
+        }), gate);
+
+        var first = Lease(PlatformCollectionAssignment.FOLLOWERS) with { RequiresRequestPermit = true };
+        var second = new GuardRosterAssignment("snapshot", 100, "7", 1, "guard-token", DateTime.UtcNow.AddMinutes(2), 0.1,
+            RequiresRequestPermit: true);
+        Assert.Equal("Failed", (await platform.ReadAsync(first, null, default)).Status);
+        Assert.Equal("Complete", (await guards.ReadAsync(second, default)).Status);
+        Assert.Equal(["token", "guard-token"], tokens);
+    }
+
+    [Fact]
+    public async Task ParallelDirectoryStopsWithoutCompletingWhenCooldownStartsBetweenSigningAndFetching()
+    {
+        var options = new WorkerConnectionOptions { ApiBaseUrl = "https://coordinator.example", WorkerId = "worker", Secret = "secret" };
+        var lease = Lease(PlatformCollectionAssignment.VIDEO_DIRECTORY) with { RequiresRequestPermit = true };
+        var permitRequests = 0;
+        var platformRequests = 0;
+        var completions = 0;
+        using var permits = new PlatformCollectionPermitTransport(options, new AiWorkerTestHttpHandler(respond: (_, _) =>
+            Task.FromResult(new HttpResponseMessage(++permitRequests == 1 ? HttpStatusCode.NoContent : HttpStatusCode.TooManyRequests))));
+        using var transport = new PlatformCollectionTransport(options, new AiWorkerTestHttpHandler(respond: (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/claim", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = JsonContent.Create(lease, options: WorkerProtocol.JsonOptions) });
+            }
+            if (request.RequestUri.AbsolutePath.EndsWith("/credentials", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = JsonContent.Create(new AudienceMedalCredentials("123", "cookie"), options: WorkerProtocol.JsonOptions) });
+            }
+            completions++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+        }));
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (request, _) =>
+        {
+            platformRequests++;
+            Assert.EndsWith("/nav", request.RequestUri!.AbsolutePath, StringComparison.Ordinal);
+            return Task.FromResult(Json(NAV));
+        }), new(permits, TimeProvider.System));
+
+        await Assert.ThrowsAsync<PlatformCollectionPermitException>(() => new PlatformCollectionSampling(transport, reader).RunOnceAsync(default));
+        Assert.Equal(2, permitRequests);
+        Assert.Equal(1, platformRequests);
+        Assert.Equal(0, completions);
+    }
+
     [Theory]
     [InlineData("""{"code":-400,"message":"private-platform-detail"}""", "-400", "ApiError")]
     [InlineData("""{"code":0,"data":null,"message":"private-platform-detail"}""", "0", "InvalidResponse", "data")]

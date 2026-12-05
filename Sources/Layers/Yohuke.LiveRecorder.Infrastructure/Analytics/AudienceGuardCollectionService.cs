@@ -19,6 +19,7 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
 {
     private const int MAX_ATTEMPTS = 3;
     private bool indexed;
+    private readonly PlatformCollectionCoordinator coordinator = new(context, time);
     private DateTime Now => time.GetUtcNow().UtcDateTime;
     private IMongoCollection<AudienceGuardSnapshot> Snapshots => context.Collection<AudienceGuardSnapshot>(AudienceGuardSnapshot.COLLECTION);
     private IMongoCollection<AudienceGuardMember> Members => context.Collection<AudienceGuardMember>(AudienceGuardMember.COLLECTION);
@@ -95,7 +96,7 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
     public async Task<GuardRosterAssignment?> ClaimAsync(string workerId, string credentialHash, CancellationToken ct)
     {
         await using var identity = await WorkerIdentityLock.AcquireAsync(paths, workerId, ct);
-        await RequireWorkerAsync(workerId, credentialHash, ct);
+        var worker = await RequireWorkerAsync(workerId, credentialHash, ct);
         await using var guard = await CommandLockAsync(ct);
         await EnsureIndexesAsync(ct);
         var policy = (await settings.GetAsync(ct)).EffectiveDataCollection();
@@ -103,13 +104,15 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
         {
             return null;
         }
-        var clock = await Clock.Find(row => row.Id == "global").FirstOrDefaultAsync(ct);
-        if (clock?.LeaseUntilUtc > Now || clock?.GuardLeaseUntilUtc > Now || clock?.CooldownUntilUtc > Now ||
-            clock?.LastRequestAtUtc?.AddSeconds(policy.RequestIntervalSeconds) > Now)
+        var clock = await coordinator.ReadAsync(ct);
+        if (coordinator.IsBlocked(clock, workerId))
         {
             return null;
         }
-        var pending = await Snapshots.Find(row => row.IsActive).SortBy(row => row.CreatedAtUtc).Limit(64).ToListAsync(ct);
+        var occupied = clock.ParallelLeases.Where(lease => lease.UntilUtc > Now).Select(lease => lease.StreamerUid).ToArray();
+        var pending = await Snapshots.Find(row => row.IsActive && (!occupied.Contains(row.StreamerUid) ||
+                row.Provenance == null || row.Provenance.Origin != "Automatic"))
+            .SortBy(row => row.CreatedAtUtc).Limit(64).ToListAsync(ct);
         foreach (var snapshot in pending)
         {
             var work = await Work.Find(row => row.Id == snapshot.Id).FirstOrDefaultAsync(ct);
@@ -134,25 +137,36 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
                 await FailAsync(snapshot, "RequestFailed", ct);
                 continue;
             }
+            var parallel = policy.ParallelCollectionEnabled && snapshot.Provenance?.Origin == "Automatic";
+            if (parallel && worker.Capabilities.ParallelPlatformCollectionVersion < PlatformCollectionAssignment.PARALLEL_EXECUTION_VERSION ||
+                !await coordinator.CanIssueAsync(clock, policy, parallel, workerId, snapshot.StreamerUid, ct))
+            {
+                continue;
+            }
             var token = TranscodeWorkerService.NewSecret();
             var hash = TranscodeWorkerService.SecretHash(token);
-            var until = Now.AddMinutes(2);
+            var now = Now;
+            var until = now.AddMinutes(2);
+            if (parallel)
+            {
+                await coordinator.ReserveAsync(clock, new(PlatformCollectionCoordinator.GUARDS, snapshot.Id, workerId,
+                    credentialHash, hash, snapshot.StreamerUid, now, until), ct);
+            }
             await Work.UpdateOneAsync(row => row.Id == snapshot.Id,
                 UpdateWork.Set(row => row.WorkerId, workerId).Set(row => row.CredentialHash, credentialHash)
                     .Set(row => row.LeaseTokenHash, hash).Set(row => row.LeaseUntilUtc, until).Inc(row => row.Attempts, 1), cancellationToken: ct);
             var update = UpdateSnapshot.Set(row => row.State, "Running").Set(row => row.CollectionWaitReason, null);
-            if (work.NextPage == 1 && work.Attempts == 0)
+            if (work.NextPage == 1 && snapshot.State == "Queued")
             {
-                update = update.Set(row => row.ObservedAtUtc, Now);
-                if (snapshot.State == "Queued")
-                {
-                    update = update.Set(row => row.CollectionStartedAtUtc, Now);
-                }
+                update = update.Set(row => row.ObservedAtUtc, now).Set(row => row.CollectionStartedAtUtc, now);
             }
             await Snapshots.UpdateOneAsync(row => row.Id == snapshot.Id && row.IsActive, update, cancellationToken: ct);
-            await SetClockAsync(UpdateClock.Set(row => row.GuardLeaseUntilUtc, until).Set(row => row.GuardLeaseTokenHash, hash)
-                .Set(row => row.LastRequestAtUtc, Now).Max(row => row.CooldownUntilUtc, Now.AddSeconds(policy.RequestIntervalSeconds)), ct);
-            return new(snapshot.Id, snapshot.RoomId, snapshot.StreamerUid, work.NextPage, token, until, policy.RequestIntervalSeconds);
+            if (!parallel)
+            {
+                await SetClockAsync(UpdateClock.Set(row => row.GuardLeaseUntilUtc, until).Set(row => row.GuardLeaseTokenHash, hash)
+                    .Set(row => row.LastRequestAtUtc, now).Max(row => row.CooldownUntilUtc, now.AddSeconds(policy.RequestIntervalSeconds)), ct);
+            }
+            return new(snapshot.Id, snapshot.RoomId, snapshot.StreamerUid, work.NextPage, token, until, policy.RequestIntervalSeconds, parallel);
         }
         return null;
     }
@@ -165,11 +179,13 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
         await using var identity = await WorkerIdentityLock.AcquireAsync(paths, workerId, ct);
         await RequireWorkerAsync(workerId, credentialHash, ct);
         await using var guard = await CommandLockAsync(ct);
+        var clock = await coordinator.ReadAsync(ct);
         var work = await Work.Find(row => row.Id == snapshotId).FirstOrDefaultAsync(ct);
         var hash = token.Length is > 0 and <= 256 ? TranscodeWorkerService.SecretHash(token) : "";
         if (work?.CompletedTokenHash == hash && hash.Length > 0 && work.CompletedWorkerId == workerId &&
             work.CompletedCredentialHash == credentialHash)
         {
+            await ReleaseClockAsync(hash, null, ct);
             return;
         }
         var snapshot = await Snapshots.Find(row => row.Id == snapshotId && row.IsActive).FirstOrDefaultAsync(ct);
@@ -180,20 +196,20 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
         }
         var policy = (await settings.GetAsync(ct)).EffectiveDataCollection();
         var cooldown = Now.AddSeconds(policy.RequestIntervalSeconds);
-        if (page.Status == "RateLimited")
-        {
-            var clock = await Clock.Find(row => row.Id == "global").FirstOrDefaultAsync(ct);
-            var attempts = Math.Min(7, (clock?.RateLimitedAttempts ?? 0) + 1);
-            cooldown = Now.AddSeconds(Math.Max(policy.RequestIntervalSeconds, page.RetryAfterSeconds ?? 60 * (1 << (attempts - 1))));
-            await SetClockAsync(UpdateClock.Set(row => row.RateLimitedAttempts, attempts)
-                .Max(row => row.RateLimitedUntilUtc, cooldown), ct);
-        }
-        if (!policy.GuardsEnabled || !await Streamers.Find(row => row.Id == snapshot.StreamerId &&
-            row.DataCollectionEnabled == true).AnyAsync(ct))
+        var parallel = PlatformCollectionCoordinator.FindLease(clock, hash);
+        var enabled = policy.GuardsEnabled && await Streamers.Find(row => row.Id == snapshot.StreamerId &&
+            row.DataCollectionEnabled == true).AnyAsync(ct);
+        if (!enabled)
         {
             await FailAsync(snapshot, "SourceUnavailable", ct);
         }
-        else if (page.Status != "Complete")
+        if (page.Status == "RateLimited")
+        {
+            await coordinator.RateLimitedAsync(new(PlatformCollectionCoordinator.GUARDS, snapshotId, workerId,
+                credentialHash, hash, Now, parallel is not null), policy, page.RetryAfterSeconds, ct);
+            return;
+        }
+        if (enabled && page.Status != "Complete")
         {
             if (work.Attempts >= MAX_ATTEMPTS || page.Error == "InvalidResponse")
             {
@@ -202,23 +218,32 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
             else
             {
                 await Work.UpdateOneAsync(row => row.Id == snapshotId,
-                    UpdateWork.Set(row => row.NextAttemptAtUtc, page.Status == "RateLimited" ? cooldown : Now.AddSeconds(30 * work.Attempts)),
+                    UpdateWork.Set(row => row.NextAttemptAtUtc, Now.AddSeconds(30 * work.Attempts)),
                     cancellationToken: ct);
                 await Snapshots.UpdateOneAsync(row => row.Id == snapshotId && row.IsActive,
-                    UpdateSnapshot.Set(row => row.CollectionWaitReason, page.Status == "RateLimited" ? null : page.Error ?? page.Status), cancellationToken: ct);
+                    UpdateSnapshot.Set(row => row.CollectionWaitReason, page.Error ?? page.Status), cancellationToken: ct);
             }
         }
-        else
+        else if (enabled)
         {
             await AcceptPageAsync(snapshot, work, page, ct);
-            await SetClockAsync(UpdateClock.Set(row => row.RateLimitedAttempts, 0), ct);
+            await coordinator.ResetAfterSuccessAsync(parallel?.IssuedAtUtc ?? clock.LastRequestAtUtc ?? Now, ct);
         }
         await Work.UpdateOneAsync(row => row.Id == snapshotId, UpdateWork.Set(row => row.LeaseUntilUtc, null)
             .Set(row => row.LeaseTokenHash, null).Set(row => row.CompletedTokenHash, hash)
             .Set(row => row.CompletedWorkerId, workerId).Set(row => row.CompletedCredentialHash, credentialHash), cancellationToken: ct);
-        await Clock.UpdateOneAsync(row => row.Id == "global" && row.GuardLeaseTokenHash == hash,
-            UpdateClock.Set(row => row.GuardLeaseUntilUtc, null).Set(row => row.GuardLeaseTokenHash, null)
-                .Max(row => row.CooldownUntilUtc, cooldown), cancellationToken: ct);
+        await ReleaseClockAsync(hash, cooldown, ct);
+    }
+
+    private async Task ReleaseClockAsync(string hash, DateTime? cooldown, CancellationToken ct)
+    {
+        var release = UpdateClock.Set(row => row.GuardLeaseUntilUtc, null).Set(row => row.GuardLeaseTokenHash, null);
+        if (cooldown is { } until)
+        {
+            release = release.Max(row => row.CooldownUntilUtc, until);
+        }
+        await Clock.UpdateOneAsync(row => row.Id == "global" && row.GuardLeaseTokenHash == hash, release, cancellationToken: ct);
+        await coordinator.ReleaseParallelAsync(hash, ct);
     }
 
     private async Task ScheduleAsync(Streamer target, PlatformCollectionSettings policy, TimeZoneInfo zone, CancellationToken ct)
@@ -409,7 +434,7 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
         indexed = true;
     }
 
-    private async Task RequireWorkerAsync(string id, string credentialHash, CancellationToken ct)
+    private async Task<TranscodeWorker> RequireWorkerAsync(string id, string credentialHash, CancellationToken ct)
     {
         var worker = await context.Collection<TranscodeWorker>("transcodeWorkers")
             .Find(row => row.Id == id && row.Enabled && row.Kind == "Analytics").FirstOrDefaultAsync(ct);
@@ -418,6 +443,7 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
             throw new InfrastructureException(MessageCode.REQUEST_UNAUTHORIZED, 401);
         }
         TranscodeWorkerService.RequireCredential(worker, credentialHash);
+        return worker;
     }
 
     private Task<FileStream> CommandLockAsync(CancellationToken ct) => PlatformArchiveCleanupService.AcquireCommandLockAsync(context, paths, ct);
@@ -429,7 +455,7 @@ public sealed class AudienceGuardCollectionService(IMongoContext context, ISetti
     {
         if (page is null || page.Page is < 1 or > GuardRosterAssignment.MAX_PAGES || page.Members is null ||
             page.Members.Length > GuardRosterPage.MAX_MEMBERS || page.Status is not ("Complete" or "Failed" or "RateLimited") ||
-            page.RetryAfterSeconds is < 0 or > 86400 || page.Error is not (null or "HttpError" or "InvalidResponse" or "RequestFailed") ||
+            page.RetryAfterSeconds is < 0 || page.Error is not (null or "HttpError" or "InvalidResponse" or "RequestFailed") ||
             page.Status == "Complete" && (page.TotalPages is null or < 1 or > GuardRosterAssignment.MAX_PAGES ||
                 page.TotalCount is null or < 0 or > GuardRosterAssignment.MAX_PAGES * GuardRosterAssignment.PAGE_SIZE + 3 || page.Page > page.TotalPages) ||
             page.Status != "Complete" && page.Members.Length != 0 ||

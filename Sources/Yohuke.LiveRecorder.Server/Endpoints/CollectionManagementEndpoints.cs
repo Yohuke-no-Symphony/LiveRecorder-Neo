@@ -71,7 +71,8 @@ public static class CollectionManagementEndpoints
                 Capabilities = new
                 {
                     worker.Capabilities.AudienceMedalExecutionVersion, worker.Capabilities.GuardRosterExecutionVersion,
-                    worker.Capabilities.PlatformCollectionExecutionVersion, worker.Capabilities.PlatformCommentExecutionVersion
+                    worker.Capabilities.PlatformCollectionExecutionVersion, worker.Capabilities.PlatformCommentExecutionVersion,
+                    worker.Capabilities.ParallelPlatformCollectionVersion
                 }
             }));
         });

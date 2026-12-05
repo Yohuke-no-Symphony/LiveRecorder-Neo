@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Analytics.Contracts;
@@ -23,9 +24,8 @@ public sealed partial class PlatformCollectionService
         }
         await EnsureIndexesAsync(ct);
         var now = Now;
-        var clock = await Clock.Find(row => row.Id == "global").FirstOrDefaultAsync(ct);
-        if (clock?.LeaseUntilUtc > now || clock?.GuardLeaseUntilUtc > now || clock?.CooldownUntilUtc > now ||
-            clock?.LastRequestAtUtc?.AddSeconds(policy.RequestIntervalSeconds) > now)
+        var clock = await coordinator.ReadAsync(ct);
+        if (coordinator.IsBlocked(clock, workerId))
         {
             return null;
         }
@@ -48,11 +48,15 @@ public sealed partial class PlatformCollectionService
         {
             return null;
         }
-        var pending = await Jobs.Find(row => row.IsActive && kinds.Contains(row.Kind) && row.DueAtUtc <= now &&
-                (row.LeaseUntilUtc == null || row.LeaseUntilUtc <= now))
-            .SortBy(row => row.DueAtUtc).ThenBy(row => row.CreatedAtUtc).Limit(32).ToListAsync(ct);
-        foreach (var job in pending)
+        var occupied = clock.ParallelLeases.Where(lease => lease.UntilUtc > now).Select(lease => lease.StreamerUid).ToArray();
+        await foreach (var job in PendingJobsAsync(kinds, now, occupied, policy.ParallelCollectionEnabled, ct))
         {
+            var parallel = policy.ParallelCollectionEnabled && await IsAutomaticAsync(job, ct);
+            if (parallel && (occupied.Contains(job.StreamerUid) ||
+                worker.Capabilities.ParallelPlatformCollectionVersion < PlatformCollectionAssignment.PARALLEL_EXECUTION_VERSION))
+            {
+                continue;
+            }
             if (!await SourceEnabledAsync(job, ct))
             {
                 await FinishAsync(job, "Cancelled", "SourceUnavailable", ct);
@@ -63,10 +67,23 @@ public sealed partial class PlatformCollectionService
                 await FinishAsync(job, "Failed", "RequestFailed", ct);
                 continue;
             }
-            if (RequiresPlatformAccount(job.Kind) && await SelectValidAccountAsync(policy, ct) is null)
+            string? accountId = null;
+            if (RequiresPlatformAccount(job.Kind))
             {
-                await UpdateJobAsync(job, JobUpdate.Set(row => row.State, "WaitingForAccount")
-                    .Set(row => row.Error, "AccountUnavailable").Set(row => row.DueAtUtc, now.AddMinutes(1)), ct);
+                var account = await coordinator.SelectAccountAsync(bilibili, policy, clock, job.PaginationAccountId, parallel, ct);
+                accountId = account.Id;
+                if (accountId is null)
+                {
+                    if (!account.Busy)
+                    {
+                        await UpdateJobAsync(job, JobUpdate.Set(row => row.State, "WaitingForAccount")
+                            .Set(row => row.Error, "AccountUnavailable").Set(row => row.DueAtUtc, now.AddMinutes(1)), ct);
+                    }
+                    continue;
+                }
+            }
+            if (!await coordinator.CanIssueAsync(clock, policy, parallel, workerId, job.StreamerUid, ct))
+            {
                 continue;
             }
             var token = TranscodeWorkerService.NewSecret();
@@ -76,12 +93,24 @@ public sealed partial class PlatformCollectionService
             {
                 until = until.AddSeconds(policy.RequestIntervalSeconds);
             }
-            await SetClockAsync(ClockUpdate.Set(row => row.GuardLeaseUntilUtc, until).Set(row => row.GuardLeaseTokenHash, hash)
-                .Set(row => row.LastRequestAtUtc, now).Max(row => row.CooldownUntilUtc, now.AddSeconds(policy.RequestIntervalSeconds)), ct);
+            if (parallel)
+            {
+                await coordinator.ReserveAsync(clock, new(PlatformCollectionCoordinator.PLATFORM, job.Id, workerId, credentialHash,
+                    hash, job.StreamerUid, now, until, accountId), ct);
+            }
+            else
+            {
+                await SetClockAsync(ClockUpdate.Set(row => row.GuardLeaseUntilUtc, until).Set(row => row.GuardLeaseTokenHash, hash)
+                    .Set(row => row.LastRequestAtUtc, now).Max(row => row.CooldownUntilUtc, now.AddSeconds(policy.RequestIntervalSeconds)), ct);
+            }
             var claim = JobUpdate.Set(row => row.State, "Running").Set(row => row.WorkerId, workerId)
                 .Set(row => row.WorkerCredentialHash, credentialHash).Set(row => row.LeaseTokenHash, hash)
                 .Set(row => row.LeaseUntilUtc, until).Set(row => row.RequestStartedAtUtc, now)
-                .Set(row => row.AccountId, null).Set(row => row.AccountVersion, null).Inc(row => row.Attempts, 1);
+                .Set(row => row.AccountId, accountId).Set(row => row.AccountVersion, null).Inc(row => row.Attempts, 1);
+            if (parallel && RequiresPlatformAccount(job.Kind))
+            {
+                claim = claim.Set(row => row.PaginationAccountId, accountId);
+            }
             if (job.CollectionStartedAtUtc is null && job.RequestStartedAtUtc is null)
             {
                 claim = claim.Set(row => row.CollectionStartedAtUtc, now);
@@ -99,9 +128,31 @@ public sealed partial class PlatformCollectionService
                     VIDEO_COMMENTS => PlatformCollectionAssignment.COMMENT_ROOT_PAGE_SIZE,
                     VIDEO_REPLIES => PlatformCollectionAssignment.COMMENT_PAGE_SIZE,
                     _ => PAGE_SIZE
-                }, job.Bvid, job.Aid, job.RootRpid, job.DirectoryJobId, job.CommentCursor, AcceptsPageProgress: true);
+                }, job.Bvid, job.Aid, job.RootRpid, job.DirectoryJobId, job.CommentCursor, AcceptsPageProgress: true,
+                RequiresRequestPermit: parallel);
         }
         return null;
+    }
+
+    private async IAsyncEnumerable<PlatformCollectionJob> PendingJobsAsync(List<string> kinds, DateTime now,
+        string[] occupied, bool parallelEnabled, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var eligible = JobFilter.Where(row => row.IsActive && kinds.Contains(row.Kind) && row.DueAtUtc <= now &&
+            (row.LeaseUntilUtc == null || row.LeaseUntilUtc <= now));
+        if (occupied.Length > 0)
+        {
+            eligible &= JobFilter.Nin(row => row.StreamerUid, occupied) | JobFilter.Ne(row => row.Provenance!.Origin, "Automatic");
+        }
+        using var pending = await Jobs.Find(eligible, new FindOptions { BatchSize = 32 })
+            .SortBy(row => row.DueAtUtc).ThenBy(row => row.CreatedAtUtc).ThenBy(row => row.Id)
+            .Limit(parallelEnabled ? null : 32).ToCursorAsync(ct);
+        while (await pending.MoveNextAsync(ct))
+        {
+            foreach (var job in pending.Current)
+            {
+                yield return job;
+            }
+        }
     }
 
     /// <summary>仅向持有目录或评论租约的节点提供已选平台账号的凭据。</summary>
@@ -111,6 +162,7 @@ public sealed partial class PlatformCollectionService
         await using var identity = await WorkerIdentityLock.AcquireAsync(paths, workerId, ct);
         var worker = await RequireWorkerAsync(workerId, credentialHash, ct);
         await using var guard = await CommandLockAsync(ct);
+        var clock = await coordinator.ReadAsync(ct);
         var job = await Jobs.Find(row => row.Id == jobId).FirstOrDefaultAsync(ct);
         var hash = LeaseHash(token);
         if (!HasLease(job, workerId, credentialHash, hash) || !job!.IsActive || !Supports(worker, job.Kind) ||
@@ -123,7 +175,12 @@ public sealed partial class PlatformCollectionService
         {
             throw Invalid(409);
         }
-        var account = job.AccountId ?? await SelectValidAccountAsync(policy, ct);
+        if (PlatformCollectionCoordinator.FindLease(clock, hash) is { } parallel &&
+            await coordinator.DeferDuringCooldownAsync(clock, parallel, ct) is not null)
+        {
+            throw Invalid(409);
+        }
+        var account = job.AccountId ?? (await coordinator.SelectAccountAsync(bilibili, policy, clock, job.PaginationAccountId, false, ct)).Id;
         var credentials = account is null ? null : await bilibili.ReadMedalCredentialsAsync(account, ct);
         if (credentials is null || job.AccountVersion is { } version && credentials.Value.Version != version)
         {
@@ -146,6 +203,7 @@ public sealed partial class PlatformCollectionService
         await using var identity = await WorkerIdentityLock.AcquireAsync(paths, workerId, ct);
         var worker = await RequireWorkerAsync(workerId, credentialHash, ct);
         await using var guard = await CommandLockAsync(ct);
+        var clock = await coordinator.ReadAsync(ct);
         var job = await Jobs.Find(row => row.Id == jobId).FirstOrDefaultAsync(ct);
         var hash = LeaseHash(token);
         if (job?.CompletedTokenHash == hash && job.WorkerId == workerId && job.WorkerCredentialHash == credentialHash)
@@ -176,17 +234,20 @@ public sealed partial class PlatformCollectionService
             result.ObservedAtUtc >= (job.RequestStartedAtUtc ?? now).AddMinutes(-2) &&
             result.ObservedAtUtc <= now ? result.ObservedAtUtc : now;
         var cooldown = now.AddSeconds(policy.RequestIntervalSeconds);
+        if (result.Status == "RateLimited")
+        {
+            if (job.IsActive && (!KindEnabled(policy, job.Kind) || !await SourceEnabledAsync(job, ct)))
+            {
+                await FinishAsync(job, "Cancelled", "SourceUnavailable", ct);
+            }
+            await coordinator.RateLimitedAsync(new(PlatformCollectionCoordinator.PLATFORM, job.Id, workerId, credentialHash,
+                hash, now, PlatformCollectionCoordinator.FindLease(clock, hash) is not null), policy, result.RetryAfterSeconds, ct);
+            return;
+        }
         if (!job.IsActive)
         {
             await AcknowledgeAsync(job, hash, cooldown, ct);
             return;
-        }
-        if (result.Status == "RateLimited")
-        {
-            var clock = await Clock.Find(row => row.Id == "global").FirstOrDefaultAsync(ct);
-            var attempts = Math.Min(7, (clock?.RateLimitedAttempts ?? 0) + 1);
-            cooldown = now.AddSeconds(Math.Max(policy.RequestIntervalSeconds, result.RetryAfterSeconds ?? 60 * (1 << (attempts - 1))));
-            await SetClockAsync(ClockUpdate.Set(row => row.RateLimitedAttempts, attempts).Max(row => row.RateLimitedUntilUtc, cooldown), ct);
         }
         if (!KindEnabled(policy, job.Kind) || !await SourceEnabledAsync(job, ct))
         {
@@ -195,7 +256,7 @@ public sealed partial class PlatformCollectionService
         else if (result.Status is "Complete" or "Running")
         {
             await AcceptAsync(job, result, observedAt, ct);
-            await SetClockAsync(ClockUpdate.Set(row => row.RateLimitedAttempts, 0), ct);
+            await coordinator.ResetAfterSuccessAsync(job.RequestStartedAtUtc ?? now, ct);
         }
         else if (result.Status == "Unavailable" && job.Kind != VIDEO_DIRECTORY &&
             result.Error is not ("AuthenticationRequired" or "AccountUnavailable"))
@@ -213,9 +274,9 @@ public sealed partial class PlatformCollectionService
         }
         else if (result.Status != "Unavailable" && result.Error != "InvalidResponse" && job.Attempts < MAX_ATTEMPTS)
         {
-            await UpdateJobAsync(job, JobUpdate.Set(row => row.State, result.Status == "RateLimited" ? "Running" : "Queued")
+            await UpdateJobAsync(job, JobUpdate.Set(row => row.State, "Queued")
                 .Set(row => row.Error, result.Error ?? result.Status)
-                .Set(row => row.DueAtUtc, result.Status == "RateLimited" ? cooldown : now.AddSeconds(30 * job.Attempts)), ct);
+                .Set(row => row.DueAtUtc, now.AddSeconds(30 * job.Attempts)), ct);
         }
         else
         {
@@ -237,10 +298,14 @@ public sealed partial class PlatformCollectionService
 
     private static string LeaseHash(string token) => token.Length is > 0 and <= 256 ? TranscodeWorkerService.SecretHash(token) : throw Invalid();
 
-    private async Task<string?> SelectValidAccountAsync(PlatformCollectionSettings policy, CancellationToken ct)
+    private async Task<bool> IsAutomaticAsync(PlatformCollectionJob job, CancellationToken ct)
     {
-        var account = await bilibili.SelectMedalAccountAsync(policy.AccountId, ct);
-        return account is not null && await bilibili.IsMedalAccountValidAsync(account, ct) ? account : null;
+        if (job.Provenance is not null)
+        {
+            return job.Provenance.Origin == "Automatic";
+        }
+        return job.DirectoryJobId is { } directory &&
+            await Jobs.Find(row => row.Id == directory && row.Provenance!.Origin == "Automatic").AnyAsync(ct);
     }
 
     private async Task<TranscodeWorker> RequireWorkerAsync(string id, string credentialHash, CancellationToken ct)
@@ -269,10 +334,27 @@ public sealed partial class PlatformCollectionService
     private Task SetClockAsync(UpdateDefinition<AudienceMedalClock> update, CancellationToken ct) =>
         Clock.UpdateOneAsync(row => row.Id == "global", update, new UpdateOptions { IsUpsert = true }, ct);
 
-    private Task ReleaseClockAsync(string hash, DateTime cooldown, CancellationToken ct) =>
-        Clock.UpdateOneAsync(row => row.Id == "global" && row.GuardLeaseTokenHash == hash,
+    private async Task ReleaseClockAsync(string hash, DateTime cooldown, CancellationToken ct)
+    {
+        await Clock.UpdateOneAsync(row => row.Id == "global" && row.GuardLeaseTokenHash == hash,
             ClockUpdate.Set(row => row.GuardLeaseUntilUtc, null).Set(row => row.GuardLeaseTokenHash, null)
                 .Set(row => row.LastRequestAtUtc, Now).Max(row => row.CooldownUntilUtc, cooldown), cancellationToken: ct);
+        await coordinator.ReleaseParallelAsync(hash, ct);
+    }
+
+    /// <summary>校验并行租约的请求许可，冷却时延期原任务并返回截止时间。</summary>
+    public async Task<DateTime?> PermitRequestAsync(string workerId, string credentialHash, string token, CancellationToken ct)
+    {
+        await using var identity = await WorkerIdentityLock.AcquireAsync(paths, workerId, ct);
+        var worker = await Workers.Find(row => row.Id == workerId && row.Kind == "Analytics" && row.Enabled).FirstOrDefaultAsync(ct);
+        if (worker is null)
+        {
+            throw new InfrastructureException(MessageCode.REQUEST_UNAUTHORIZED, 401);
+        }
+        TranscodeWorkerService.RequireCredential(worker, credentialHash);
+        await using var guard = await CommandLockAsync(ct);
+        return await coordinator.PermitAsync(workerId, credentialHash, LeaseHash(token), ct);
+    }
 
     private Task UpdateJobAsync(PlatformCollectionJob job, UpdateDefinition<PlatformCollectionJob> update, CancellationToken ct) =>
         Jobs.UpdateOneAsync(row => row.Id == job.Id, update, cancellationToken: ct);

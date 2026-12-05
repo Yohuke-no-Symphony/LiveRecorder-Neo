@@ -15,6 +15,8 @@ public sealed class AudienceMedalJob : Entity
     public string? AccountId { get; set; }
     public string? OwnerId { get; set; }
     public string? SessionId { get; set; }
+    public string? AutomaticStreamerId { get; init; }
+    public string? PreferredAccountId { get; set; }
     public string? SessionTitle { get; set; }
     public string? ReportId { get; set; }
     public DateTime? PreparationStartedAtUtc { get; set; }

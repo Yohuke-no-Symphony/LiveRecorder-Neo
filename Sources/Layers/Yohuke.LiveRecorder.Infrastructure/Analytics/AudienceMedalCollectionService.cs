@@ -30,6 +30,7 @@ public sealed partial class AudienceMedalCollectionService
     private readonly IAppPaths paths;
     private readonly TimeProvider time;
     private readonly WorkerConnectionStatusTracker connections;
+    private readonly PlatformCollectionCoordinator coordinator;
     private bool indexed;
 
     internal AudienceMedalCollectionService(IMongoContext context, ISettingsStore settings, AudienceMedalStore store,
@@ -46,6 +47,7 @@ public sealed partial class AudienceMedalCollectionService
         this.paths = paths;
         this.time = time;
         this.connections = connections;
+        coordinator = new(context, time);
     }
 
     private IMongoCollection<AudienceMedalJob> Jobs => context.Collection<AudienceMedalJob>(AudienceMedalJob.COLLECTION);
@@ -115,7 +117,8 @@ public sealed partial class AudienceMedalCollectionService
         await ValidateAccountAsync(accountId ?? job.AccountId, ct);
         var bound = await SelectAccountAsync(accountId ?? job.AccountId, ct);
         await Jobs.UpdateOneAsync(row => row.Id == id && row.State == "Paused",
-            Set.Set(row => row.AccountId, bound).Set(row => row.State, "Queued").Set(row => row.Error, null), cancellationToken: ct);
+            Set.Set(row => row.AccountId, bound).Set(row => row.PreferredAccountId, accountId ?? job.PreferredAccountId)
+                .Set(row => row.State, "Queued").Set(row => row.Error, null), cancellationToken: ct);
         return await RequireAsync(id, ct);
     }
 
@@ -125,10 +128,15 @@ public sealed partial class AudienceMedalCollectionService
         await using var guard = await CommandLockAsync(ct);
         await Jobs.UpdateOneAsync(row => row.Id == id && Active.Contains(row.State),
             Set.Set(row => row.State, "Cancelled").Set(row => row.FinishedAtUtc, Now), cancellationToken: ct);
-        var clock = await Clock.Find(row => row.Id == "global").FirstOrDefaultAsync(ct);
-        if (clock?.JobId == id && clock.AccountVersion is null && clock.LeaseUntilUtc is not null)
+        var clock = await coordinator.ReadAsync(ct);
+        if (clock.JobId == id && clock.AccountVersion is null && clock.LeaseUntilUtc is not null)
         {
             await ReleaseLeaseAsync(clock, false, ct);
+        }
+        foreach (var parallel in clock.ParallelLeases.Where(lease =>
+                     lease.Kind == PlatformCollectionCoordinator.MEDALS && lease.JobId == id && lease.AccountVersion is null))
+        {
+            await coordinator.ReleaseParallelAsync(parallel.TokenHash, ct);
         }
         return await RequireAsync(id, ct);
     }
@@ -175,6 +183,7 @@ public sealed partial class AudienceMedalCollectionService
         {
             Kind = kind, ReportId = reportId, OwnerId = ownerId, CreatedAtUtc = Now,
             WorkerId = workerId ?? policy.WorkerId,
+            AutomaticStreamerId = refreshSession ? null : session?.StreamerId, PreferredAccountId = accountId,
             AccountId = await bilibili.SelectMedalAccountAsync(accountId ?? policy.AccountId, ct)
         };
         if (session is not null)
@@ -256,11 +265,22 @@ public sealed partial class AudienceMedalCollectionService
     private async Task RecoverAccountsAsync(CancellationToken ct)
     {
         using var pending = await Jobs.Find(row => row.State == "Paused" && row.Error == "AccountUnavailable").ToCursorAsync(ct);
+        var policy = (await settings.GetAsync(ct)).EffectiveDataCollection();
+        AudienceMedalClock? clock = null;
         while (await pending.MoveNextAsync(ct))
         {
             foreach (var job in pending.Current)
             {
-                var accountId = job.AccountId ?? await SelectAccountAsync(null, ct);
+                string? accountId;
+                if (policy.ParallelCollectionEnabled && job.AutomaticStreamerId is not null)
+                {
+                    clock ??= await Clock.Find(row => row.Id == "global").FirstOrDefaultAsync(ct) ?? new();
+                    accountId = (await coordinator.SelectAccountAsync(bilibili, policy, clock, job.PreferredAccountId, true, ct)).Id;
+                }
+                else
+                {
+                    accountId = job.AccountId ?? await SelectAccountAsync(null, ct);
+                }
                 if (accountId is not null && await bilibili.IsMedalAccountValidAsync(accountId, ct))
                 {
                     await Jobs.UpdateOneAsync(row => row.Id == job.Id && row.State == "Paused" && row.AccountId == job.AccountId,

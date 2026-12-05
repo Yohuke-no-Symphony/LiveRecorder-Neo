@@ -81,12 +81,14 @@ internal static class AnalyticsApplication
         var logs = new WorkerLogBuffer();
         using var workspace = new AnalyticsWorkspace(WorkerContentFingerprint.Create(new { options.ApiBaseUrl, options.WorkerId }), log);
         using var transport = new AnalyticsExecutionTransport(options);
+        using var permits = new PlatformCollectionPermitTransport(options);
+        var requestGate = new PlatformCollectionRequestGate(permits, TimeProvider.System);
         using var sampleTransport = new AudienceMedalWorkerTransport(options);
-        using var wall = new AudienceMedalWallReader();
+        using var wall = new AudienceMedalWallReader(requestGate: requestGate);
         using var guardTransport = new GuardRosterWorkerTransport(options);
-        using var roster = new GuardRosterReader();
+        using var roster = new GuardRosterReader(requestGate: requestGate);
         using var platformTransport = new PlatformCollectionTransport(options);
-        using var platformReader = new PlatformCollectionReader();
+        using var platformReader = new PlatformCollectionReader(requestGate: requestGate);
         void LogSamplingFailure(string message, string? jobId = null, string? stage = null)
         {
             log(message);
@@ -108,7 +110,7 @@ internal static class AnalyticsApplication
                     return;
                 }
                 LogSamplingFailure(message);
-            }));
+            }), requestGate);
         await new AnalyticsNodeRuntime(options, settings, analytics, workspace, logs, log).RunAsync(cancellationToken);
     }
 

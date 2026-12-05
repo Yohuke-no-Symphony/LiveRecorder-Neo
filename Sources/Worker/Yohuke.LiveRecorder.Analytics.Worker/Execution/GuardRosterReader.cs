@@ -7,12 +7,14 @@ namespace Yohuke.LiveRecorder.Analytics.Worker.Execution;
 
 internal sealed class GuardRosterReader : IDisposable
 {
-    private readonly HttpClient? client;
+    private readonly PlatformCollectionRateHandler requests;
+    private readonly HttpClient client;
     private readonly BilibiliApi api;
 
-    internal GuardRosterReader(HttpMessageHandler? handler = null)
+    internal GuardRosterReader(HttpMessageHandler? handler = null, PlatformCollectionRequestGate? requestGate = null)
     {
-        client = handler is null ? null : new(handler);
+        requests = new(handler, requestGate);
+        client = new(requests) { Timeout = Timeout.InfiniteTimeSpan };
         api = new(timeout: TimeSpan.FromSeconds(20), httpClient: client);
     }
 
@@ -25,12 +27,14 @@ internal sealed class GuardRosterReader : IDisposable
             throw new InvalidDataException("The coordinator returned an invalid guard roster assignment.");
         }
 
+        requests.Configure(assignment.RequestIntervalSeconds, assignment.LeaseUntilUtc,
+            assignment.RequiresRequestPermit ? assignment.LeaseToken : null);
         var result = await api.GetGuardRosterAsync(assignment.RoomId, uid, assignment.Page, GuardRosterAssignment.PAGE_SIZE,
             cancellationToken: ct);
         if (result.Status == BilibiliReadStatus.RateLimited)
         {
             return new("RateLimited", assignment.Page, null, null, [],
-                RetryAfterSeconds: result.RetryAfter is { } retry ? (int)Math.Clamp(Math.Ceiling(retry.TotalSeconds), 0, 86400) : null);
+                RetryAfterSeconds: PlatformCollectionRateHandler.RetryAfterSeconds(result.RetryAfter));
         }
         if (result.HttpStatus is { } status && (int)status is < 200 or >= 300)
         {
@@ -52,6 +56,6 @@ internal sealed class GuardRosterReader : IDisposable
     public void Dispose()
     {
         api.Dispose();
-        client?.Dispose();
+        client.Dispose();
     }
 }

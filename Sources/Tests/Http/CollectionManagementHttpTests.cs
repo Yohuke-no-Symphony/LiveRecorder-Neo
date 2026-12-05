@@ -116,11 +116,27 @@ public sealed class CollectionManagementHttpTests
         Assert.Equal(before.TimeZone, scheduleContext["timeZone"]!.GetValue<string>());
         Assert.Equal(before.RecordDanmu, scheduleContext["defaultLiveDataEnabled"]!.GetValue<bool>());
         Assert.Equal("0 0 * * *", before.EffectiveDataCollection().FollowerCron);
-        var partial = before.EffectiveDataCollection() with { RequestIntervalSeconds = 2.5, VideosEnabled = true, FollowerCron = "*/15 8-16 * * 1-5" };
+        Assert.False(before.EffectiveDataCollection().ParallelCollectionEnabled);
+        Assert.Null(before.EffectiveDataCollection().RateLimitRetryMinutes);
+        Assert.Empty(before.EffectiveDataCollection().CollectionAccountIds);
+        var collectionAccount = new BilibiliAccount { Uid = 561, UserName = "采集账号" };
+        await fixture.Context.Collection<BilibiliAccount>("bilibili_accounts").InsertOneAsync(collectionAccount);
+        var partial = before.EffectiveDataCollection() with
+        {
+            RequestIntervalSeconds = 2.5, VideosEnabled = true, FollowerCron = "*/15 8-16 * * 1-5",
+            ParallelCollectionEnabled = true, RateLimitRetryMinutes = 3, CollectionAccountIds = [collectionAccount.Id]
+        };
+        void AssertSavedSettings(PlatformCollectionSettings? settings)
+        {
+            Assert.NotNull(settings);
+            Assert.Equal(partial.CollectionAccountIds, settings.CollectionAccountIds);
+            Assert.Equal(partial, settings with { CollectionAccountIds = partial.CollectionAccountIds });
+        }
+
         using var saved = await manager.SendAsync(HttpMethod.Put, "/api/collection/settings", partial);
         Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
-        Assert.Equal(partial, await saved.Content.ReadFromJsonAsync<PlatformCollectionSettings>());
-        Assert.Equal(partial, await manager.Client.GetFromJsonAsync<PlatformCollectionSettings>("/api/collection/settings"));
+        AssertSavedSettings(await saved.Content.ReadFromJsonAsync<PlatformCollectionSettings>());
+        AssertSavedSettings(await manager.Client.GetFromJsonAsync<PlatformCollectionSettings>("/api/collection/settings"));
         var updated = await store.GetAsync();
         Assert.Equal(before.SessionGraceMinutes, updated.SessionGraceMinutes);
         Assert.Equal(partial.ToLegacyMedals(), updated.AudienceMedals);
@@ -128,7 +144,9 @@ public sealed class CollectionManagementHttpTests
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         using var invalidCron = await manager.SendAsync(HttpMethod.Put, "/api/collection/settings", partial with { VideoCron = "60 99 * * *" });
         Assert.Equal(HttpStatusCode.BadRequest, invalidCron.StatusCode);
-        Assert.Equal(partial, (await store.GetAsync()).EffectiveDataCollection());
+        using var invalidRetry = await manager.SendAsync(HttpMethod.Put, "/api/collection/settings", partial with { RateLimitRetryMinutes = 0 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidRetry.StatusCode);
+        AssertSavedSettings((await store.GetAsync()).EffectiveDataCollection());
 
         var workers = fixture.Context.Collection<TranscodeWorker>("transcodeWorkers");
         await workers.InsertOneAsync(new() { Kind = "Analytics", Name = "分析节点", SecretHash = "opaque" });

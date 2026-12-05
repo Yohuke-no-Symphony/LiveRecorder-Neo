@@ -5,8 +5,20 @@
         <v-select v-model="settings.accountId" :items="accountOptions" :label="t('archiveData.settings.account')" :loading="accountsLoading" :disabled="disabled || accountsLoading"/>
         <v-select v-model="settings.workerId" :items="workerOptions" :label="t('archiveData.settings.worker')" :disabled="disabled || !workers"/>
       </div>
-      <v-text-field v-model.number="settings.requestIntervalSeconds" type="number" min="0.1" max="86400" step="any"
-                    :label="t('archiveData.settings.interval')" :disabled="disabled"/>
+      <div class="form-row">
+        <v-switch v-model="settings.parallelCollectionEnabled" :label="t('archiveData.settings.parallel')" :disabled="disabled"/>
+        <v-text-field v-model.number="settings.requestIntervalSeconds" type="number" min="0.1" max="86400" step="any"
+                      :label="t(settings.parallelCollectionEnabled ? 'archiveData.settings.workerInterval' : 'archiveData.settings.interval')"
+                      :disabled="disabled"/>
+      </div>
+      <v-select v-if="settings.parallelCollectionEnabled && settings.accountId === null" v-model="settings.collectionAccountIds"
+                :items="accountPoolOptions" :label="t('archiveData.settings.accountPool')" :hint="t('archiveData.settings.accountPoolHint')"
+                :loading="accountsLoading" :disabled="disabled || accountsLoading" multiple chips closable-chips persistent-hint/>
+      <div class="form-row">
+        <v-select v-model="retryMode" :items="retryOptions" :label="t('archiveData.settings.retryMode')" :disabled="disabled"/>
+        <v-text-field v-if="retryMode === 'manual'" v-model.number="settings.rateLimitRetryMinutes" type="number" min="1" max="1440" step="1"
+                      :label="t('archiveData.settings.retryMinutes')" :disabled="disabled" required/>
+      </div>
       <p v-if="scheduleContext" class="text-body-2 text-medium-emphasis">{{ t('archiveData.schedule.zone', { zone: scheduleContext.timeZone }) }}</p>
       <v-alert v-if="accountsError || workersError || scheduleError" type="error" role="alert">{{ accountsError || workersError || scheduleError }}
         <v-btn variant="text" size="small" @click="loadOptions">{{ t('core.errors.retry') }}</v-btn>
@@ -77,19 +89,35 @@ const fullVideos = computed({
   get: () => settings.value.videoLookbackDays === null,
   set: (full: boolean) => { settings.value.videoLookbackDays = full ? null : 90 },
 })
+const retryMode = computed({
+  get: () => settings.value.rateLimitRetryMinutes === null ? 'automatic' : 'manual',
+  set: (mode: 'automatic' | 'manual') => { settings.value.rateLimitRetryMinutes = mode === 'automatic' ? null : 5 },
+})
+const retryOptions = computed(() => [
+  { title: t('archiveData.settings.retryAuto'), value: 'automatic' },
+  { title: t('archiveData.settings.retryManual'), value: 'manual' },
+])
 const accountOptions = computed(() =>
 {
-  const id = settings.value.accountId
+  const { accountId: id, parallelCollectionEnabled, collectionAccountIds } = settings.value
   const missing = id && !validAccounts.value.some(item => item.value === id)
     ? [{ title: accountName(id), value: id, props: { disabled: true } }] : []
   const name = accounts.value?.find(account => account.isEffectiveDefault)?.userName
-  return [{ title: [t('views.targets.defaultAccount'), name].filter(Boolean).join(' · '), value: null }, ...validAccounts.value, ...missing]
+  const fallback = parallelCollectionEnabled && collectionAccountIds.length
+    ? t('archiveData.settings.useAccountPool') : [t('views.targets.defaultAccount'), name].filter(Boolean).join(' · ')
+  return [{ title: fallback, value: null }, ...validAccounts.value, ...missing]
+})
+const accountPoolOptions = computed(() =>
+{
+  const unavailable = settings.value.collectionAccountIds.filter(id => !validAccounts.value.some(item => item.value === id))
+  return [...validAccounts.value, ...unavailable.map(id => ({ title: accountName(id), value: id }))]
 })
 const workerOptions = computed(() =>
 {
   const policy = settings.value
   const candidates = (workers.value ?? []).filter(({ capabilities }) =>
-    (!policy.medalsEnabled || capabilities.audienceMedalExecutionVersion >= 1)
+    (!policy.parallelCollectionEnabled || (capabilities.parallelPlatformCollectionVersion ?? 0) >= 1)
+    && (!policy.medalsEnabled || capabilities.audienceMedalExecutionVersion >= 1)
     && (!policy.guardsEnabled || capabilities.guardRosterExecutionVersion >= 1)
     && (!(policy.followersEnabled || policy.videosEnabled) || capabilities.platformCollectionExecutionVersion >= 1)
     && (!policy.videosEnabled || !policy.videoCommentsEnabled || (capabilities.platformCommentExecutionVersion ?? 0) >= 1))

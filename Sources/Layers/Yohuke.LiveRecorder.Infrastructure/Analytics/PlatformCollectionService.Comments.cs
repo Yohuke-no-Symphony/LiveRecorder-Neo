@@ -32,6 +32,7 @@ public sealed partial class PlatformCollectionService
             return new UpdateOneModel<PlatformCollectionJob>(JobFilter.Eq(row => row.Id, id),
                 JobUpdate.SetOnInsert(row => row.Kind, VIDEO_COMMENTS).SetOnInsert(row => row.StreamerId, directory.StreamerId)
                     .SetOnInsert(row => row.StreamerUid, directory.StreamerUid).SetOnInsert(row => row.DirectoryJobId, directory.Id)
+                    .SetOnInsert(row => row.Provenance, directory.Provenance)
                     .SetOnInsert(row => row.StatisticsBatchId, batchId).SetOnInsert(row => row.Bvid, video.Bvid)
                     .SetOnInsert(row => row.Aid, video.Aid).SetOnInsert(row => row.VideoTitle, video.Title)
                     .SetOnInsert(row => row.CommentCutoffUtc, cutoff).SetOnInsert(row => row.Page, 1)
@@ -160,6 +161,7 @@ public sealed partial class PlatformCollectionService
         {
             Id = $"{job.StatisticsBatchId}:replies:{job.Bvid}:{thread.Rpid}", Kind = VIDEO_REPLIES,
             StreamerId = job.StreamerId, StreamerUid = job.StreamerUid, DirectoryJobId = job.DirectoryJobId,
+            Provenance = job.Provenance,
             StatisticsBatchId = job.StatisticsBatchId, Bvid = job.Bvid, Aid = job.Aid, VideoTitle = job.VideoTitle,
             RootRpid = thread.Rpid, ExpectedReplyCount = thread.ReplyCount, CreatedAtUtc = job.CreatedAtUtc, DueAtUtc = Now
         };

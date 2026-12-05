@@ -26,7 +26,11 @@ internal sealed class GuardRosterSampling(GuardRosterWorkerTransport transport, 
         if (result.Status != "Complete")
         {
             log?.Invoke("Guard roster page could not be collected (" + result.Status + ":" + (result.Error ?? "PlatformCooldown") + ").");
-            return null;
+            return lease.RequiresRequestPermit ? TimeSpan.Zero : null;
+        }
+        if (lease.RequiresRequestPermit)
+        {
+            return TimeSpan.Zero;
         }
         var delay = TimeSpan.FromSeconds(lease.RequestIntervalSeconds) - Stopwatch.GetElapsedTime(started);
         return delay > TimeSpan.Zero ? delay : TimeSpan.Zero;

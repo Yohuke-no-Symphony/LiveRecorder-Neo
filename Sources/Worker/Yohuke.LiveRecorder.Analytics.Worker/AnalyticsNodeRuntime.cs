@@ -22,6 +22,7 @@ internal sealed class AnalyticsNodeRuntime(WorkerConnectionOptions options, Work
         PlatformFollowerExecutionVersion = PlatformCollectionAssignment.EXECUTION_VERSION,
         PlatformVideoExecutionVersion = PlatformCollectionAssignment.EXECUTION_VERSION,
         PlatformCommentExecutionVersion = PlatformCollectionAssignment.COMMENT_EXECUTION_VERSION,
+        ParallelPlatformCollectionVersion = PlatformCollectionAssignment.PARALLEL_EXECUTION_VERSION,
         ToolVersion = typeof(AnalyticsNodeRuntime).Assembly.GetName().Version?.ToString() ?? "1"
     };
     private int appliedRevision = -1;

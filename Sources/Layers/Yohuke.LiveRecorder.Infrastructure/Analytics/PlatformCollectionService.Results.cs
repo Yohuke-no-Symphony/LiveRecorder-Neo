@@ -186,6 +186,7 @@ public sealed partial class PlatformCollectionService
                 return new UpdateOneModel<PlatformCollectionJob>(JobFilter.Eq(row => row.Id, id),
                     JobUpdate.SetOnInsert(row => row.StreamerId, directory.StreamerId).SetOnInsert(row => row.StreamerUid, directory.StreamerUid)
                         .SetOnInsert(row => row.Bvid, bvid).SetOnInsert(row => row.DirectoryJobId, directory.Id)
+                        .SetOnInsert(row => row.Provenance, directory.Provenance)
                         .SetOnInsert(row => row.StatisticsBatchId, batchId)
                         .SetOnInsert(row => row.Kind, VIDEO_STATISTICS).SetOnInsert(row => row.State, "Queued")
                         .SetOnInsert(row => row.Page, 1).SetOnInsert(row => row.IsActive, true)
@@ -219,7 +220,7 @@ public sealed partial class PlatformCollectionService
             result.Status == "Running" && (!result.HasMorePages() || result.Error is not null) ||
             result.Kind is not (FOLLOWERS or VIDEO_DIRECTORY or VIDEO_STATISTICS or VIDEO_COMMENTS or VIDEO_REPLIES) ||
             result.Comments is not null && (!successful || result.Kind is not (VIDEO_COMMENTS or VIDEO_REPLIES)) ||
-            result.RetryAfterSeconds is < 0 or > 86400 ||
+            result.RetryAfterSeconds is < 0 ||
             result.RetryAfterSeconds is not null && result.Status != "RateLimited" ||
             result.Error is { } error && (error.Length is < 1 or > 64 || !error.All(char.IsAsciiLetter)) ||
             !successful && (result.FollowerCount is not null || result.Directory is not null || result.Video is not null))

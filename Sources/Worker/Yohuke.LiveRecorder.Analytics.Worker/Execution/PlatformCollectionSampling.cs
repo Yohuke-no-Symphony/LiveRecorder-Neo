@@ -36,7 +36,11 @@ internal sealed class PlatformCollectionSampling(PlatformCollectionTransport tra
         if (result.Status != "Complete")
         {
             Log("Platform collection could not complete (" + lease.Kind + ":" + result.Status + ":" + result.Error + ").");
-            return null;
+            return lease.RequiresRequestPermit ? TimeSpan.Zero : null;
+        }
+        if (lease.RequiresRequestPermit)
+        {
+            return TimeSpan.Zero;
         }
         var delay = TimeSpan.FromSeconds(lease.RequestIntervalSeconds) - Stopwatch.GetElapsedTime(started);
         return delay > TimeSpan.Zero ? delay : TimeSpan.Zero;

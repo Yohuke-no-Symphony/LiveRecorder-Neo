@@ -5,7 +5,7 @@ import CollectionScheduleField from '../src/components/archives/CollectionSchedu
 import DataCollectionSettingsPanel from '../src/components/archives/DataCollectionSettingsPanel.vue'
 import { CollectionManagementAPI } from '../src/apis/CollectionManagementAPI'
 import { expressionFromCollectionCron, isCollectionCron, summarizeCollectionCron, visualCollectionCron } from '../src/models/collectionCron'
-import { defaultDataCollectionSettings, validDataCollectionSettings } from '../src/models/dataCollection'
+import { defaultDataCollectionSettings, normalizeDataCollectionSettings, validDataCollectionSettings } from '../src/models/dataCollection'
 import { i18n } from '../src/plugins/i18n'
 
 const mounted: VueWrapper[] = []
@@ -18,7 +18,9 @@ const stubs = {
   VTextField: { props: ['modelValue', 'label', 'type'], emits: ['update:modelValue'],
     template: '<input :aria-label="label" :value="modelValue" :type="type" @input="$emit(\'update:modelValue\', $event.target.value)"/>' },
   VAlert: { template: '<div role="alert"><slot/></div>' },
-  VSwitch: true, VSelect: true, VDivider: true, CollectionScheduleVisual: true,
+  VSwitch: { name: 'VSwitch', props: ['modelValue', 'label'], emits: ['update:modelValue'], template: '<span>{{ label }}</span>' },
+  VSelect: { name: 'VSelect', props: ['modelValue', 'label', 'items'], emits: ['update:modelValue'], template: '<span>{{ label }}</span>' },
+  VDivider: true, CollectionScheduleVisual: true,
 }
 
 function field(cron?: string): VueWrapper
@@ -168,5 +170,68 @@ describe('采集调度编辑', () =>
     expect(view.findAllComponents(CollectionScheduleField).map(schedule => schedule.props('unit'))).toEqual(['hours', 'minutes', 'hours', 'hours'])
     await view.get('button[aria-label="编辑大航海调度"]').trigger('click')
     expect(view.get('[role="dialog"]').text()).not.toContain('Europe/Berlin')
+  })
+
+  it('旧配置沿用串行和自动等待，并校验账号池与手动分钟数', () =>
+  {
+    const { parallelCollectionEnabled, collectionAccountIds, rateLimitRetryMinutes, ...legacy } = defaultDataCollectionSettings()
+    const defaults = normalizeDataCollectionSettings(legacy)
+    expect(defaults).toMatchObject({ parallelCollectionEnabled, collectionAccountIds, rateLimitRetryMinutes })
+    for (const minutes of [1, 5, 1440])
+    {
+      expect(validDataCollectionSettings({ ...defaults, parallelCollectionEnabled: true, collectionAccountIds: ['a', 'b'],
+        rateLimitRetryMinutes: minutes })).toBe(true)
+    }
+    for (const minutes of [0, -1, 2.5, 1441])
+    {
+      expect(validDataCollectionSettings({ ...defaults, rateLimitRetryMinutes: minutes })).toBe(false)
+    }
+    expect(validDataCollectionSettings({ ...defaults, collectionAccountIds: ['a', 'a'] })).toBe(false)
+    expect(validDataCollectionSettings({ ...defaults, collectionAccountIds: [' '] })).toBe(false)
+  })
+
+  it('根据并行与账号选择显示账号池，并按限流等待模式显示分钟数', async () =>
+  {
+    vi.spyOn(CollectionManagementAPI, 'accounts').mockResolvedValue([
+      { id: 'current', userName: '有效', status: 'Valid' }, { id: 'expired', userName: '旧账号', status: 'Expired' },
+    ])
+    vi.spyOn(CollectionManagementAPI, 'workers').mockResolvedValue([])
+    vi.spyOn(CollectionManagementAPI, 'scheduleContext').mockResolvedValue({ timeZone: 'Asia/Shanghai', defaultLiveDataEnabled: true })
+    const settings = { ...defaultDataCollectionSettings(), collectionAccountIds: ['expired'] }
+    const view = mount(DataCollectionSettingsPanel, { props: { modelValue: settings, disabled: false }, global: { plugins: [i18n], stubs } })
+    mounted.push(view)
+    await flushPromises()
+    const select = (label: string) => view.findAllComponents({ name: 'VSelect' }).find(item => item.props('label') === label)
+    const minutes = () => view.find<HTMLInputElement>('input[aria-label="最少等待（分钟）"]')
+    expect(view.find('input[aria-label="全站请求间隔（秒）"]').exists()).toBe(true)
+    expect(select('采集账号池')).toBeUndefined()
+    expect(select('限流等待')?.props('modelValue')).toBe('automatic')
+    expect(minutes().exists()).toBe(false)
+
+    select('限流等待')!.vm.$emit('update:modelValue', 'manual')
+    await flushPromises()
+    expect(minutes().element.value).toBe('5')
+    await minutes().setValue('17')
+    expect(settings.rateLimitRetryMinutes).toBe(17)
+    select('限流等待')!.vm.$emit('update:modelValue', 'automatic')
+    await flushPromises()
+    expect(settings.rateLimitRetryMinutes).toBeNull()
+    expect(minutes().exists()).toBe(false)
+
+    const parallel = view.findAllComponents({ name: 'VSwitch' }).find(item => item.props('label') === '启用多 Worker 并行采集')!
+    parallel.vm.$emit('update:modelValue', true)
+    await flushPromises()
+    expect(view.find('input[aria-label="每个 Worker 的请求间隔（秒）"]').exists()).toBe(true)
+    expect(select('采集账号池')?.props('items')).toEqual([
+      { title: '有效', value: 'current' }, { title: '旧账号 · 已过期', value: 'expired' },
+    ])
+    select('采集账号池')!.vm.$emit('update:modelValue', ['current'])
+    expect(settings.collectionAccountIds).toEqual(['current'])
+    await flushPromises()
+    expect(select('采集账号池')?.props('items')).toEqual([{ title: '有效', value: 'current' }])
+    select('采集账号')!.vm.$emit('update:modelValue', 'current')
+    await flushPromises()
+    expect(select('采集账号池')).toBeUndefined()
+    expect(settings.collectionAccountIds).toEqual(['current'])
   })
 })

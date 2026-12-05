@@ -25,6 +25,7 @@ public sealed class PlatformCollectionJob : Entity
     public long? ExpectedReplyCount { get; init; }
     public int CompletedPages { get; set; }
     public string? DirectoryJobId { get; set; }
+    public string? PaginationAccountId { get; set; }
     public DateTime DueAtUtc { get; set; }
     public DateTime? ObservedAtUtc { get; set; }
     public DateTime? CollectionStartedAtUtc { get; set; }

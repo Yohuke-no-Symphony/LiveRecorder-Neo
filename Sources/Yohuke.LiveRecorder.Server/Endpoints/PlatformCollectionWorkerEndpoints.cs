@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Features;
 using Yohuke.LiveRecorder.Analytics.Contracts;
@@ -17,6 +18,21 @@ public static class PlatformCollectionWorkerEndpoints
     /// <summary>注册采集领取、受限账号凭据和结构化结果回传接口。</summary>
     public static void MapPlatformCollectionWorkerEndpoints(this IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapPost("/api/worker/analytics/collection/request-permit",
+            async (HttpContext http, PlatformCollectionService collection, TimeProvider time, CancellationToken ct) =>
+            {
+                http.Response.Headers.CacheControl = "private, no-store";
+                var token = http.Request.Headers["X-Collection-Lease-Token"].ToString();
+                var cutoff = await collection.PermitRequestAsync(WorkerId(http), CredentialHash(http), token, ct);
+                if (cutoff is not { } until)
+                {
+                    return Results.NoContent();
+                }
+                var seconds = Math.Max(1, Math.Ceiling((until - time.GetUtcNow().UtcDateTime).TotalSeconds));
+                http.Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
+                http.Response.ContentLength = 0;
+                return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+            }).AllowAnonymous().WithMetadata(new WorkerApiEndpointMetadata()).AddEndpointFilter<WorkerApiAuthenticationFilter>();
         var api = endpoints.MapGroup("/api/worker/analytics/platform").AllowAnonymous()
             .WithMetadata(new WorkerApiEndpointMetadata()).AddEndpointFilter<WorkerApiAuthenticationFilter>();
         api.AddEndpointFilter(async (invocation, next) =>
