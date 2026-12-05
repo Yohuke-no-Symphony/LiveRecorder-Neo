@@ -163,6 +163,18 @@ describe('主播历史快照', () =>
     await flushPromises()
     expect(wrapper.get<HTMLSelectElement>('select[aria-label="指标"]').element.value).toBe('memberCount')
   })
+  it('粉丝牌统计表只显示汇总人数，图表仍可选择各等级人数', async () =>
+  {
+    const item = { ...observations[0], metrics: { audience: 12, covered: 10, medalHolders: 7, level32: 2, level24: 5 } }
+    api.snapshots.mockResolvedValue({ items: [item], page: 1, pageSize: 30, total: 1 })
+    const wrapper = mount(ArchiveSnapshotHistory, { props: { streamerId: 'streamer', kind: 'medals' }, global: { plugins: [i18n], stubs } })
+    mounted.push(wrapper)
+    await flushPromises()
+    expect(wrapper.findAll('thead th').map(cell => cell.text())).toEqual(['观测时间', '状态', '观众数', '已覆盖观众', '粉丝牌持有人数', '覆盖率', '观众明细'])
+    expect(wrapper.get('tbody tr').findAll('td').map(cell => cell.text())).toEqual(['完整', '12', '10', '7', '0%', '观众明细'])
+    await wrapper.get('select[aria-label="指标"]').setValue('level32')
+    expect(wrapper.getComponent({ name: 'EChartSurface' }).props('option').series[0].data[0][1]).toBe(2)
+  })
   it('两时点比较由服务端返回差值，日期范围按本地日历的半开区间提交', async () =>
   {
     api.compare.mockResolvedValue({ before: observations[0], after: observations[1], delta: { followers: 2, likes: null } })
@@ -198,15 +210,15 @@ describe('主播历史快照', () =>
     expect(signal.aborted).toBe(true)
     expect(audience.text()).toBe('')
   })
-  it('大航海显示名单里的昵称和头像，历史头像可按完整 UID 补取', async () =>
+  it.each(['guards', 'medals'] as const)('%s 使用观众昵称和头像，历史头像可按完整 UID 补取', async kind =>
   {
     const uid = '9007199254740993'
     const avatar = 'https://i0.hdslb.com/bfs/face/guard.jpg'
     api.audience.mockResolvedValue({ items: [
-      { uid, userName: '舰长甲', avatarUrl: avatar, guardLevel: 3, accompanyDays: 0 },
+      { uid, userName: '舰长甲', avatarUrl: avatar, guardLevel: 3, accompanyDays: 0, medalLevel: 32 },
       { uid: '42', userName: '提督乙', guardLevel: 2 },
     ], total: 2, page: 1, pageSize: 30 })
-    const wrapper = mountAudience('guards')
+    const wrapper = mountAudience(kind)
     expect(wrapper.findAll('[aria-busy="true"] tbody tr[aria-hidden="true"]')).toHaveLength(5)
     await flushPromises()
     expect(wrapper.get('thead th').text()).toBe('观众')
@@ -214,6 +226,10 @@ describe('主播历史快照', () =>
     expect(wrapper.text()).not.toContain(uid)
     expect(wrapper.find('.analytics-user-copy').exists()).toBe(false)
     const [captain, admiral] = wrapper.findAll('tbody tr')
+    if (kind === 'medals') {
+      expect(captain!.get('td').text()).toBe('32')
+      expect(admiral!.get('td').text()).toBe('—')
+    }
     expect(captain!.get('a').text()).toBe('舰长甲')
     expect(captain!.get('a').attributes('href')).toBe(`https://space.bilibili.com/${uid}`)
     expect(captain!.get('img').attributes('src')).toBe(avatar)
@@ -225,7 +241,7 @@ describe('主播历史快照', () =>
   })
   it.each([
     ['guards', ['userName', 'guardLevel', 'accompanyDays']],
-    ['medals', ['uid', 'medalLevel']],
+    ['medals', ['userName', 'medalLevel']],
   ] as const)('%s 观众明细翻页保留排序，切换表头从第一页查询', async (kind, keys) =>
   {
     api.audience.mockImplementation(async (_id, _snapshot, { page, pageSize }) => ({

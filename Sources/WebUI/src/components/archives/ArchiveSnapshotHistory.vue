@@ -23,13 +23,13 @@
         </div>
         <AnalyticsTable :label="title" density="compact" :max-height="embedded ? undefined : '25rem'">
           <thead><tr><th scope="col">{{ t('archiveData.observed') }}</th><th scope="col">{{ t('archiveData.status') }}</th>
-            <th v-for="key in metricKeys" :key="key" scope="col" class="text-end">{{ archiveMetricLabel(key) }}</th>
+            <th v-for="key in tableMetricKeys" :key="key" scope="col" class="text-end">{{ archiveMetricLabel(key) }}</th>
             <th scope="col" class="text-end">{{ t('archiveData.coverage') }}</th>
             <th v-if="audienceKind && canReadArchives" scope="col">{{ t('archiveData.audience') }}</th>
           </tr></thead>
           <tbody><tr v-for="item in page.items" :key="item.id">
             <th scope="row">{{ time(item.observedAtUtc) }}</th><td>{{ archiveStatusLabel(item.status) }}</td>
-            <td v-for="key in metricKeys" :key="key" class="text-end">{{ archiveMetricValue(item.metrics[key]) }}</td>
+            <td v-for="key in tableMetricKeys" :key="key" class="text-end">{{ archiveMetricValue(item.metrics[key]) }}</td>
             <td class="text-end">{{ item.coverage == null ? '—' : percent(item.coverage) }}</td>
             <td v-if="audienceKind && canReadArchives"><v-btn variant="text" size="small" @click="audienceId = item.id">{{ t('archiveData.audience') }}</v-btn></td>
           </tr></tbody>
@@ -106,6 +106,7 @@ const title = computed(() => t('archiveData.kinds.' + props.kind))
 const canReadArchives = computed(() => auth.hasPermission(PERMISSIONS.viewLiveArchives))
 const audienceKind = computed(() => props.kind === 'guards' || props.kind === 'medals' ? props.kind : undefined)
 const metricKeys = computed(() => [...new Set((page.value?.items ?? []).flatMap(item => Object.keys(item.metrics)))])
+const tableMetricKeys = computed(() => props.kind === 'medals' ? metricKeys.value.filter(key => !/^level\d+$/.test(key)) : metricKeys.value)
 const metricOptions = computed(() => metricKeys.value.map(key => ({ title: archiveMetricLabel(key), value: key })))
 const choices = computed(() => [...observations.value.values()].sort((a, b) => a.observedAtUtc.localeCompare(b.observedAtUtc))
   .map(item => ({ value: item.id, title: time(item.observedAtUtc) + ' · ' + archiveStatusLabel(item.status) })))

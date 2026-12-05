@@ -1,10 +1,13 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using Xunit;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Agent;
 
 namespace Yohuke.LiveRecorder.Http.Tests;
 
@@ -98,8 +101,23 @@ public sealed class ArchiveAudienceSortingHttpTests
         await fixture.Admin.LoginAsync(HttpServerFixture.ADMIN_EMAIL, HttpServerFixture.ADMIN_PASSWORD);
         var streamer = await CreateStreamerAsync(fixture);
         var observedAt = DateTime.UtcNow.AddHours(-1);
-        var session = new BroadcastSession { StreamerId = streamer.Id, RoomId = streamer.RoomId, EndedAtUtc = observedAt };
+        var session = new BroadcastSession
+        {
+            StreamerId = streamer.Id, RoomId = streamer.RoomId, StartedAtUtc = observedAt.AddMinutes(-10),
+            EndedAtUtc = observedAt, DirectoryPath = "medal-audience", HasDanmu = true, State = "Completed",
+            MediaState = SessionMediaState.None
+        };
+        var directory = Path.Combine(fixture.StoragePath, session.DirectoryPath, "弹幕");
+        Directory.CreateDirectory(directory);
+        var names = Enumerable.Range(0, 40).ToDictionary(Uid, index => index < 2 ? "同名观众" : $"观众{40 - index:D2}");
+        var events = new[] { (Uid(0), "曾用名") }.Concat(names.Select(entry => (entry.Key, entry.Value)))
+            .Append((Uid(0), "")).Append((Uid(40), ""));
+        await File.WriteAllLinesAsync(Path.Combine(directory, "事件.jsonl"), events.Select((entry, index) => JsonSerializer.Serialize(new
+        {
+            sequence = index + 1, offsetMs = index * 10, kind = "Danmu", userId = entry.Item1, userName = entry.Item2
+        })));
         await fixture.Context.Collection<BroadcastSession>("sessions").InsertOneAsync(session);
+        await fixture.App.Services.GetRequiredService<AgentIdentityIndexer>().RefreshSessionAsync(session.Id, default);
         var job = new AudienceMedalJob { Kind = "Session", SessionId = session.Id, State = "Completed", FinishedAtUtc = observedAt, Total = ROW_COUNT };
         await fixture.Context.Collection<AudienceMedalJob>(AudienceMedalJob.COLLECTION).InsertOneAsync(job);
         var medals = fixture.Context.Collection<AudienceMedalSnapshot>(AudienceMedalSnapshot.COLLECTION);
@@ -132,7 +150,8 @@ public sealed class ArchiveAudienceSortingHttpTests
             .Set(row => row.Medals, [new AudienceMedalBadge("90", streamer.Name, "旧值", 99, false)]));
         var path = $"/api/archives/streamers/{streamer.Id}/snapshots/{job.Id}/audience?kind=medals";
         var original = expected.Select(row => row.Uid).Order(StringComparer.Ordinal);
-        await AssertPagesAsync(fixture.Admin, path, original);
+        var roster = await AssertPagesAsync(fixture.Admin, path, original);
+        Assert.All(roster, row => Assert.Equal(names.GetValueOrDefault(row.Uid), row.UserName));
         await AssertPagesAsync(fixture.Admin, path, original, -1);
         await AssertPagesAsync(fixture.Admin, path, original, 25);
         await AssertPagesAsync(fixture.Admin, path + "&sortBy=medalLevel&sortOrder=desc", ByNullableMetric(expected, true), -1);
@@ -140,6 +159,13 @@ public sealed class ArchiveAudienceSortingHttpTests
         foreach (var descending in new[] { false, true })
         {
             var order = descending ? "desc" : "asc";
+            var namedFirst = expected.OrderBy(row => !names.ContainsKey(row.Uid));
+            var byName = descending
+                ? namedFirst.ThenByDescending(row => names.GetValueOrDefault(row.Uid), StringComparer.Ordinal)
+                : namedFirst.ThenBy(row => names.GetValueOrDefault(row.Uid), StringComparer.Ordinal);
+            var namedPage = await AssertPagesAsync(fixture.Admin, path + "&sortBy=userName&sortOrder=" + order,
+                byName.ThenBy(row => NumericUid(row.Uid)).Select(row => row.Uid));
+            Assert.All(namedPage, row => Assert.Equal(names.GetValueOrDefault(row.Uid), row.UserName));
             var byUid = descending ? expected.OrderByDescending(row => NumericUid(row.Uid)) : expected.OrderBy(row => NumericUid(row.Uid));
             await AssertPagesAsync(fixture.Admin, path + "&sortBy=uid" + (descending ? "&sortOrder=desc" : ""), byUid.Select(row => row.Uid));
             var items = await AssertPagesAsync(fixture.Admin, path + "&sortBy=medalLevel&sortOrder=" + order, ByNullableMetric(expected, descending));
@@ -148,6 +174,10 @@ public sealed class ArchiveAudienceSortingHttpTests
         }
         using var invalid = await fixture.Admin.Client.GetAsync(path + "&sortBy=accompanyDays");
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        await fixture.Context.Collection<BroadcastSession>("sessions").UpdateOneAsync(row => row.Id == session.Id,
+            Builders<BroadcastSession>.Update.Set(row => row.IsHidden, true));
+        var hidden = await AssertPagesAsync(fixture.Admin, path + "&sortBy=userName", expected.OrderBy(row => NumericUid(row.Uid)).Select(row => row.Uid), -1);
+        Assert.All(hidden, row => Assert.Null(row.UserName));
     }
 
     private static IEnumerable<string> ByNullableMetric(IEnumerable<(string Uid, int? Value)> values, bool descending)

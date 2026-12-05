@@ -13,9 +13,8 @@
           <td v-if="kind === 'guards'"><SkeletonBlock width="4em"/></td>
         </tr>
       </template>
-      <template #[`item.${identityKey}`]="{ item }">
-        <AnalyticsUserIdentity :user-id="item.uid" :user-name="item.userName ?? ''" :avatar-url="item.avatarUrl"
-                               :show-uid="kind === 'medals'" :hide-uid-copy="kind === 'guards'"/>
+      <template #item.userName="{ item }">
+        <AnalyticsUserIdentity :user-id="item.uid" :user-name="item.userName ?? ''" :avatar-url="item.avatarUrl" hide-uid-copy/>
       </template>
       <template #item.guardLevel="{ item }">{{ guardLevelName(item.guardLevel) || '—' }}</template>
       <template #item.accompanyDays="{ item }">{{ archiveMetricValue(item.accompanyDays) }}</template>
@@ -42,9 +41,8 @@ const props = defineProps<{ streamerId: string; snapshotId: string; kind: 'guard
 const { t } = useI18n()
 const auth = useAuthStore()
 const allowed = computed(() => auth.hasPermission(PERMISSIONS.viewLiveArchives))
-const identityKey = computed(() => props.kind === 'guards' ? 'userName' : 'uid')
 const headers = computed(() => {
-  const viewer = { key: identityKey.value, title: t(props.kind === 'guards' ? 'archiveData.viewer' : 'archiveData.uid'),
+  const viewer = { key: 'userName', title: t('archiveData.viewer'),
     cellProps: { tag: 'th', scope: 'row', class: 'text-start font-weight-regular' } }
   return props.kind === 'guards' ? [viewer,
     { key: 'guardLevel', title: t('operationsAnalytics.guards.level') },

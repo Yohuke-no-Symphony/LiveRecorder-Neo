@@ -3,6 +3,8 @@ using MongoDB.Bson;
 using MongoDB.Driver;
 using Yohuke.LiveRecorder.Analytics.Contracts;
 using Yohuke.LiveRecorder.Domain;
+using Yohuke.LiveRecorder.Infrastructure.Agent;
+using Yohuke.LiveRecorder.Infrastructure.Library;
 
 namespace Yohuke.LiveRecorder.Infrastructure.DataCollection;
 
@@ -39,8 +41,8 @@ public sealed partial class PlatformArchiveService
                 ? query.SortBy(item => item.Rank).ThenBy(item => item.Uid)
                 : SortedAudience(query, column, direction, null);
             var total = size == -1 ? null : (long?)await Members.CountDocumentsAsync(scope, cancellationToken: ct);
-            return await ReadAudiencePageAsync(query, page, size, total, ct, item =>
-                new PlatformArchiveAudience(item.Uid, item.GuardLevel, item.AccompanyDays, UserName: item.UserName, AvatarUrl: item.AvatarUrl));
+            return await ReadAudiencePageAsync(query, page, size, total, slice => slice.Project(item =>
+                new PlatformArchiveAudience(item.Uid, item.GuardLevel, item.AccompanyDays, null, item.UserName, item.AvatarUrl)).ToListAsync(ct));
         }
 
         var jobs = await MedalJobsAsync(streamerId, null, null, asOfUtc, 1, [snapshotId], ct);
@@ -50,19 +52,24 @@ public sealed partial class PlatformArchiveService
         }
         var uid = streamer.Uid.ToString(CultureInfo.InvariantCulture);
         var observationsScope = MedalScope(snapshotId, asOfUtc);
-        var observations = Medals.Aggregate(AudienceReadOptions).Match(observationsScope);
-        observations = column is null ? observations.SortBy(item => item.Id) : SortedAudience(observations, column, direction, uid);
+        var observations = Medals.Aggregate(AudienceReadOptions).Match(observationsScope).As<BsonDocument>();
+        var job = jobs.Items.Single();
+        var names = await MedalNameLookupAsync(job.SessionId!, job.FinishedAtUtc!.Value, ct);
+        var sortByName = column == nameof(PlatformArchiveAudience.UserName);
+        if (names is not null && sortByName)
+        {
+            observations = observations.AppendStage<BsonDocument>(names);
+        }
+        observations = column is null ? observations.Sort(new BsonDocument("_id", 1)) : SortedAudience(observations, column, direction, uid);
         var observationCount = size == -1 ? null : (long?)await Medals.CountDocumentsAsync(observationsScope, cancellationToken: ct);
-        return await ReadAudiencePageAsync(observations, page, size, observationCount, ct,
-            item => new PlatformArchiveAudience(item.Uid, MedalLevel: item.Medals.FirstOrDefault(medal => medal.TargetUid == uid)?.Level),
-            medalStore.ResolveStatesAsync);
+        return await ReadAudiencePageAsync(observations, page, size, observationCount, slice =>
+            ReadMedalAudienceAsync(names is not null && !sortByName ? slice.AppendStage<BsonDocument>(names) : slice, uid, ct));
     }
 
     private static readonly AggregateOptions AudienceReadOptions = new() { AllowDiskUse = true, BatchSize = 256 };
 
     private static async Task<PlatformArchivePage<PlatformArchiveAudience>> ReadAudiencePageAsync<T>(IAggregateFluent<T> query,
-        int page, int size, long? total, CancellationToken ct, Func<T, PlatformArchiveAudience> project,
-        Func<List<T>, CancellationToken, Task>? resolve = null)
+        int page, int size, long? total, Func<IAggregateFluent<T>, Task<List<PlatformArchiveAudience>>> read)
     {
         var offset = (page - 1L) * size;
         if (offset >= total)
@@ -73,17 +80,7 @@ public sealed partial class PlatformArchiveService
         {
             query = query.Skip(offset).Limit(size);
         }
-        var items = new List<PlatformArchiveAudience>();
-        using var cursor = await query.ToCursorAsync(ct);
-        while (await cursor.MoveNextAsync(ct))
-        {
-            var batch = cursor.Current.ToList();
-            if (resolve is not null)
-            {
-                await resolve(batch, ct);
-            }
-            items.AddRange(batch.Select(project));
-        }
+        var items = await read(query);
         var nextOffset = (long)page * size;
         var nextPage = size > 0 && nextOffset <= int.MaxValue && nextOffset < total ? page + 1 : (int?)null;
         return new(items, page, size, total ?? items.Count, nextPage);
@@ -98,7 +95,7 @@ public sealed partial class PlatformArchiveService
         return (kind, sortBy) switch
         {
             (_, null) => null,
-            ("guards", "userName") => nameof(AudienceGuardMember.UserName),
+            (_, "userName") => nameof(PlatformArchiveAudience.UserName),
             ("guards", "guardLevel") => nameof(AudienceGuardMember.GuardLevel),
             ("guards", "accompanyDays") => nameof(AudienceGuardMember.AccompanyDays),
             ("medals", "uid") => nameof(AudienceMedalSnapshot.Uid),
@@ -123,6 +120,10 @@ public sealed partial class PlatformArchiveService
         }
         if (column == nameof(AudienceGuardMember.UserName))
         {
+            if (streamerUid is not null)
+            {
+                value = MedalUserName;
+            }
             value = new BsonDocument("$trim", new BsonDocument("input", new BsonDocument("$ifNull", new BsonArray { value, "" })));
         }
         query = query.AppendStage<BsonDocument>(new BsonDocument("$set", new BsonDocument
@@ -149,6 +150,66 @@ public sealed partial class PlatformArchiveService
         order.Add("_length", uidDirection).Add("_digits", uidDirection).Add("_id", 1);
         return query.Sort(order).AppendStage<T>(new BsonDocument("$unset",
             new BsonArray { "_value", "_missing", "_digits", "_length", "_state" }));
+    }
+
+    private static BsonDocument MedalUserName => new("$first", "$_viewer.Name");
+
+    private async Task<BsonDocument?> MedalNameLookupAsync(string sessionId, DateTime cutoffUtc, CancellationToken ct)
+    {
+        var session = await context.Collection<BroadcastSession>("sessions").Find(SessionArchiveService.Visible &
+            Builders<BroadcastSession>.Filter.Eq(row => row.Id, sessionId)).FirstOrDefaultAsync(ct);
+        if (session is null)
+        {
+            return null;
+        }
+        var index = new AgentIdentityIndex(context);
+        var projection = AgentIdentityIndex.Projection(session);
+        var generation = await index.Checkpoints.Find(row => row.Id == sessionId && row.Projection == projection)
+            .Project(row => row.Generation).FirstOrDefaultAsync(ct);
+        if (generation is null)
+        {
+            return null;
+        }
+        return new("$lookup", new BsonDocument
+        {
+            { "from", index.Rows.CollectionNamespace.CollectionName }, { "localField", "Uid" },
+            { "foreignField", nameof(AgentIdentityRow.SubjectId) }, { "as", "_viewer" },
+            { "pipeline", new BsonArray
+                {
+                    new BsonDocument("$match", new BsonDocument
+                    {
+                        { nameof(AgentIdentityRow.Kind), "user" }, { nameof(AgentIdentityRow.SourceId), sessionId },
+                        { nameof(AgentIdentityRow.Generation), generation }, { nameof(AgentIdentityRow.SeenAtUtc), new BsonDocument("$lte", cutoffUtc) },
+                        { "$expr", new BsonDocument("$ne", new BsonArray { "$Name", "$SubjectId" }) }
+                    }),
+                    new BsonDocument("$sort", new BsonDocument { { nameof(AgentIdentityRow.SeenAtUtc), -1 }, { "_id", 1 } }),
+                    new BsonDocument("$limit", 1),
+                    new BsonDocument("$project", new BsonDocument { { "_id", 0 }, { nameof(AgentIdentityRow.Name), 1 } })
+                }
+            }
+        });
+    }
+
+    private async Task<List<PlatformArchiveAudience>> ReadMedalAudienceAsync(IAggregateFluent<BsonDocument> query,
+        string streamerUid, CancellationToken ct)
+    {
+        var projection = new BsonDocument
+        {
+            { "_id", 0 }, { "UserName", new BsonDocument("$ifNull", new BsonArray { MedalUserName, BsonNull.Value }) },
+            { "Observation", new BsonDocument("$unsetField", new BsonDocument { { "field", "_viewer" }, { "input", "$$ROOT" } }) }
+        };
+        var items = new List<PlatformArchiveAudience>();
+        using var cursor = await query.Project<ArchiveMedalAudienceObservation>(projection).ToCursorAsync(ct);
+        while (await cursor.MoveNextAsync(ct))
+        {
+            var batch = cursor.Current.ToList();
+            var names = batch.ToDictionary(row => row.Observation.Id, row => row.UserName, StringComparer.Ordinal);
+            var observations = batch.Select(row => row.Observation).ToList();
+            await medalStore.ResolveStatesAsync(observations, ct);
+            items.AddRange(observations.Select(row => new PlatformArchiveAudience(row.Uid,
+                MedalLevel: row.Medals.FirstOrDefault(medal => medal.TargetUid == streamerUid)?.Level, UserName: names[row.Id])));
+        }
+        return items;
     }
 
     private static IAggregateFluent<BsonDocument> WithMedalState(IAggregateFluent<BsonDocument> query, string streamerUid)
