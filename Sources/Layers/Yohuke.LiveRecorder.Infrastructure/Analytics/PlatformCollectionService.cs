@@ -337,7 +337,9 @@ public sealed partial class PlatformCollectionService(IMongoContext context, ISe
             new(jobKeys.Ascending(row => row.StreamerId).Ascending(row => row.Kind).Ascending(row => row.State).Ascending(row => row.Aid)),
             new(jobKeys.Ascending(row => row.DirectoryJobId).Ascending(row => row.Kind).Ascending(row => row.StatisticsBatchId)),
             new(jobKeys.Ascending(row => row.StreamerId).Ascending(row => row.Kind).Ascending(row => row.IsActive).Ascending(row => row.Bvid)),
-            new(jobKeys.Ascending(row => row.IsActive).Ascending(row => row.DueAtUtc).Ascending(row => row.CreatedAtUtc))
+            new(jobKeys.Ascending(row => row.IsActive).Ascending(row => row.DueAtUtc).Ascending(row => row.CreatedAtUtc)),
+            new(jobKeys.Ascending(row => row.IsActive).Ascending(row => row.StreamerUid).Ascending(row => row.DueAtUtc)
+                .Ascending(row => row.CreatedAtUtc).Ascending(row => row.Id))
         ], ct);
         await Videos.Indexes.CreateOneAsync(new CreateIndexModel<PlatformVideo>(Builders<PlatformVideo>.IndexKeys
             .Ascending(row => row.DirectoryJobId).Descending(row => row.PublishedAtUtc).Descending(row => row.Bvid)), cancellationToken: ct);

@@ -492,6 +492,12 @@ public sealed class PlatformCollectionTests
     }
 
     [MongoHttpFact]
+    public Task RotatesAutomaticVideoBackfillByStreamerInSerialMode() => AssertAutomaticVideoRotationAsync(false);
+
+    [MongoHttpFact]
+    public Task RotatesAutomaticVideoBackfillByStreamerInParallelMode() => AssertAutomaticVideoRotationAsync(true);
+
+    [MongoHttpFact]
     public async Task PublishesVideoDirectoryOnlyAfterItsLastInScopePageAndDispatchesStatisticsOnce()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();
@@ -1069,6 +1075,71 @@ public sealed class PlatformCollectionTests
             new("Complete", directory.Kind, observedAt, Directory: new(1, directory.PageSize, 1, [video])), default);
         await service.TickAsync(default);
         return directory.JobId;
+    }
+
+    private static async Task AssertAutomaticVideoRotationAsync(bool parallel)
+    {
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (collection, time, worker, backlogSource) = await PrepareAsync(fixture, true);
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").UpdateOneAsync(row => row.Id == worker.Id,
+            Builders<TranscodeWorker>.Update
+                .Set(row => row.Capabilities.PlatformCommentExecutionVersion, PlatformCollectionAssignment.COMMENT_EXECUTION_VERSION)
+                .Set(row => row.Capabilities.ParallelPlatformCollectionVersion, PlatformCollectionAssignment.PARALLEL_EXECUTION_VERSION));
+        await UpdatePolicyAsync(fixture, policy => policy with
+        {
+            ParallelCollectionEnabled = parallel, VideoCommentsEnabled = true, RequestIntervalSeconds = 10
+        });
+        var legacySource = new Streamer { Uid = 81, RoomId = 101, Enabled = false, IsMonitored = false, DataCollectionEnabled = true };
+        var laterSource = new Streamer { Uid = 84, RoomId = 102, Enabled = false, IsMonitored = false, DataCollectionEnabled = true };
+        var futureSource = new Streamer { Uid = 82, RoomId = 103, Enabled = false, IsMonitored = false, DataCollectionEnabled = true };
+        var manualSource = new Streamer { Uid = 83, RoomId = 104, Enabled = false, IsMonitored = false, DataCollectionEnabled = true };
+        await fixture.Context.Collection<Streamer>("streamers").InsertManyAsync([legacySource, laterSource, futureSource, manualSource]);
+
+        var initial = time.GetUtcNow().UtcDateTime;
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        var legacyDirectory = new PlatformCollectionJob
+        {
+            Kind = PlatformCollectionAssignment.VIDEO_DIRECTORY, StreamerId = legacySource.Id, StreamerUid = legacySource.Uid.ToString(),
+            Provenance = TaskProvenance.Automatic(), IsActive = false, State = "Completed", DirectoryComplete = true,
+            CreatedAtUtc = initial.AddMinutes(-20), DueAtUtc = initial.AddMinutes(-20)
+        };
+        PlatformCollectionJob Reply(Streamer source, int root, DateTime due, TaskProvenance? provenance, string? directoryId = null) => new()
+        {
+            Kind = PlatformCollectionAssignment.VIDEO_REPLIES, StreamerId = source.Id, StreamerUid = source.Uid.ToString(),
+            Bvid = "BV0000000001", Aid = "1", RootRpid = root.ToString(), Provenance = provenance, DirectoryJobId = directoryId,
+            CreatedAtUtc = due, DueAtUtc = due
+        };
+        var backlog = Enumerable.Range(1, 40).Select(root => Reply(backlogSource, root,
+            initial.AddMinutes(-10).AddSeconds(root), TaskProvenance.Automatic())).ToArray();
+        var legacy = Reply(legacySource, 41, initial.AddMinutes(-9), null, legacyDirectory.Id);
+        var later = Reply(laterSource, 42, initial.AddMinutes(-8), TaskProvenance.Automatic());
+        var future = Reply(futureSource, 43, initial.AddMinutes(5), TaskProvenance.Automatic());
+        await jobs.InsertManyAsync([legacyDirectory, .. backlog, legacy, later, future]);
+
+        async Task RunTurnAsync(PlatformCollectionJob expected, bool usePermit)
+        {
+            var lease = Assert.IsType<PlatformCollectionAssignment>(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+            Assert.Equal(expected.Id, lease.JobId);
+            Assert.Equal(expected.StreamerUid, lease.StreamerUid);
+            Assert.Equal(expected.Page, lease.Page);
+            Assert.Equal(usePermit, lease.RequiresRequestPermit);
+            Assert.Null(await collection.ClaimAsync(worker.Id, worker.SecretHash, default));
+            await collection.CompleteAsync(worker.Id, worker.SecretHash, lease.JobId, lease.LeaseToken,
+                new("Unavailable", lease.Kind, time.GetUtcNow().UtcDateTime, Error: "VisibilityUnavailable"), default);
+            time.Advance(TimeSpan.FromSeconds(11));
+        }
+
+        await RunTurnAsync(backlog[0], parallel);
+        var manual = Reply(manualSource, 44, initial.AddMinutes(-11), TaskProvenance.User("rotation-test", "Rotation test"));
+        await jobs.InsertOneAsync(manual);
+        await RunTurnAsync(manual, false);
+
+        collection = ActivatorUtilities.CreateInstance<PlatformCollectionService>(fixture.App.Services, time);
+        await RunTurnAsync(legacy, parallel);
+        await RunTurnAsync(later, parallel);
+        await RunTurnAsync(backlog[1], parallel);
+        await RunTurnAsync(backlog[2], parallel);
+        Assert.Equal("Queued", (await jobs.Find(row => row.Id == future.Id).SingleAsync()).State);
     }
 
     private static TranscodeWorker CollectionWorker(bool parallel = true, bool videos = false, string? secret = null) => new()

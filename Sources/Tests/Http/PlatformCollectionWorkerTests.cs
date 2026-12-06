@@ -299,6 +299,52 @@ public sealed class PlatformCollectionWorkerTests
         Assert.DoesNotContain("platform-session", line);
     }
 
+    [Theory]
+    [InlineData("""{"code":0,"data":{"page":{"num":2,"size":10,"count":11}}}""", "reason=Missing")]
+    [InlineData("""{"code":0,"data":{"page":{"num":2,"size":10,"count":11},"replies":"private-platform-detail"}}""", "reason=UnexpectedType, replies=String")]
+    [InlineData("""{"code":0,"data":{"page":{"num":2,"size":10,"count":11},"replies":[]}}""", "reason=EmptyWithReportedCount, replies=Array, reportedCount=11")]
+    [InlineData("""{"code":0,"data":{"page":{"num":2,"size":10,"count":11},"replies":null}}""", "reason=EmptyWithReportedCount, replies=Null, reportedCount=11")]
+    public async Task ReportsWhyAReplyPageFailedWithoutLoggingCredentialsOrResponseText(string body, string detail)
+    {
+        var diagnostics = new List<string>();
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (request, _) =>
+        {
+            Assert.Equal("/x/v2/reply/reply", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(Json(body));
+        }));
+
+        var result = await reader.ReadAsync(ReplyLease(), new("123", "SESSDATA=platform-session"),
+            default, diagnostics.Add);
+
+        Assert.Equal("Failed", result.Status);
+        Assert.Equal("InvalidResponse", result.Error);
+        Assert.Null(result.Comments);
+        var line = Assert.Single(diagnostics);
+        Assert.Equal($"Platform collection (VideoReplies, data response): API code 0, InvalidResponse (field: data.replies) (bvid={BVID}, rootRpid=12345, page=2, pageSize=10, {detail}).", line);
+        Assert.DoesNotContain("private-platform-detail", line);
+        Assert.DoesNotContain("platform-session", line);
+    }
+
+    [Theory]
+    [InlineData("""{"code":0,"data":{"page":{"num":2,"size":10,"count":10},"replies":[]}}""")]
+    [InlineData("""{"code":0,"data":{"page":{"num":2,"size":10,"count":10},"replies":null}}""")]
+    public async Task AcceptsAnEmptyReplyPageBeyondTheReportedCount(string body)
+    {
+        var diagnostics = new List<string>();
+        using var reader = new PlatformCollectionReader(new AiWorkerTestHttpHandler(respond: (_, _) =>
+            Task.FromResult(Json(body))));
+
+        var result = await reader.ReadAsync(ReplyLease(), new("123", "SESSDATA=platform-session"),
+            default, diagnostics.Add);
+
+        Assert.Equal("Complete", result.Status);
+        var page = Assert.IsType<PlatformCommentPage>(result.Comments);
+        Assert.Equal(2, page.Page);
+        Assert.Empty(page.Items);
+        Assert.False(page.HasMore);
+        Assert.Empty(diagnostics);
+    }
+
     [Fact]
     public async Task DirectoryCredentialsAreRetrievedByLeaseAndNeverForwardedToCoordinatorResults()
     {
@@ -490,6 +536,11 @@ public sealed class PlatformCollectionWorkerTests
 
     private static PlatformCollectionAssignment Lease(string kind) =>
         new("job", kind, OWNER, "token", DateTime.UtcNow.AddMinutes(2), 0.1, Bvid: kind == PlatformCollectionAssignment.VIDEO_STATISTICS ? BVID : null);
+
+    private static PlatformCollectionAssignment ReplyLease() => Lease(PlatformCollectionAssignment.VIDEO_REPLIES) with
+    {
+        Page = 2, PageSize = PlatformCollectionAssignment.COMMENT_PAGE_SIZE, Bvid = BVID, Aid = "170001", RootRpid = "12345"
+    };
 
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };
 }

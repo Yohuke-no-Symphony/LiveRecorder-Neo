@@ -90,7 +90,13 @@ internal sealed class PlatformCollectionReader : IDisposable
             var code = read.ApiCode?.ToString(CultureInfo.InvariantCulture) ?? "missing";
             var field = read.InvalidField != null && (kind == VIDEO_DIRECTORY || kind is VIDEO_COMMENTS or VIDEO_REPLIES && read.InvalidField != "data")
                 ? $" (field: {read.InvalidField})" : "";
-            log?.Invoke($"Platform collection ({kind}, {stage}): API code {code}, {result.Error}{field}.");
+            var replyContext = "";
+            if (kind == VIDEO_REPLIES && result.Error == "InvalidResponse")
+            {
+                var detail = read.InvalidDetail is { } invalidDetail ? $", {invalidDetail}" : "";
+                replyContext = FormattableString.Invariant($" (bvid={assignment.Bvid}, rootRpid={assignment.RootRpid}, page={assignment.Page}, pageSize={assignment.PageSize}{detail})");
+            }
+            log?.Invoke($"Platform collection ({kind}, {stage}): API code {code}, {result.Error}{field}{replyContext}.");
         }
 
         return result;

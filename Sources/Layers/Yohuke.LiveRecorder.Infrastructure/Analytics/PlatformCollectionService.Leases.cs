@@ -49,42 +49,29 @@ public sealed partial class PlatformCollectionService
             return null;
         }
         var occupied = clock.ParallelLeases.Where(lease => lease.UntilUtc > now).Select(lease => lease.StreamerUid).ToArray();
-        await foreach (var job in PendingJobsAsync(kinds, now, occupied, policy.ParallelCollectionEnabled, ct))
+        var eligible = PendingJobsFilter(kinds, now);
+        if (occupied.Length > 0)
         {
-            var parallel = policy.ParallelCollectionEnabled && await IsAutomaticAsync(job, ct);
-            if (parallel && (occupied.Contains(job.StreamerUid) ||
-                worker.Capabilities.ParallelPlatformCollectionVersion < PlatformCollectionAssignment.PARALLEL_EXECUTION_VERSION))
+            eligible &= JobFilter.Nin(row => row.StreamerUid, occupied) | JobFilter.Ne(row => row.Provenance!.Origin, "Automatic");
+        }
+        var videoKinds = kinds.Where(kind => kind != FOLLOWERS).ToArray();
+        var automaticParents = new Dictionary<string, bool>(StringComparer.Ordinal);
+        await foreach (var first in PendingJobsAsync(eligible, policy.ParallelCollectionEnabled || videoKinds.Length > 0 ? null : 32, ct))
+        {
+            var automatic = (policy.ParallelCollectionEnabled || first.Kind != FOLLOWERS) &&
+                await IsAutomaticAsync(first, automaticParents, ct);
+            var parallel = policy.ParallelCollectionEnabled && automatic;
+            var (ready, accountId) = await CheckClaimAsync(first, policy, clock, worker, occupied, parallel, now, ct);
+            if (!ready)
             {
                 continue;
             }
-            if (!await SourceEnabledAsync(job, ct))
+            var job = first;
+            var rotate = automatic && first.Kind != FOLLOWERS;
+            if (rotate)
             {
-                await FinishAsync(job, "Cancelled", "SourceUnavailable", ct);
-                continue;
-            }
-            if (job.Attempts >= MAX_ATTEMPTS)
-            {
-                await FinishAsync(job, "Failed", "RequestFailed", ct);
-                continue;
-            }
-            string? accountId = null;
-            if (RequiresPlatformAccount(job.Kind))
-            {
-                var account = await coordinator.SelectAccountAsync(bilibili, policy, clock, job.PaginationAccountId, parallel, ct);
-                accountId = account.Id;
-                if (accountId is null)
-                {
-                    if (!account.Busy)
-                    {
-                        await UpdateJobAsync(job, JobUpdate.Set(row => row.State, "WaitingForAccount")
-                            .Set(row => row.Error, "AccountUnavailable").Set(row => row.DueAtUtc, now.AddMinutes(1)), ct);
-                    }
-                    continue;
-                }
-            }
-            if (!await coordinator.CanIssueAsync(clock, policy, parallel, workerId, job.StreamerUid, ct))
-            {
-                continue;
+                (job, accountId) = await SelectAutomaticVideoClaimAsync(first, accountId, videoKinds, policy, clock, worker,
+                    occupied, parallel, now, automaticParents, ct);
             }
             var token = TranscodeWorkerService.NewSecret();
             var hash = TranscodeWorkerService.SecretHash(token);
@@ -122,6 +109,10 @@ public sealed partial class PlatformCollectionService
                 await Threads.UpdateOneAsync(row => row.Id == threadId,
                     ThreadUpdate.Max(row => row.LastAttemptedAtUtc, now), cancellationToken: ct);
             }
+            if (rotate)
+            {
+                await SaveAutomaticVideoCursorAsync(job.StreamerUid, ct);
+            }
             return new(job.Id, job.Kind, job.StreamerUid, token, until, policy.RequestIntervalSeconds, job.Page,
                 job.Kind switch
                 {
@@ -134,18 +125,16 @@ public sealed partial class PlatformCollectionService
         return null;
     }
 
-    private async IAsyncEnumerable<PlatformCollectionJob> PendingJobsAsync(List<string> kinds, DateTime now,
-        string[] occupied, bool parallelEnabled, [EnumeratorCancellation] CancellationToken ct)
-    {
-        var eligible = JobFilter.Where(row => row.IsActive && kinds.Contains(row.Kind) && row.DueAtUtc <= now &&
+    private static FilterDefinition<PlatformCollectionJob> PendingJobsFilter(IReadOnlyCollection<string> kinds, DateTime now) =>
+        JobFilter.Where(row => row.IsActive && kinds.Contains(row.Kind) && row.DueAtUtc <= now &&
             (row.LeaseUntilUtc == null || row.LeaseUntilUtc <= now));
-        if (occupied.Length > 0)
-        {
-            eligible &= JobFilter.Nin(row => row.StreamerUid, occupied) | JobFilter.Ne(row => row.Provenance!.Origin, "Automatic");
-        }
+
+    private async IAsyncEnumerable<PlatformCollectionJob> PendingJobsAsync(FilterDefinition<PlatformCollectionJob> eligible,
+        int? limit, [EnumeratorCancellation] CancellationToken ct)
+    {
         using var pending = await Jobs.Find(eligible, new FindOptions { BatchSize = 32 })
             .SortBy(row => row.DueAtUtc).ThenBy(row => row.CreatedAtUtc).ThenBy(row => row.Id)
-            .Limit(parallelEnabled ? null : 32).ToCursorAsync(ct);
+            .Limit(limit).ToCursorAsync(ct);
         while (await pending.MoveNextAsync(ct))
         {
             foreach (var job in pending.Current)
@@ -297,16 +286,6 @@ public sealed partial class PlatformCollectionService
         job.LeaseTokenHash == hash && job.LeaseUntilUtc > Now;
 
     private static string LeaseHash(string token) => token.Length is > 0 and <= 256 ? TranscodeWorkerService.SecretHash(token) : throw Invalid();
-
-    private async Task<bool> IsAutomaticAsync(PlatformCollectionJob job, CancellationToken ct)
-    {
-        if (job.Provenance is not null)
-        {
-            return job.Provenance.Origin == "Automatic";
-        }
-        return job.DirectoryJobId is { } directory &&
-            await Jobs.Find(row => row.Id == directory && row.Provenance!.Origin == "Automatic").AnyAsync(ct);
-    }
 
     private async Task<TranscodeWorker> RequireWorkerAsync(string id, string credentialHash, CancellationToken ct)
     {
