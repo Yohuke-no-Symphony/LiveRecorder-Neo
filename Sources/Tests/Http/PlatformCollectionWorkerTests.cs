@@ -302,8 +302,6 @@ public sealed class PlatformCollectionWorkerTests
     [Theory]
     [InlineData("""{"code":0,"data":{"page":{"num":2,"size":10,"count":11}}}""", "reason=Missing")]
     [InlineData("""{"code":0,"data":{"page":{"num":2,"size":10,"count":11},"replies":"private-platform-detail"}}""", "reason=UnexpectedType, replies=String")]
-    [InlineData("""{"code":0,"data":{"page":{"num":2,"size":10,"count":11},"replies":[]}}""", "reason=EmptyWithReportedCount, replies=Array, reportedCount=11")]
-    [InlineData("""{"code":0,"data":{"page":{"num":2,"size":10,"count":11},"replies":null}}""", "reason=EmptyWithReportedCount, replies=Null, reportedCount=11")]
     public async Task ReportsWhyAReplyPageFailedWithoutLoggingCredentialsOrResponseText(string body, string detail)
     {
         var diagnostics = new List<string>();
@@ -342,6 +340,7 @@ public sealed class PlatformCollectionWorkerTests
         Assert.Equal(2, page.Page);
         Assert.Empty(page.Items);
         Assert.False(page.HasMore);
+        Assert.False(page.HasSkippedReplies);
         Assert.Empty(diagnostics);
     }
 
@@ -539,7 +538,8 @@ public sealed class PlatformCollectionWorkerTests
 
     private static PlatformCollectionAssignment ReplyLease() => Lease(PlatformCollectionAssignment.VIDEO_REPLIES) with
     {
-        Page = 2, PageSize = PlatformCollectionAssignment.COMMENT_PAGE_SIZE, Bvid = BVID, Aid = "170001", RootRpid = "12345"
+        Page = 2, PageSize = PlatformCollectionAssignment.COMMENT_PAGE_SIZE, Bvid = BVID, Aid = "170001", RootRpid = "12345",
+        AcceptsPartialReplyPages = true
     };
 
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };

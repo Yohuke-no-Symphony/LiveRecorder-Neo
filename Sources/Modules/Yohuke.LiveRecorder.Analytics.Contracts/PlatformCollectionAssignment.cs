@@ -20,6 +20,8 @@ public sealed record PlatformCollectionAssignment(string JobId, string Kind, str
     public const int MAX_PINNED_COMMENTS = 3;
     public const int MAX_PAGE_SIZE = 50;
 
+    public bool AcceptsPartialReplyPages { get; init; }
+
     /// <inheritdoc />
     public override string ToString() => $"Platform collection {JobId} ({Kind})";
 }

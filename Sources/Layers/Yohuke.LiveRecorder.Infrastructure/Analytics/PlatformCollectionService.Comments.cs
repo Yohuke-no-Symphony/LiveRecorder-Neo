@@ -93,9 +93,14 @@ public sealed partial class PlatformCollectionService
         var passedCutoff = isRoot && job.Page > 1 && job.CommentCutoffUtc.HasValue && page.Items.Length > 0 &&
             page.Items.All(item => item.PublishedAtUtc < job.CommentCutoffUtc);
         var more = page.HasMore && !passedCutoff;
+        var incompletePages = job.IncompleteReplyPages + (page.HasSkippedReplies ? 1 : 0);
         var update = JobUpdate.Set(row => row.CompletedTokenHash, job.LeaseTokenHash)
             .Set(row => row.ObservedAtUtc, observedAt).Set(row => row.Error, null)
-            .Set(row => row.CompletedPages, job.Page).Inc(row => row.ItemCount, page.Items.Length);
+            .Set(row => row.CompletedPages, job.Page - incompletePages).Inc(row => row.ItemCount, page.Items.Length);
+        if (page.HasSkippedReplies)
+        {
+            update = update.Set(row => row.IncompleteReplyPages, incompletePages);
+        }
         if (isRoot && job.Page == 1)
         {
             update = update.Set(row => row.FirstCommentPageReceivedAtUtc, receivedAt);
@@ -129,7 +134,7 @@ public sealed partial class PlatformCollectionService
                 await QueueRepliesAsync(job, thread, ct);
             }
         }
-        if (!isRoot)
+        if (!isRoot && incompletePages == 0)
         {
             var threadId = ThreadId(job, job.RootRpid!);
             await Threads.UpdateOneAsync(row => row.Id == threadId,
@@ -137,8 +142,10 @@ public sealed partial class PlatformCollectionService
                 cancellationToken: ct);
         }
         var finished = Now;
-        await UpdateJobAsync(job, update.Set(row => row.State, "Completed").Set(row => row.IsActive, false)
-            .Set(row => row.FinishedAtUtc, finished).Set(row => row.PublishedAtUtc, finished), ct);
+        update = update.Set(row => row.IsActive, false).Set(row => row.FinishedAtUtc, finished);
+        await UpdateJobAsync(job, incompletePages > 0
+            ? update.Set(row => row.State, "Skipped")
+            : update.Set(row => row.State, "Completed").Set(row => row.PublishedAtUtc, finished), ct);
     }
 
     private async Task TrackThreadAsync(PlatformCollectionJob job, PlatformCommentItem item, CancellationToken ct)
@@ -178,7 +185,7 @@ public sealed partial class PlatformCollectionService
         if (!NumericId(page.Aid) || page.Page is < 1 or int.MaxValue || page.PageSize != size || page.Items is null ||
             page.Items.Length > maxItems || (isRoot ? page.RootRpid is not null : !NumericId(page.RootRpid!)) ||
             (isRoot && page.HasMore ? string.IsNullOrWhiteSpace(page.NextCursor) || page.NextCursor.Length > 2048 : page.NextCursor is not null) ||
-            page.HasMore && page.Items.Length == 0)
+            isRoot && page.HasSkippedReplies || page.HasMore && page.Items.Length == 0 && !page.HasSkippedReplies)
         {
             return false;
         }

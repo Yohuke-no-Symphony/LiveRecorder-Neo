@@ -77,6 +77,13 @@ internal sealed class PlatformCollectionReader : IDisposable
     {
         var observed = read.DuringWbiSigning ? started : read.ResponseReceivedAtUtc?.UtcDateTime ?? started;
         var kind = assignment.Kind;
+        if (kind == VIDEO_REPLIES && read.Status == BilibiliReadStatus.IncompletePage && read.Data is BilibiliCommentPage partialPage)
+        {
+            log?.Invoke(FormattableString.Invariant($"Platform collection ({kind}): skipped replies (bvid={assignment.Bvid}, rootRpid={assignment.RootRpid}, page={partialPage.Page}, pageSize={partialPage.PageSize}, {read.InvalidDetail})."));
+            return assignment.AcceptsPartialReplyPages
+                ? Comments(partialPage, kind, observed, hasSkippedReplies: true)
+                : new("Unavailable", kind, observed, Error: "VisibilityUnavailable");
+        }
         var result = read.Data is { } data && read.Status is BilibiliReadStatus.Success or BilibiliReadStatus.IncompletePage
             ? map(data, observed)
             : Failure(read, kind, observed);
@@ -148,14 +155,15 @@ internal sealed class PlatformCollectionReader : IDisposable
             assignment.StreamerUid, data.ViewCount, data.LikeCount, data.CoinCount, data.FavoriteCount, data.CommentCount));
     }
 
-    private static PlatformCollectionResult Comments(BilibiliCommentPage data, string kind, DateTime observed)
+    private static PlatformCollectionResult Comments(BilibiliCommentPage data, string kind, DateTime observed, bool hasSkippedReplies = false)
     {
         var items = data.Items.Select(item => new PlatformCommentItem(item.Rpid.ToString(CultureInfo.InvariantCulture),
             item.Uid.ToString(CultureInfo.InvariantCulture), item.Name, item.Text, item.PublishedAtUtc.UtcDateTime,
             item.RootRpid?.ToString(CultureInfo.InvariantCulture), item.ParentRpid?.ToString(CultureInfo.InvariantCulture),
             item.Likes, item.ReplyCount, item.Emoticons?.Select(image => new PlatformCommentEmoticon(image.Text, image.Url)).ToArray())).ToArray();
         return new("Complete", kind, observed, Comments: new(data.Aid.ToString(CultureInfo.InvariantCulture),
-            data.RootRpid?.ToString(CultureInfo.InvariantCulture), data.Page, data.PageSize, data.HasMore, items, data.NextCursor));
+            data.RootRpid?.ToString(CultureInfo.InvariantCulture), data.Page, data.PageSize, data.HasMore, items, data.NextCursor)
+            { HasSkippedReplies = hasSkippedReplies });
     }
 
     private static long Validate(PlatformCollectionAssignment assignment)

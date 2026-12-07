@@ -885,6 +885,82 @@ public sealed class PlatformCollectionTests
     }
 
     [MongoHttpFact]
+    public async Task SkipsAnEmptyReplyPageAndArchivesLaterRepliesWithoutMarkingTheThreadFullyScanned()
+    {
+        const string BVID = "BV0000000001";
+        const string AID = "51";
+        const string ROOT = "111";
+        const string OTHER_ROOT = "222";
+        await using var fixture = await HttpServerFixture.CreateAsync();
+        var (service, time, worker, target) = await PrepareAsync(fixture, true);
+        await UpdatePolicyAsync(fixture, policy => policy with { VideoCommentsEnabled = true });
+        await fixture.Context.Collection<TranscodeWorker>("transcodeWorkers").UpdateOneAsync(row => row.Id == worker.Id,
+            Builders<TranscodeWorker>.Update.Set(row => row.Capabilities.PlatformCommentExecutionVersion,
+                PlatformCollectionAssignment.COMMENT_EXECUTION_VERSION));
+        var now = time.GetUtcNow().UtcDateTime;
+        var jobs = fixture.Context.Collection<PlatformCollectionJob>(PlatformCollectionJob.COLLECTION);
+        await jobs.InsertOneAsync(new()
+        {
+            Kind = PlatformCollectionAssignment.VIDEO_COMMENTS, StreamerId = target.Id, StreamerUid = target.Uid.ToString(),
+            DirectoryJobId = "directory", StatisticsBatchId = "batch", Bvid = BVID, Aid = AID, CreatedAtUtc = now, DueAtUtc = now
+        });
+
+        async Task<PlatformCollectionAssignment> Claim(string? root, int page)
+        {
+            time.Advance(TimeSpan.FromSeconds(11));
+            var lease = Assert.IsType<PlatformCollectionAssignment>(await service.ClaimAsync(worker.Id, worker.SecretHash, default));
+            Assert.Equal(root, lease.RootRpid);
+            Assert.Equal(page, lease.Page);
+            await service.CredentialsAsync(worker.Id, worker.SecretHash, lease.JobId, lease.LeaseToken, default);
+            return lease;
+        }
+        Task Report(PlatformCollectionAssignment lease, PlatformCommentPage page) =>
+            service.CompleteAsync(worker.Id, worker.SecretHash, lease.JobId, lease.LeaseToken,
+                new(page.HasMore ? "Running" : "Complete", lease.Kind, time.GetUtcNow().UtcDateTime, Comments: page), default);
+        PlatformCommentItem Item(string rpid, string? root, long count = 0) =>
+            new(rpid, "60", "观众", rpid, now, root, root, 0, count);
+
+        var roots = await Claim(null, 1);
+        await Report(roots, new(AID, null, 1, roots.PageSize, false, [Item(ROOT, null, 21), Item(OTHER_ROOT, null, 1)]));
+        await jobs.UpdateOneAsync(row => row.RootRpid == OTHER_ROOT,
+            Builders<PlatformCollectionJob>.Update.Set(row => row.DueAtUtc, now.AddMinutes(1)));
+        var first = await Claim(ROOT, 1);
+        Assert.True(first.AcceptsPartialReplyPages);
+        var firstPage = Enumerable.Range(301, first.PageSize).Select(id => Item(id.ToString(), ROOT)).ToArray();
+        await Report(first, new(AID, ROOT, 1, first.PageSize, true, firstPage));
+        var second = await Claim(ROOT, 2);
+        var gap = new PlatformCommentPage(AID, ROOT, 2, second.PageSize, true, []) { HasSkippedReplies = true };
+        await Report(second, gap);
+        await Report(second, gap);
+        var inProgress = await jobs.Find(row => row.Id == first.JobId).SingleAsync();
+        Assert.Equal("Running", inProgress.State);
+        Assert.Equal(3, inProgress.Page);
+        Assert.Equal(1, inProgress.CompletedPages);
+        Assert.Equal(firstPage.Length, inProgress.ItemCount);
+
+        var last = await Claim(ROOT, 3);
+        var lastPage = new PlatformCommentPage(AID, ROOT, 3, last.PageSize, false, [Item("321", ROOT)]);
+        await Report(last, lastPage);
+        await Report(last, lastPage);
+        var finished = await jobs.Find(row => row.Id == first.JobId).SingleAsync();
+        Assert.Equal("Skipped", finished.State);
+        Assert.False(finished.IsActive);
+        Assert.Equal(2, finished.CompletedPages);
+        Assert.Equal(firstPage.Length + 1, finished.ItemCount);
+        time.Advance(TimeSpan.FromMinutes(1));
+        var other = await Claim(OTHER_ROOT, 1);
+        await Report(other, new(AID, OTHER_ROOT, 1, other.PageSize, false, [Item("401", OTHER_ROOT)]));
+        Assert.Equal("Completed", (await jobs.Find(row => row.Id == other.JobId).SingleAsync()).State);
+        var threads = fixture.Context.Collection<PlatformCommentThread>(PlatformCommentThread.COLLECTION);
+        Assert.Null((await threads.Find(row => row.Rpid == ROOT).SingleAsync()).ScannedReplyCount);
+        Assert.Equal(1, (await threads.Find(row => row.Rpid == OTHER_ROOT).SingleAsync()).ScannedReplyCount);
+        var archive = fixture.App.Services.GetRequiredService<VideoCommentArchive>();
+        var archived = await archive.ThreadAsync(target.Id, BVID, ROOT, 1, time.GetUtcNow().UtcDateTime, default);
+        Assert.Equal(firstPage.Select(item => item.Rpid).Append("321"), archived.Items.Select(item => item.Rpid));
+        Assert.Equal("Partial", archived.Coverage);
+    }
+
+    [MongoHttpFact]
     public async Task ClearedCommentArchiveRequiresASuccessfulFullScanBeforeIncrementalCollection()
     {
         await using var fixture = await HttpServerFixture.CreateAsync();

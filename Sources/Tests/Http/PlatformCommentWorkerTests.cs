@@ -53,18 +53,80 @@ public sealed class PlatformCommentWorkerTests
             code = 0, data = new { page = new { num = 2, size = 10, count = 11 }, root = new { oid = 170001, rpid = ROOT },
                 replies = new[] { Row("301", ROOT, "300") } }
         };
-        var lease = Lease(VIDEO_REPLIES) with { Page = 2 };
+        var lease = Lease(VIDEO_REPLIES) with { Page = 2, AcceptsPartialReplyPages = true };
         var body = JsonSerializer.Serialize(response);
         var result = await ReadFixtureAsync(lease, body);
         var page = Assert.IsType<PlatformCommentPage>(result.Comments);
         Assert.False(page.HasMore);
+        Assert.False(page.HasSkippedReplies);
         Assert.Null(page.NextCursor);
         var item = Assert.Single(page.Items);
         Assert.Equal(ROOT, item.RootRpid);
         Assert.Equal("300", item.ParentRpid);
         Assert.Equal(DateTimeKind.Utc, item.PublishedAtUtc.Kind);
         var mismatched = await ReadFixtureAsync(lease with { RootRpid = "100" }, body);
+        Assert.Equal("Failed", mismatched.Status);
         Assert.Equal("InvalidResponse", mismatched.Error);
+        Assert.Null(mismatched.Comments);
+        var wrongPage = await ReadFixtureAsync(lease with { Page = 1 }, body);
+        Assert.Equal("Failed", wrongPage.Status);
+        Assert.Equal("InvalidResponse", wrongPage.Error);
+        Assert.Null(wrongPage.Comments);
+    }
+
+    [Fact]
+    public async Task PreservesReadableRepliesAroundInvalidItemsOnlyWhenTheLeaseAcceptsPartialPages()
+    {
+        var response = new
+        {
+            code = 0,
+            data = new
+            {
+                page = new { num = 1, size = 10, count = 4 },
+                replies = new[]
+                {
+                    Row("301", ROOT, ROOT), Row("302", "100", "100"),
+                    Row("303", ROOT, ROOT, new { message = new string('x', 4097) }), Row("304", ROOT, "301")
+                }
+            }
+        };
+        var body = JsonSerializer.Serialize(response);
+        var lease = Lease(VIDEO_REPLIES);
+        var result = await ReadFixtureAsync(lease with { AcceptsPartialReplyPages = true }, body);
+        Assert.Equal("Complete", result.Status);
+        var page = Assert.IsType<PlatformCommentPage>(result.Comments);
+        Assert.True(page.HasSkippedReplies);
+        Assert.False(page.HasMore);
+        Assert.Equal(["301", "304"], page.Items.Select(item => item.Rpid));
+
+        var legacy = await ReadFixtureAsync(lease, body);
+        Assert.Equal("Unavailable", legacy.Status);
+        Assert.Equal("VisibilityUnavailable", legacy.Error);
+        Assert.Null(legacy.Comments);
+    }
+
+    [Theory]
+    [InlineData(1, 1, true, false)]
+    [InlineData(2, 21, true, true)]
+    [InlineData(2, 21, false, true)]
+    [InlineData(2, 11, false, false)]
+    public async Task MarksEmptyReplyPagesInsideTheReportedCountAndUsesTheCountForContinuation(
+        int pageNumber, int count, bool emptyArray, bool hasMore)
+    {
+        var body = JsonSerializer.Serialize(new
+        {
+            code = 0,
+            data = new { page = new { num = pageNumber, size = 10, count }, replies = emptyArray ? Array.Empty<object>() : null }
+        });
+        var lease = Lease(VIDEO_REPLIES) with { Page = pageNumber, AcceptsPartialReplyPages = true };
+        var result = await ReadFixtureAsync(lease, body);
+        Assert.Equal("Complete", result.Status);
+        var page = Assert.IsType<PlatformCommentPage>(result.Comments);
+        Assert.Equal(pageNumber, page.Page);
+        Assert.Equal(ROOT, page.RootRpid);
+        Assert.Empty(page.Items);
+        Assert.True(page.HasSkippedReplies);
+        Assert.Equal(hasMore, page.HasMore);
     }
 
     [Theory]
@@ -117,7 +179,8 @@ public sealed class PlatformCommentWorkerTests
     [InlineData(VIDEO_COMMENTS, """{"code":0,"data":{"cursor":{"is_end":true,"all_count":2},"replies":null}}""", "Unavailable", "VisibilityUnavailable")]
     [InlineData(VIDEO_COMMENTS, """{"code":0,"data":{"page":{"num":0,"size":0,"count":0},"replies":null}}""", "Failed", "InvalidResponse")]
     [InlineData(VIDEO_COMMENTS, """{"code":0,"data":{"cursor":{"is_end":false,"next":2},"replies":null}}""", "Failed", "InvalidResponse")]
-    [InlineData(VIDEO_REPLIES, """{"code":0,"data":{"page":{"num":1,"size":10,"count":3},"replies":null}}""", "Failed", "InvalidResponse")]
+    [InlineData(VIDEO_REPLIES, """{"code":0,"data":{"page":{"num":1,"size":10,"count":3},"replies":null}}""", "Unavailable", "VisibilityUnavailable")]
+    [InlineData(VIDEO_REPLIES, """{"code":0,"data":{"page":{"num":1,"size":10,"count":1},"replies":[]}}""", "Unavailable", "VisibilityUnavailable")]
     [InlineData(VIDEO_REPLIES, """{"code":0,"data":{"page":{"num":1,"size":10,"count":0},"replies":[]}}""", "Complete", null)]
     [InlineData(VIDEO_REPLIES, """{"code":12002,"message":"评论区已关闭"}""", "Unavailable", "CommentsClosed")]
     [InlineData(VIDEO_COMMENTS, """{"code":-403}""", "Unavailable", "VisibilityUnavailable")]

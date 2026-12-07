@@ -165,6 +165,25 @@ public sealed class PlatformCollectionTaskStagesTests
     }
 
     [Fact]
+    public void SkippedReplyThreadsAreProcessedWithoutAddingCommentsOrFailingTheStage()
+    {
+        var job = new PlatformCollectionJob
+        {
+            Kind = PlatformCollectionAssignment.VIDEO_DIRECTORY, State = "Completed", DirectoryComplete = true,
+            StatisticsScheduledAtUtc = CREATED
+        };
+        var replies = new PlatformVideoStatisticsTaskSummary(935, 0, 0, 934, 0, 0, 1, CompletedPages: 934);
+        var stage = Assert.Single(PlatformCollectionTaskStages.Summarize(job, replies: replies), item => item.Id == "CollectingVideoReplies");
+
+        Assert.Equal("Completed", stage.State);
+        Assert.Null(stage.Error);
+        Assert.Equal(935, Assert.Single(stage.Metrics, item => item.Key == "completedThreads").Value);
+        Assert.Equal(1, Assert.Single(stage.Metrics, item => item.Key == "skippedThreads").Value);
+        Assert.Equal(934, Assert.Single(stage.Metrics, item => item.Key == "completedPages").Value);
+        Assert.Equal(0, Assert.Single(stage.Metrics, item => item.Key == "collectedComments").Value);
+    }
+
+    [Fact]
     public void CancelledDispatchReportsActualSuccessAndUnqueuedVideosSeparately()
     {
         var job = new PlatformCollectionJob

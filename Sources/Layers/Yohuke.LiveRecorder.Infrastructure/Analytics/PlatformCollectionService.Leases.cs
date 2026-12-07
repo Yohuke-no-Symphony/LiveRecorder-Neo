@@ -120,7 +120,7 @@ public sealed partial class PlatformCollectionService
                     VIDEO_REPLIES => PlatformCollectionAssignment.COMMENT_PAGE_SIZE,
                     _ => PAGE_SIZE
                 }, job.Bvid, job.Aid, job.RootRpid, job.DirectoryJobId, job.CommentCursor, AcceptsPageProgress: true,
-                RequiresRequestPermit: parallel);
+                RequiresRequestPermit: parallel) { AcceptsPartialReplyPages = job.Kind == VIDEO_REPLIES };
         }
         return null;
     }

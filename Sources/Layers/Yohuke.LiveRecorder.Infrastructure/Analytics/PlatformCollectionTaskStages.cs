@@ -191,8 +191,12 @@ public static class PlatformCollectionTaskStages
         List<TaskMetric> metrics = [new("completedPages", work.CompletedPages), new("collectedComments", work.CollectedComments)];
         if (id == "CollectingVideoReplies")
         {
-            metrics.Add(new("completedThreads", work.Completed));
+            metrics.Add(new("completedThreads", work.Completed + work.Skipped));
             metrics.Add(new("expectedThreads", work.Total));
+            if (work.Skipped > 0)
+            {
+                metrics.Add(new("skippedThreads", work.Skipped));
+            }
         }
         return Stage(id, state, work.StartedAtUtc, state is "Running" or "Waiting" ? null : work.FinishedAtUtc,
             BatchSubstate(state, work), work.Error, metrics, Progress(processed, work.Total));
