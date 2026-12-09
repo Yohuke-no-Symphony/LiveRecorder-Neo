@@ -624,7 +624,7 @@ describe('播放源定位与请求取消', () =>
     expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
   })
 
-  it('拖动时独立加载并定位预览帧，松手后主播放器跳转并恢复播放', async () =>
+  it('连续拖动等待首个预览帧，加载最新落点时保留画面，松手后主播放器恢复播放', async () =>
   {
     const state = setupControlledPlayer()
     await flushPromises()
@@ -632,26 +632,36 @@ describe('播放源定位与请求取消', () =>
     await state.player.get('.video-stage').trigger('click')
     const play = vi.mocked(HTMLMediaElement.prototype.play)
     const playCount = play.mock.calls.length
+    const drawImage = vi.fn()
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D)
 
     const timeline = state.wrapper.findComponent(PlaybackTimeline)
     timeline.vm.$emit('update:modelValue', 6001)
     timeline.vm.$emit('start')
     await flushPromises()
     const preview = state.wrapper.get<HTMLVideoElement>('.preview-frame video').element
+    Object.defineProperties(preview, { videoWidth: { value: 1280 }, videoHeight: { value: 720 } })
+    timeline.vm.$emit('update:modelValue', 6200)
+    await vi.advanceTimersByTimeAsync(650)
+    timeline.vm.$emit('update:modelValue', 7456)
+    await vi.advanceTimersByTimeAsync(650)
+    expect(state.wrapper.get('.timeline-scrub-time').text()).toBe('00:00:07.456')
+    expect(drawImage).not.toHaveBeenCalled()
     readyVideo(preview)
     await flushPromises()
-    expect(state.wrapper.get('.timeline-scrub-time').text()).toBe('00:00:06.001')
+    expect(drawImage).toHaveBeenCalledWith(preview, 0, 0, 320, 180)
     expect(state.wrapper.find('.preview-placeholder').exists()).toBe(false)
     expect(preview.currentTime).toBeCloseTo(6.001)
     expect(state.element.currentTime).toBe(0)
     expect(state.offsetMs.value).toBe(0)
     expect(play).toHaveBeenCalledTimes(playCount)
 
-    timeline.vm.$emit('update:modelValue', 7456)
-    await flushPromises()
-    expect(state.wrapper.get('.timeline-scrub-time').text()).toBe('00:00:07.456')
     await vi.advanceTimersByTimeAsync(120)
+    expect(drawImage).toHaveBeenCalledOnce()
+    expect(state.wrapper.find('.preview-placeholder').exists()).toBe(false)
     readyVideo(preview)
+    await flushPromises()
+    expect(drawImage).toHaveBeenCalledTimes(2)
     expect(preview.currentTime).toBeCloseTo(7.456)
     expect(state.loadWindow).toHaveBeenCalledTimes(2)
     expect(state.offsetMs.value).toBe(0)

@@ -1,7 +1,8 @@
 <template>
   <div class="preview-frame">
     <video ref="video" crossorigin="use-credentials" muted playsinline preload="metadata"/>
-    <div v-if="loading || gap || error" class="preview-placeholder" :class="{ 'preview-loading': loading }">
+    <canvas v-show="hasFrame" ref="frame" class="preview-image"/>
+    <div v-if="!hasFrame || gap || error" class="preview-placeholder" :class="{ 'preview-loading': loading }">
       <span v-if="gap">{{ t('components.events.gap') }}</span>
       <span v-else-if="error">{{ t('components.player.loadFailed') }}</span>
     </div>
@@ -9,7 +10,7 @@
 </template>
 
 <script setup lang="ts">
-import {onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {onBeforeUnmount, ref, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {usePlaybackController} from '@/composables/usePlaybackController'
 import type {PlaybackWindow, TimelineGap} from '@/models/media'
@@ -24,10 +25,12 @@ const props = defineProps<{
 }>()
 
 const FRAME_INTERVAL_MS = 120
-const IN_FLIGHT_FRAME_INTERVAL_MS = 600
+const FRAME_WIDTH = 320
 
 const {t} = useI18n()
 const video = ref<HTMLVideoElement>()
+const frame = ref<HTMLCanvasElement>()
+const hasFrame = ref(false)
 const currentMs = ref(props.offsetMs)
 const {loading, gap, error, muted, seek} = usePlaybackController({
   video, currentMs, scrubbing: ref(false),
@@ -39,38 +42,49 @@ const {loading, gap, error, muted, seek} = usePlaybackController({
 })
 muted.value = true
 
-let lastSeekAt = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 
-function clearTimer(): void {
-  clearTimeout(timer)
-  timer = undefined
+function captureFrame(): void {
+  const element = video.value
+  const image = frame.value
+  if (!element || !image || gap.value || error.value || element.seeking || element.readyState < 2 || !element.videoWidth || !element.videoHeight) {
+    return
+  }
+  const context = image.getContext('2d')
+  if (!context) {
+    return
+  }
+  const width = Math.min(FRAME_WIDTH, element.videoWidth)
+  const height = Math.max(1, Math.round(width * element.videoHeight / element.videoWidth))
+  if (image.width !== width || image.height !== height) {
+    image.width = width
+    image.height = height
+  }
+  context.drawImage(element, 0, 0, width, height)
+  hasFrame.value = true
 }
 
 function queueFrame(): void {
-  if (timer !== undefined || props.offsetMs === currentMs.value) {
+  if (loading.value || timer !== undefined || props.offsetMs === currentMs.value) {
     return
   }
-  const interval = loading.value ? IN_FLIGHT_FRAME_INTERVAL_MS : FRAME_INTERVAL_MS
   timer = setTimeout(() => {
     timer = undefined
-    if (props.offsetMs !== currentMs.value) {
-      lastSeekAt = performance.now()
+    if (!loading.value && props.offsetMs !== currentMs.value) {
       void seek(props.offsetMs)
     }
-  }, Math.max(0, lastSeekAt + interval - performance.now()))
+  }, FRAME_INTERVAL_MS)
 }
 
 watch(() => props.offsetMs, queueFrame)
 watch(loading, value => {
   if (!value) {
-    clearTimer()
+    captureFrame()
     queueFrame()
   }
-})
-onMounted(() => { lastSeekAt = performance.now() })
+}, {flush: 'post'})
 onBeforeUnmount(() => {
-  clearTimer()
+  clearTimeout(timer)
   const element = video.value
   if (element?.hasAttribute('src')) {
     element.removeAttribute('src')
@@ -86,11 +100,17 @@ onBeforeUnmount(() => {
   background: #000;
 }
 
-video {
+video, .preview-image {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.preview-image {
+  background: #000;
 }
 
 .preview-placeholder {

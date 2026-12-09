@@ -1,5 +1,11 @@
 <template>
   <div class="playback-timeline">
+    <div v-if="previewing && durationMs > 0" class="timeline-scrub-preview" aria-hidden="true"
+         :style="{ '--preview-position': `${previewOffset / durationMs * 100}%` }">
+      <div v-if="previewGap" class="timeline-scrub-gap">{{ t('components.events.gap') }}</div>
+      <slot v-else name="scrub-preview" :offset-ms="previewTarget"/>
+      <div class="timeline-scrub-time mono">{{ formatTimecode(previewOffset) }}</div>
+    </div>
     <div v-if="timeline || bookmarks?.length || loading || error" class="timeline-legend">
       <template v-if="timeline">
         <button class="timeline-filter heat-filter" type="button" :aria-pressed="showHeat"
@@ -66,12 +72,6 @@
       </div>
       <div class="timeline-gaps" aria-hidden="true"><span v-for="item in normalizedGaps" :key="item.startMs"
                                                           :style="{ left: `${item.startMs / durationMs * 100}%`, width: `${(item.endMs - item.startMs) / durationMs * 100}%` }"/>
-      </div>
-      <div v-if="previewing && durationMs > 0" class="timeline-scrub-preview" aria-hidden="true"
-           :style="{ '--preview-position': `${previewOffset / durationMs * 100}%` }">
-        <div v-if="previewGap" class="timeline-scrub-gap">{{ t('components.events.gap') }}</div>
-        <slot v-else name="scrub-preview" :offset-ms="previewTarget"/>
-        <div class="timeline-scrub-time mono">{{ formatTimecode(previewOffset) }}</div>
       </div>
       <v-slider :model-value="modelValue" :max="Math.max(durationMs, 1)" :step="1" color="primary" track-color="white"
                 track-opacity="0.17" thumb-size="12" track-size="4" hide-details density="compact"
@@ -246,6 +246,7 @@ function showBookmarkDetail(bookmark: SessionBookmark): void {
 
 <style scoped>
 .playback-timeline {
+  position: relative;
   min-width: 0;
 }
 
