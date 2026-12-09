@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { i18n } from '../src/plugins/i18n'
 import type { PlaybackWindow } from '../src/models/media'
+import type { PlaybackLoadOptions } from '../src/models/playbackLoadOptions'
 import MediaPlayer from '../src/components/player/MediaPlayer.vue'
 import PlaybackTimeline from '../src/components/player/PlaybackTimeline.vue'
 
@@ -60,12 +61,39 @@ describe('用户导航与自动续播', () =>
     timeline.vm.$emit('start')
     await vi.advanceTimersByTimeAsync(200)
     expect(wrapper.emitted('navigate')).toBeUndefined()
-    expect(loadWindow).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.timeline-scrub-time').text()).toBe('00:00:07.000')
+    expect(loadWindow.mock.calls.map(([offsetMs]) => offsetMs)).toEqual([0, 7000])
     timeline.vm.$emit('update:modelValue', 8000)
     timeline.vm.$emit('end')
     await flushPromises()
     expect(wrapper.emitted('navigate')).toHaveLength(1)
     expect(loadWindow.mock.calls.at(-1)?.[0]).toBe(8000)
+    expect(wrapper.find('.timeline-scrub-preview').exists()).toBe(false)
+  })
+  it('拖到断流空档隐藏预览视频并取消在途请求，触摸取消后恢复到原播放位置', async () =>
+  {
+    const { wrapper, loadWindow } = mountPlayer()
+    await wrapper.setProps({ gaps: [{ startMs: 4000, endMs: 6000 }] })
+    await flushPromises()
+    const timeline = wrapper.findComponent(PlaybackTimeline)
+    const pending = vi.fn((_offsetMs: number, _options?: PlaybackLoadOptions) => new Promise<PlaybackWindow>(() => {}))
+    await wrapper.setProps({ loadWindow: pending })
+    timeline.vm.$emit('update:modelValue', 3000)
+    timeline.vm.$emit('start')
+    await flushPromises()
+    const signal = pending.mock.calls[0]?.[1]?.signal
+    expect(signal?.aborted).toBe(false)
+    timeline.vm.$emit('update:modelValue', 5000)
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    expect(wrapper.get('.timeline-scrub-time').text()).toBe('00:00:05.000')
+    expect(wrapper.find('.timeline-scrub-gap').exists()).toBe(true)
+    expect(wrapper.find('.preview-frame').exists()).toBe(false)
+    await wrapper.setProps({ loadWindow })
+    await timeline.get('.timeline-track').trigger('touchcancel')
+    expect(wrapper.find('.timeline-scrub-preview').exists()).toBe(false)
+    expect(timeline.props('modelValue')).toBe(0)
+    expect(wrapper.emitted('navigate')).toBeUndefined()
   })
   it('同一事件的连续更新只提交最后位置，卸载取消排队中的导航', async () =>
   {

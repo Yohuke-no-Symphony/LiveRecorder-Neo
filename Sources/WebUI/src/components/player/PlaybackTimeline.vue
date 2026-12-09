@@ -34,7 +34,7 @@
               @mouseenter="showBookmarkDetail(bookmark)" @mouseleave="hoveredBookmark = undefined"
               @focus="showBookmarkDetail(bookmark)" @blur="hoveredBookmark = undefined"
               @click.stop="emit('seek', bookmark.offsetMs)"/>
-      <div v-if="hoveredMarker || hoveredHeat || hoveredBookmark" class="timeline-tooltip" role="tooltip"
+      <div v-if="!previewing && (hoveredMarker || hoveredHeat || hoveredBookmark)" class="timeline-tooltip" role="tooltip"
            :style="{ left: `${tooltipLeft}px` }">
         <template v-if="hoveredBookmark">
           <div class="tooltip-heading"><strong>{{ t('components.bookmarks.title') }}</strong></div>
@@ -60,15 +60,22 @@
         </template>
       </div>
     </div>
-    <div class="timeline-track">
+    <div class="timeline-track" @touchcancel="emit('cancel')">
       <div v-if="selectedRange" class="timeline-selected-range" aria-hidden="true"><span
         :style="{ left: `${selectedRange[0] / Math.max(1, durationMs) * 100}%`, width: `${(selectedRange[1] - selectedRange[0]) / Math.max(1, durationMs) * 100}%` }"/>
       </div>
       <div class="timeline-gaps" aria-hidden="true"><span v-for="item in normalizedGaps" :key="item.startMs"
                                                           :style="{ left: `${item.startMs / durationMs * 100}%`, width: `${(item.endMs - item.startMs) / durationMs * 100}%` }"/>
       </div>
+      <div v-if="previewing && durationMs > 0" class="timeline-scrub-preview" aria-hidden="true"
+           :style="{ '--preview-position': `${previewOffset / durationMs * 100}%` }">
+        <div v-if="previewGap" class="timeline-scrub-gap">{{ t('components.events.gap') }}</div>
+        <slot v-else name="scrub-preview" :offset-ms="previewTarget"/>
+        <div class="timeline-scrub-time mono">{{ formatTimecode(previewOffset) }}</div>
+      </div>
       <v-slider :model-value="modelValue" :max="Math.max(durationMs, 1)" :step="1" color="primary" track-color="white"
                 track-opacity="0.17" thumb-size="12" track-size="4" hide-details density="compact"
+                :disabled="durationMs <= 0" :value-format="({ value }) => formatTimecode(value)"
                 :aria-label="t('components.player.position')" @update:model-value="emit('update:modelValue', $event)"
                 @start="emit('start')" @end="emit('end')"/>
     </div>
@@ -83,7 +90,7 @@ import type {SessionBookmark} from '@/models/sessionBookmark'
 import type {ClipSelection} from '@/models/clipSelection'
 import type {DanmuHeatBucket, SessionTimeline, TimelineMarkerKind} from '@/models/sessionTimeline'
 import {formatDuration, formatMoney, formatNumber, formatTimecode} from '@/utilities/format'
-import {clampOffset, normalizeTimelineGaps} from '@/utilities/timeline'
+import {clampOffset, findGap, normalizeTimelineGaps, playbackSeekOffset} from '@/utilities/timeline'
 import {
   groupTimelineMarkers,
   timelineHeatColumns,
@@ -98,6 +105,7 @@ const props = withDefaults(defineProps<{
   timeline?: SessionTimeline;
   bookmarks?: SessionBookmark[];
   selection?: ClipSelection;
+  previewing?: boolean;
   loading?: boolean;
   error?: string
 }>(), {loading: false, error: ''})
@@ -105,6 +113,7 @@ const emit = defineEmits<{
   'update:modelValue': [value: number];
   start: [];
   end: [];
+  cancel: [];
   seek: [offsetMs: number];
   retry: []
 }>()
@@ -127,6 +136,9 @@ const hoveredMarker = ref<DisplayTimelineMarker>()
 const hoveredHeat = ref<DanmuHeatBucket>()
 const hoveredBookmark = ref<SessionBookmark>()
 const normalizedGaps = computed(() => normalizeTimelineGaps(props.gaps, props.durationMs))
+const previewOffset = computed(() => clampOffset(props.modelValue, props.durationMs))
+const previewTarget = computed(() => playbackSeekOffset(previewOffset.value, props.durationMs))
+const previewGap = computed(() => findGap(previewTarget.value, normalizedGaps.value))
 const heatColumns = computed(() => timelineHeatColumns(props.timeline?.heat ?? [], props.timeline?.bucketWidthMs ?? 0, props.durationMs))
 const markers = computed(() => groupTimelineMarkers((props.timeline?.markers ?? []).filter(item => enabledKinds.value.has(item.kind)), props.durationMs, Math.max(1, Math.floor(plotWidth.value / 14))))
 const visibleBookmarks = computed(() => showBookmarks.value ? props.bookmarks ?? [] : [])
@@ -399,6 +411,38 @@ function showBookmarkDetail(bookmark: SessionBookmark): void {
 
 .timeline-track {
   position: relative;
+}
+
+.timeline-scrub-preview {
+  --preview-width: min(11rem, 100%);
+  position: absolute;
+  bottom: calc(100% + 5px);
+  left: clamp(calc(var(--preview-width) / 2), var(--preview-position), calc(100% - var(--preview-width) / 2));
+  z-index: 6;
+  width: var(--preview-width);
+  transform: translateX(-50%);
+  overflow: hidden;
+  border: 1px solid #ffffff26;
+  border-radius: 8px;
+  background: #101216;
+  color: white;
+  box-shadow: 0 4px 16px #0008;
+  text-align: center;
+  pointer-events: none;
+}
+
+.timeline-scrub-gap {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  color: #c8ccd5;
+  font-size: .75rem;
+}
+
+.timeline-scrub-time {
+  padding: 3px 6px;
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .timeline-gaps {

@@ -5,6 +5,12 @@ export function clampOffset(value: number, durationMs: number): number
   return Math.max(0, Math.min(Number.isFinite(value) ? value : 0, Math.max(0, durationMs)))
 }
 
+export function playbackSeekOffset(value: number, durationMs: number): number
+{
+  const offset = clampOffset(value, durationMs)
+  return offset >= durationMs ? Math.max(0, durationMs - 1) : offset
+}
+
 export function findGap(offsetMs: number, gaps: readonly TimelineGap[]): TimelineGap | undefined
 {
   return gaps.find(gap => gap.startMs <= offsetMs && offsetMs < gap.endMs)

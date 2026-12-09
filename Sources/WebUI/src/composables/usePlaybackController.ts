@@ -191,13 +191,14 @@ export function usePlaybackController(options: {
   function syncBuffering(value: typeof source): void
   {
     if (!activeSource(value) || !value.hls || error.value) { return }
-    const bufferTarget = playing.value ? BUFFER_TARGET_SECONDS : PREVIEW_BUFFER_SECONDS
+    const shouldPlay = playing.value && !scrubbing.value
+    const bufferTarget = shouldPlay ? BUFFER_TARGET_SECONDS : PREVIEW_BUFFER_SECONDS
     if (value.hls.config.maxBufferLength !== bufferTarget)
     {
       value.hls.config.maxBufferLength = bufferTarget
-      value.hls.config.maxMaxBufferLength = playing.value ? BUFFER_LIMIT_SECONDS : PREVIEW_BUFFER_SECONDS
+      value.hls.config.maxMaxBufferLength = shouldPlay ? BUFFER_LIMIT_SECONDS : PREVIEW_BUFFER_SECONDS
     }
-    if (!playing.value && !value.previewPending)
+    if (!shouldPlay && !value.previewPending)
     {
       if (value.hls.bufferingEnabled) { value.hls.pauseBuffering() }
       return
@@ -214,7 +215,7 @@ export function usePlaybackController(options: {
 
   function playSource(value: typeof source): void
   {
-    if (!activeSource(value) || !playing.value || loading.value || !video.value) { return }
+    if (!activeSource(value) || !playing.value || scrubbing.value || loading.value || !video.value) { return }
     const operation = generation
     const attempt = ++playAttempt
     void video.value.play().catch(() =>
@@ -360,7 +361,7 @@ export function usePlaybackController(options: {
       canplay: () => sourceReady(installed),
       seeked: () => sourceReady(installed),
       waiting: () => { if (activeSource(installed) && element.readyState < 3) { loading.value = true } },
-      ended: () => { if (activeSource(installed) && playing.value && element.ended) { void seek(installed.playback.endOffsetMs) } },
+      ended: () => { if (activeSource(installed) && playing.value && !scrubbing.value && element.ended) { void seek(installed.playback.endOffsetMs) } },
       error: () => { if (!installed.hls && element.error) { sourceFailed(installed) } },
     }
     for (const [event, handler] of Object.entries(handlers)) { element.addEventListener(event, handler) }
@@ -619,6 +620,14 @@ export function usePlaybackController(options: {
   }
 
   watch([volume, muted, rate], applySettings, { flush: 'sync' })
+  watch(scrubbing, value =>
+  {
+    if (!value) { return }
+    playAttempt++
+    video.value?.pause()
+    cancelPrefetch(true)
+    syncBuffering(source)
+  }, { flush: 'sync' })
   watch(options.durationMs, (value, previous) =>
   {
     if (previous <= 0 && value > 0 && !source) { void seek(options.initialOffsetMs()) }

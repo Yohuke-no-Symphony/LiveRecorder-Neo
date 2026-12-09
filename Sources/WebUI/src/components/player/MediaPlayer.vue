@@ -21,8 +21,13 @@
     <div class="player-controls">
       <PlaybackTimeline :model-value="sliderOffset" :duration-ms="durationMs" :gaps="gaps" :timeline="timeline"
                         :bookmarks="bookmarks" :selection="selection" :loading="timelineLoading" :error="timelineError"
-                        @update:model-value="scrub" @start="startScrub" @end="finishScrub" @seek="navigate"
-                        @retry="emit('refreshTimeline')"/>
+                        :previewing="scrubbing" @update:model-value="scrub" @start="startScrub" @end="finishScrub"
+                        @cancel="cancelScrub" @seek="navigate" @retry="emit('refreshTimeline')">
+        <template #scrub-preview="{ offsetMs }">
+          <PlaybackPreviewFrame :offset-ms="offsetMs" :duration-ms="durationMs" :gaps="gaps" :is-live="isLive"
+                                :load-window="loadPreviewWindow"/>
+        </template>
+      </PlaybackTimeline>
       <div class="player-toolbar d-flex align-center ga-1">
         <v-btn :icon="playing ? 'mdi-pause' : 'mdi-play'"
                :aria-label="playing ? t('components.player.pause') : t('components.player.play')" size="small"
@@ -76,6 +81,7 @@
 import {useI18n} from 'vue-i18n'
 import {nextTick, onBeforeUnmount, ref, watch} from 'vue'
 import PlaybackTimeline from '@/components/player/PlaybackTimeline.vue'
+import PlaybackPreviewFrame from '@/components/player/PlaybackPreviewFrame.vue'
 import {usePlaybackController} from '@/composables/usePlaybackController'
 import type {SessionTimeline} from '@/models/sessionTimeline'
 import type {SessionBookmark} from '@/models/sessionBookmark'
@@ -83,6 +89,7 @@ import type {ClipSelection} from '@/models/clipSelection'
 import type {PlaybackWindow, TimelineGap} from '@/models/media'
 import type {PlaybackLoadOptions} from '@/models/playbackLoadOptions'
 import {formatDuration, formatNumber} from '@/utilities/format'
+import {playbackSeekOffset} from '@/utilities/timeline'
 
 const {t} = useI18n()
 const props = defineProps<{
@@ -138,11 +145,14 @@ watch(currentMs, value => {
 
 async function navigate(value: number, force = false): Promise<void> {
   scrubRevision++
-  if (force) {
-    scrubbing.value = false
-  }
+  scrubbing.value = false
   emit('navigate')
-  await seek(value >= props.durationMs ? Math.max(0, props.durationMs - 1) : value, force)
+  sliderOffset.value = playbackSeekOffset(value, props.durationMs)
+  await seek(sliderOffset.value, force)
+}
+
+function loadPreviewWindow(offsetMs: number, options?: PlaybackLoadOptions): Promise<PlaybackWindow | undefined> {
+  return props.loadWindow(offsetMs, {...options, qualityId: options?.qualityId ?? requestedQualityId.value})
 }
 
 async function scrub(value: number): Promise<void> {
@@ -160,8 +170,18 @@ function startScrub(): void {
 }
 
 function finishScrub(): void {
-  scrubbing.value = false
-  void navigate(sliderOffset.value)
+  if (scrubbing.value) {
+    void navigate(sliderOffset.value)
+  }
+}
+
+function cancelScrub(): void {
+  if (scrubbing.value) {
+    scrubRevision++
+    scrubbing.value = false
+    sliderOffset.value = currentMs.value
+    void seek(currentMs.value)
+  }
 }
 
 function qualityName(id: string): string {
@@ -171,6 +191,7 @@ function qualityName(id: string): string {
 async function changeQuality(id: string): Promise<void> {
   scrubRevision++
   scrubbing.value = false
+  sliderOffset.value = currentMs.value
   emit('navigate')
   await selectQuality(id)
 }
